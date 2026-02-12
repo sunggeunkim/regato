@@ -1,0 +1,53 @@
+import subprocess
+from pathlib import Path
+
+PLATFORM_PRESETS = {
+    "instagram": {
+        "video_bitrate": "3500k",
+        "audio_bitrate": "128k",
+        "audio_sample_rate": "48000",
+        "max_duration": 90,
+        "fps": 30,
+    },
+    "youtube": {
+        "video_bitrate": "8000k",
+        "audio_bitrate": "192k",
+        "audio_sample_rate": "48000",
+        "max_duration": 60,
+        "fps": 30,
+    },
+    "tiktok": {
+        "video_bitrate": "4000k",
+        "audio_bitrate": "128k",
+        "audio_sample_rate": "48000",
+        "max_duration": 60,
+        "fps": 30,
+    },
+}
+
+
+def export_for_platform(input_path: Path, platform: str, output_path: Path) -> Path:
+    """Export a video with platform-specific encoding presets."""
+    preset = PLATFORM_PRESETS[platform]
+    max_bitrate = preset["video_bitrate"]
+    bufsize = str(int(max_bitrate.replace("k", "")) * 2) + "k"
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(input_path),
+            "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2",
+            "-pix_fmt", "yuv420p",
+            "-b:v", max_bitrate,
+            "-maxrate", max_bitrate,
+            "-bufsize", bufsize,
+            "-r", str(preset["fps"]),
+            "-c:a", "aac", "-b:a", preset["audio_bitrate"],
+            "-ar", preset["audio_sample_rate"], "-ac", "2",
+            "-movflags", "+faststart",
+            "-t", str(preset["max_duration"]),
+            str(output_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return output_path

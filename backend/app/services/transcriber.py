@@ -1,0 +1,75 @@
+import subprocess
+from pathlib import Path
+
+from faster_whisper import WhisperModel
+
+from app.config import settings
+from app.models import Transcript, TranscriptSegment, Word
+
+_model: WhisperModel | None = None
+
+
+def _get_model() -> WhisperModel:
+    global _model
+    if _model is None:
+        _model = WhisperModel(
+            settings.whisper_model_size,
+            device=settings.whisper_device,
+            compute_type=settings.whisper_compute_type,
+        )
+    return _model
+
+
+def extract_audio(video_path: Path, audio_path: Path) -> Path:
+    """Extract 16kHz mono WAV audio from video for Whisper."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(video_path),
+            "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            str(audio_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return audio_path
+
+
+def transcribe(video_path: Path, job_dir: Path) -> Transcript:
+    """Transcribe video audio using faster-whisper with word-level timestamps."""
+    audio_path = job_dir / "audio.wav"
+    extract_audio(video_path, audio_path)
+
+    model = _get_model()
+    segments_gen, info = model.transcribe(
+        str(audio_path),
+        word_timestamps=True,
+        beam_size=5,
+        language=None,
+        vad_filter=True,
+    )
+
+    segments = []
+    for seg in segments_gen:
+        words = [
+            Word(
+                start=w.start,
+                end=w.end,
+                text=w.word.strip(),
+                probability=w.probability,
+            )
+            for w in (seg.words or [])
+        ]
+        segments.append(
+            TranscriptSegment(
+                start=seg.start,
+                end=seg.end,
+                text=seg.text.strip(),
+                words=words,
+            )
+        )
+
+    return Transcript(
+        segments=segments,
+        language=info.language,
+        duration=info.duration,
+    )
