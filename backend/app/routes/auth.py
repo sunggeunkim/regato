@@ -1,0 +1,101 @@
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import (
+    SESSION_COOKIE,
+    create_session,
+    delete_session,
+    get_current_user,
+    oauth,
+)
+from app.config import settings
+from app.database import get_db
+from app.db_models import User
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/login")
+async def login(request: Request):
+    redirect_uri = request.url_for("auth_callback")
+    return await oauth.google.authorize_redirect(request, redirect_uri)
+
+
+@router.get("/callback", name="auth_callback")
+async def auth_callback(request: Request, db: AsyncSession = Depends(get_db)):
+    token = await oauth.google.authorize_access_token(request)
+    userinfo = token.get("userinfo")
+    if not userinfo:
+        return JSONResponse({"error": "Failed to get user info"}, status_code=400)
+
+    google_id = userinfo["sub"]
+    email = userinfo["email"]
+    name = userinfo.get("name", email)
+    picture = userinfo.get("picture")
+
+    # Check if user exists by google_id
+    result = await db.execute(select(User).where(User.google_id == google_id))
+    user = result.scalar_one_or_none()
+
+    if not user:
+        # Check if a seeded placeholder exists for this email
+        result = await db.execute(select(User).where(User.email == email))
+        user = result.scalar_one_or_none()
+        if user and user.google_id == "__seed_placeholder__":
+            user.google_id = google_id
+            user.name = name
+            user.picture_url = picture
+        elif user:
+            # Email exists with different google_id — update
+            user.google_id = google_id
+            user.name = name
+            user.picture_url = picture
+        else:
+            # New user
+            user = User(
+                email=email,
+                name=name,
+                picture_url=picture,
+                google_id=google_id,
+                role="pending",
+            )
+            db.add(user)
+            await db.flush()
+
+    session_token = await create_session(user.id, db)
+    await db.commit()
+
+    response = RedirectResponse(url="/")
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=session_token,
+        max_age=settings.session_max_age_days * 86400,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@router.post("/logout")
+async def logout(request: Request, db: AsyncSession = Depends(get_db)):
+    session_id = request.cookies.get(SESSION_COOKIE)
+    if session_id:
+        await delete_session(session_id, db)
+        await db.commit()
+
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@router.get("/me")
+async def me(user: User = Depends(get_current_user)):
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "picture_url": user.picture_url,
+        "role": user.role,
+    }

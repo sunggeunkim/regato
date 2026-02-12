@@ -1,19 +1,24 @@
-import asyncio
 import traceback
 from pathlib import Path
 
 from app.config import settings
+from app.database import AsyncSessionLocal
 from app.event_bus import event_bus
-from app.models import Clip, ClipExport, Job, JobStatus, JobStore, Platform
+from app.job_repository import add_clip, update_job
+from app.models import Clip, ClipExport, Platform
 from app.services import analyzer, captioner, cropper, downloader, extractor, exporter
 from app.services import transcriber as transcriber_service
 from app.worker import run_in_thread
 
-job_store = JobStore(settings.data_dir)
-
 
 def _emit(job_id: str, event: str, data: dict):
     event_bus.publish(job_id, event, data)
+
+
+async def _save(job_id: str, **kwargs):
+    async with AsyncSessionLocal() as db:
+        await update_job(db, job_id, **kwargs)
+        await db.commit()
 
 
 async def run_pipeline(job_id: str, source: str):
@@ -22,15 +27,12 @@ async def run_pipeline(job_id: str, source: str):
     clips_dir = job_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
-    job = job_store.load(job_id)
-
     try:
         # Step 1: Download (if YouTube URL)
         video_path = job_dir / "source.mp4"
 
         if source.startswith("http"):
-            job.status = JobStatus.DOWNLOADING
-            job_store.save(job)
+            await _save(job_id, status="downloading")
             _emit(job_id, "progress", {
                 "step": "download", "percent": 0,
                 "message": "Downloading video...",
@@ -44,8 +46,7 @@ async def run_pipeline(job_id: str, source: str):
             })
 
         # Step 2: Transcribe
-        job.status = JobStatus.TRANSCRIBING
-        job_store.save(job)
+        await _save(job_id, status="transcribing")
         _emit(job_id, "progress", {
             "step": "transcribe", "percent": 15,
             "message": "Transcribing audio (this may take a while)...",
@@ -53,7 +54,6 @@ async def run_pipeline(job_id: str, source: str):
         transcript = await run_in_thread(
             transcriber_service.transcribe, video_path, job_dir
         )
-        # Save transcript
         (job_dir / "transcript.json").write_text(
             transcript.model_dump_json(indent=2)
         )
@@ -63,8 +63,7 @@ async def run_pipeline(job_id: str, source: str):
         })
 
         # Step 3: Analyze
-        job.status = JobStatus.ANALYZING
-        job_store.save(job)
+        await _save(job_id, status="analyzing")
         _emit(job_id, "progress", {
             "step": "analyze", "percent": 40,
             "message": "AI analyzing transcript for best clips...",
@@ -79,7 +78,6 @@ async def run_pipeline(job_id: str, source: str):
 
         # Steps 4-7: Process each clip
         total_clips = len(suggestions)
-        job.clips = []
 
         for i, suggestion in enumerate(suggestions):
             clip_num = i + 1
@@ -87,8 +85,7 @@ async def run_pipeline(job_id: str, source: str):
             base_progress = 50 + (i / max(total_clips, 1)) * 45
 
             # Extract
-            job.status = JobStatus.EXTRACTING
-            job_store.save(job)
+            await _save(job_id, status="extracting")
             _emit(job_id, "progress", {
                 "step": "extract",
                 "percent": int(base_progress),
@@ -101,8 +98,7 @@ async def run_pipeline(job_id: str, source: str):
             )
 
             # Crop to vertical
-            job.status = JobStatus.CROPPING
-            job_store.save(job)
+            await _save(job_id, status="cropping")
             _emit(job_id, "progress", {
                 "step": "crop",
                 "percent": int(base_progress + 5),
@@ -114,8 +110,7 @@ async def run_pipeline(job_id: str, source: str):
             )
 
             # Burn captions
-            job.status = JobStatus.CAPTIONING
-            job_store.save(job)
+            await _save(job_id, status="captioning")
             _emit(job_id, "progress", {
                 "step": "caption",
                 "percent": int(base_progress + 10),
@@ -130,8 +125,7 @@ async def run_pipeline(job_id: str, source: str):
             )
 
             # Export for each platform
-            job.status = JobStatus.EXPORTING
-            job_store.save(job)
+            await _save(job_id, status="exporting")
             exports = []
             for platform in ["instagram", "youtube", "tiktok"]:
                 _emit(job_id, "progress", {
@@ -146,29 +140,29 @@ async def run_pipeline(job_id: str, source: str):
                     captioned_path, platform, export_path,
                 )
                 file_size = export_path.stat().st_size if export_path.exists() else 0
-                exports.append(
-                    ClipExport(
-                        platform=Platform(platform),
-                        filename=export_filename,
-                        file_size_bytes=file_size,
-                        download_url=f"/api/clips/{job_id}/{export_filename}",
-                    )
-                )
+                exports.append({
+                    "platform": platform,
+                    "filename": export_filename,
+                    "file_size_bytes": file_size,
+                    "download_url": f"/api/clips/{job_id}/{export_filename}",
+                })
 
-            clip = Clip(
-                index=i,
-                title=suggestion.title,
-                description=suggestion.description,
-                start_time=suggestion.start_time,
-                end_time=suggestion.end_time,
-                duration=suggestion.end_time - suggestion.start_time,
-                virality_score=suggestion.virality_score,
-                reasoning=suggestion.reasoning,
-                exports=exports,
-                preview_url=f"/api/clips/{job_id}/{clip_name}_captioned.mp4",
-            )
-            job.clips.append(clip)
-            job_store.save(job)
+            # Save clip to database
+            clip_data = {
+                "index": i,
+                "title": suggestion.title,
+                "description": suggestion.description,
+                "start_time": suggestion.start_time,
+                "end_time": suggestion.end_time,
+                "duration": suggestion.end_time - suggestion.start_time,
+                "virality_score": suggestion.virality_score,
+                "reasoning": suggestion.reasoning,
+                "preview_url": f"/api/clips/{job_id}/{clip_name}_captioned.mp4",
+                "exports": exports,
+            }
+            async with AsyncSessionLocal() as db:
+                await add_clip(db, job_id, clip_data)
+                await db.commit()
 
             _emit(job_id, "clip_ready", {
                 "clip_index": i,
@@ -176,16 +170,12 @@ async def run_pipeline(job_id: str, source: str):
             })
 
         # Done
-        job.status = JobStatus.COMPLETE
-        job.progress_percent = 100
-        job.progress_message = "All clips generated successfully"
-        job_store.save(job)
+        await _save(job_id, status="complete", progress_percent=100,
+                     progress_message="All clips generated successfully")
         _emit(job_id, "complete", {"total_clips": total_clips})
 
     except Exception as e:
-        job.status = JobStatus.FAILED
-        job.error = str(e)
-        job_store.save(job)
+        await _save(job_id, status="failed", error=str(e))
         _emit(job_id, "error", {
             "message": str(e),
             "traceback": traceback.format_exc(),

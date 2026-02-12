@@ -1,67 +1,135 @@
 import asyncio
 import json
 import uuid
-from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
+from app.auth import require_approved
 from app.config import settings
+from app.database import get_db
+from app.db_models import User
 from app.event_bus import event_bus
-from app.models import Job, JobCreate, JobStatus, JobStore
+from app.job_repository import create_job, get_job, list_user_jobs
 
 router = APIRouter()
-job_store = JobStore(settings.data_dir)
+
+
+def _job_to_dict(job):
+    return {
+        "id": job.id,
+        "status": job.status,
+        "created_at": job.created_at.isoformat(),
+        "source_type": job.source_type,
+        "source_url": job.source_url,
+        "source_filename": job.source_filename,
+        "progress_percent": job.progress_percent,
+        "progress_message": job.progress_message,
+        "error": job.error,
+        "project": {
+            "id": job.project.id,
+            "name": job.project.name,
+        } if job.project else None,
+        "tags": [{"id": t.id, "name": t.name, "color": t.color} for t in job.tags],
+        "clips": [
+            {
+                "index": c.index,
+                "title": c.title,
+                "description": c.description,
+                "start_time": c.start_time,
+                "end_time": c.end_time,
+                "duration": c.duration,
+                "virality_score": c.virality_score,
+                "reasoning": c.reasoning,
+                "preview_url": c.preview_url,
+                "exports": [
+                    {
+                        "platform": e.platform,
+                        "filename": e.filename,
+                        "file_size_bytes": e.file_size_bytes,
+                        "download_url": e.download_url,
+                    }
+                    for e in c.exports
+                ],
+            }
+            for c in sorted(job.clips, key=lambda x: x.index)
+        ],
+    }
 
 
 @router.post("/jobs")
-async def create_job(
+async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
     file: UploadFile | None = File(default=None),
+    project_id: str | None = Form(default=None),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
 ):
     if not youtube_url and not file:
         raise HTTPException(status_code=400, detail="Provide youtube_url or file")
 
-    job = Job(id=str(uuid.uuid4()))
-    job_dir = settings.data_dir / "jobs" / job.id
+    job_id = str(uuid.uuid4())
+    job_dir = settings.data_dir / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / "clips").mkdir(exist_ok=True)
 
     if youtube_url:
-        job.source_type = "youtube"
-        job.source_url = youtube_url
+        source_type = "youtube"
+        source_url = youtube_url
+        source_filename = None
         source = youtube_url
     else:
-        job.source_type = "upload"
-        job.source_filename = file.filename
+        source_type = "upload"
+        source_url = None
+        source_filename = file.filename
         video_path = job_dir / "source.mp4"
         with open(video_path, "wb") as f:
             content = await file.read()
             f.write(content)
         source = str(video_path)
 
-    job_store.save(job)
+    job = await create_job(
+        db,
+        job_id=job_id,
+        user_id=user.id,
+        source_type=source_type,
+        project_id=project_id,
+        source_url=source_url,
+        source_filename=source_filename,
+    )
+    await db.commit()
 
-    # Import here to avoid circular imports
     from app.services.pipeline import run_pipeline
-
     asyncio.create_task(run_pipeline(job.id, source))
 
     return {"job_id": job.id, "status": job.status}
 
 
 @router.get("/jobs/{job_id}")
-async def get_job(job_id: str):
-    job = job_store.load(job_id)
+async def get_job_endpoint(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return job
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+    return _job_to_dict(job)
 
 
 @router.get("/jobs/{job_id}/events")
-async def job_events(job_id: str):
-    job = job_store.load(job_id)
+async def job_events(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
     if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
         raise HTTPException(status_code=404, detail="Job not found")
 
     queue = event_bus.subscribe(job_id)
@@ -83,6 +151,27 @@ async def job_events(job_id: str):
 
 
 @router.get("/jobs")
-async def list_jobs():
-    jobs = job_store.list_jobs()
-    return {"jobs": jobs}
+async def list_jobs(
+    project_id: str | None = None,
+    tag: str | None = None,
+    status: str | None = None,
+    page: int = 1,
+    per_page: int = 20,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    jobs, total = await list_user_jobs(
+        db,
+        user_id=user.id,
+        project_id=project_id,
+        tag_id=tag,
+        status=status,
+        page=page,
+        per_page=per_page,
+    )
+    return {
+        "jobs": [_job_to_dict(j) for j in jobs],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }

@@ -2,26 +2,39 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
-from app.routes import clips, health, jobs
+from app.database import AsyncSessionLocal, Base, engine
+from app.routes import admin, auth, clips, health, jobs, projects, tags
+from app.seed import ensure_admin
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.ensure_dirs()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with AsyncSessionLocal() as db:
+        await ensure_admin(db)
     yield
 
 
 app = FastAPI(title="Shorts Creator", lifespan=lifespan)
 
+app.add_middleware(SessionMiddleware, secret_key=settings.session_secret_key)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(health.router, prefix="/api")
+app.include_router(auth.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
 app.include_router(clips.router, prefix="/api")
+app.include_router(projects.router, prefix="/api")
+app.include_router(tags.router, prefix="/api")

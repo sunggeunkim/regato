@@ -1,7 +1,7 @@
 import { useState, useRef } from "react";
 import { createJobFromURL, createJobFromFile } from "../api";
 
-export default function UploadForm({ onJobCreated, disabled }) {
+export default function UploadForm({ onJobCreated, disabled, projectId = null }) {
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -13,7 +13,7 @@ export default function UploadForm({ onJobCreated, disabled }) {
 
     setLoading(true);
     try {
-      const result = await createJobFromURL(url.trim());
+      const result = await createJobFromURL(url.trim(), projectId);
       onJobCreated(result.job_id);
       setUrl("");
     } catch (err) {
@@ -28,7 +28,7 @@ export default function UploadForm({ onJobCreated, disabled }) {
 
     setLoading(true);
     try {
-      const result = await createJobFromFile(file);
+      const result = await createJobFromFile(file, projectId);
       onJobCreated(result.job_id);
     } catch (err) {
       console.error("Failed to upload file:", err);

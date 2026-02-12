@@ -20,6 +20,20 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
 
+    # Database
+    database_url: str = "postgresql+asyncpg://localhost:5432/shorts_creator"
+
+    # Google OAuth
+    google_client_id: str = ""
+    google_client_secret: str = ""
+
+    # Session
+    session_secret_key: str = "change-me-in-production"
+    session_max_age_days: int = 7
+
+    # Admin
+    admin_email: str = ""
+
     model_config = {"env_file": ".env"}
 
     def ensure_dirs(self):

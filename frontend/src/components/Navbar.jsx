@@ -1,0 +1,43 @@
+import { Link } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
+
+export default function Navbar() {
+  const { user, logout } = useAuth();
+
+  return (
+    <nav className="bg-gray-900 border-b border-gray-800">
+      <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between">
+        <div className="flex items-center gap-6">
+          <Link to="/" className="text-lg font-bold text-white">
+            Shorts Creator
+          </Link>
+          <Link to="/" className="text-sm text-gray-400 hover:text-gray-200">
+            Dashboard
+          </Link>
+          {user?.role === "admin" && (
+            <Link to="/admin" className="text-sm text-gray-400 hover:text-gray-200">
+              Admin
+            </Link>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          {user?.picture_url && (
+            <img
+              src={user.picture_url}
+              alt=""
+              className="w-7 h-7 rounded-full"
+              referrerPolicy="no-referrer"
+            />
+          )}
+          <span className="text-sm text-gray-300">{user?.name}</span>
+          <button
+            onClick={logout}
+            className="text-sm text-gray-500 hover:text-gray-300 ml-2"
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    </nav>
+  );
+}

@@ -1,0 +1,157 @@
+import asyncio
+import os
+
+# Use SQLite for tests
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
+os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
+os.environ["SESSION_SECRET_KEY"] = "test-secret-key"
+os.environ["ADMIN_EMAIL"] = "admin@test.com"
+os.environ["OPENAI_API_KEY"] = "test-key"
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.database import Base, get_db
+from app.db_models import User, Session as SessionModel
+from app.main import app
+
+# Test database engine
+test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+TestSessionLocal = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+
+async def override_get_db():
+    async with TestSessionLocal() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+
+
+app.dependency_overrides[get_db] = override_get_db
+
+
+@pytest.fixture(scope="session")
+def event_loop():
+    loop = asyncio.new_event_loop()
+    yield loop
+    loop.close()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def setup_db():
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+
+
+@pytest_asyncio.fixture
+async def db():
+    async with TestSessionLocal() as session:
+        yield session
+
+
+@pytest_asyncio.fixture
+async def admin_user(db):
+    user = User(
+        id="admin-1",
+        email="admin@test.com",
+        name="Admin",
+        google_id="google-admin",
+        role="admin",
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+@pytest_asyncio.fixture
+async def approved_user(db):
+    user = User(
+        id="user-1",
+        email="user@test.com",
+        name="Test User",
+        google_id="google-user",
+        role="approved",
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+@pytest_asyncio.fixture
+async def pending_user(db):
+    user = User(
+        id="pending-1",
+        email="pending@test.com",
+        name="Pending User",
+        google_id="google-pending",
+        role="pending",
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+async def _create_session_for(db, user_id):
+    from datetime import datetime, timedelta, timezone
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    session = SessionModel(
+        id=token,
+        user_id=user_id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    db.add(session)
+    await db.commit()
+    return token
+
+
+@pytest_asyncio.fixture
+async def admin_client(admin_user, db):
+    token = await _create_session_for(db, admin_user.id)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        cookies={"session_id": token},
+    ) as client:
+        yield client
+
+
+@pytest_asyncio.fixture
+async def user_client(approved_user, db):
+    token = await _create_session_for(db, approved_user.id)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        cookies={"session_id": token},
+    ) as client:
+        yield client
+
+
+@pytest_asyncio.fixture
+async def pending_client(pending_user, db):
+    token = await _create_session_for(db, pending_user.id)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        cookies={"session_id": token},
+    ) as client:
+        yield client
+
+
+@pytest_asyncio.fixture
+async def anon_client():
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        yield client
