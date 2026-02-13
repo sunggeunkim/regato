@@ -19,7 +19,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.get("/login")
 async def login(request: Request):
-    redirect_uri = request.url_for("auth_callback")
+    # Use the frontend origin for the callback so the browser goes through
+    # Vite's proxy (needed in WSL2 where backend port isn't directly reachable)
+    redirect_uri = "http://localhost:5173/api/auth/callback"
     return await oauth.google.authorize_redirect(request, redirect_uri)
 
 

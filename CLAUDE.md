@@ -61,6 +61,15 @@ npm run build                              # production build to dist/
 - **All video processing uses ffmpeg subprocess calls** (not MoviePy). Each service constructs and runs an ffmpeg command.
 - **Whisper model is a module-level singleton** in `transcriber.py` — loaded once on first use.
 
+## Testing
+
+Always run tests after implementing features or fixing bugs. If any tests fail, fix them before considering the work complete.
+
+```bash
+cd backend
+uv run pytest tests/ -v                   # run all backend tests
+```
+
 ## Environment Variables
 
 Configured via `.env` file in `backend/` directory (see `.env.example` at project root). Key vars:
