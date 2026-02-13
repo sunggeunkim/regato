@@ -10,6 +10,25 @@ from app.services import analyzer, captioner, cropper, downloader, extractor, ex
 from app.services import transcriber as transcriber_service
 from app.worker import run_in_thread
 
+# Cancellation registry: set of job IDs that should be cancelled
+_cancelled_jobs: set[str] = set()
+
+
+class JobCancelledError(Exception):
+    pass
+
+
+def request_cancel(job_id: str):
+    """Signal that a job should be cancelled."""
+    _cancelled_jobs.add(job_id)
+
+
+def _check_cancelled(job_id: str):
+    """Raise JobCancelledError if the job has been cancelled."""
+    if job_id in _cancelled_jobs:
+        _cancelled_jobs.discard(job_id)
+        raise JobCancelledError("Job was cancelled by user")
+
 
 def _emit(job_id: str, event: str, data: dict):
     event_bus.publish(job_id, event, data)
@@ -32,6 +51,7 @@ async def run_pipeline(job_id: str, source: str):
         video_path = job_dir / "source.mp4"
 
         if source.startswith("http"):
+            _check_cancelled(job_id)
             await _save(job_id, status="downloading")
             _emit(job_id, "progress", {
                 "step": "download", "percent": 0,
@@ -46,6 +66,7 @@ async def run_pipeline(job_id: str, source: str):
             })
 
         # Step 2: Transcribe
+        _check_cancelled(job_id)
         await _save(job_id, status="transcribing")
         _emit(job_id, "progress", {
             "step": "transcribe", "percent": 15,
@@ -63,6 +84,7 @@ async def run_pipeline(job_id: str, source: str):
         })
 
         # Step 3: Analyze
+        _check_cancelled(job_id)
         await _save(job_id, status="analyzing")
         _emit(job_id, "progress", {
             "step": "analyze", "percent": 40,
@@ -80,6 +102,8 @@ async def run_pipeline(job_id: str, source: str):
         total_clips = len(suggestions)
 
         for i, suggestion in enumerate(suggestions):
+            _check_cancelled(job_id)
+
             clip_num = i + 1
             clip_name = f"clip_{clip_num:03d}"
             base_progress = 50 + (i / max(total_clips, 1)) * 45
@@ -174,6 +198,9 @@ async def run_pipeline(job_id: str, source: str):
                      progress_message="All clips generated successfully")
         _emit(job_id, "complete", {"total_clips": total_clips})
 
+    except JobCancelledError:
+        await _save(job_id, status="cancelled", error="Cancelled by user")
+        _emit(job_id, "error", {"message": "Job cancelled by user"})
     except Exception as e:
         await _save(job_id, status="failed", error=str(e))
         _emit(job_id, "error", {

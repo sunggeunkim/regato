@@ -3,16 +3,18 @@ import json
 import shutil
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, Form
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.auth import require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import User
+from app.db_models import JobRecord, Project, User
 from app.event_bus import event_bus
 from app.job_repository import clear_clips, create_job, get_job, list_user_jobs, update_job
+from app.services.pipeline import request_cancel
 
 router = APIRouter()
 
@@ -69,6 +71,15 @@ async def create_job_endpoint(
 ):
     if not youtube_url and not file:
         raise HTTPException(status_code=400, detail="Provide youtube_url or file")
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+
+    # Validate project belongs to user
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Project not found")
 
     job_id = str(uuid.uuid4())
     job_dir = settings.data_dir / "jobs" / job_id
@@ -107,6 +118,37 @@ async def create_job_endpoint(
     return {"job_id": job.id, "status": job.status}
 
 
+@router.post("/jobs/assign-orphans")
+async def assign_orphan_jobs(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    project_id = body.get("project_id")
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Project not found")
+
+    # Find all jobs without a project for this user
+    result = await db.execute(
+        select(JobRecord).where(
+            JobRecord.user_id == user.id,
+            JobRecord.project_id.is_(None),
+        )
+    )
+    orphans = result.scalars().all()
+    for job in orphans:
+        job.project_id = project_id
+    await db.commit()
+
+    return {"assigned": len(orphans)}
+
+
 @router.post("/jobs/{job_id}/retry")
 async def retry_job_endpoint(
     job_id: str,
@@ -118,8 +160,8 @@ async def retry_job_endpoint(
         raise HTTPException(status_code=404, detail="Job not found")
     if job.user_id != user.id and user.role != "admin":
         raise HTTPException(status_code=404, detail="Job not found")
-    if job.status != "failed":
-        raise HTTPException(status_code=400, detail="Only failed jobs can be retried")
+    if job.status not in ("failed", "cancelled"):
+        raise HTTPException(status_code=400, detail="Only failed or cancelled jobs can be retried")
 
     # Clear old clips from DB
     await clear_clips(db, job_id)
@@ -150,6 +192,79 @@ async def retry_job_endpoint(
     asyncio.create_task(run_pipeline(job_id, source))
 
     return {"job_id": job_id, "status": "queued"}
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job_endpoint(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.status in ("complete", "failed", "cancelled"):
+        raise HTTPException(status_code=400, detail="Job is not running")
+
+    request_cancel(job_id)
+    await update_job(db, job_id, status="cancelled", error="Cancelled by user")
+    await db.commit()
+
+    return {"job_id": job_id, "status": "cancelled"}
+
+
+@router.patch("/jobs/{job_id}")
+async def update_job_endpoint(
+    job_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if "project_id" in body:
+        project_id = body["project_id"]
+        result = await db.execute(
+            select(Project).where(Project.id == project_id, Project.user_id == user.id)
+        )
+        if not result.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Project not found")
+        await update_job(db, job_id, project_id=project_id)
+
+    await db.commit()
+    job = await get_job(db, job_id)
+    return _job_to_dict(job)
+
+
+@router.delete("/jobs/{job_id}")
+async def delete_job_endpoint(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.status not in ("complete", "failed", "cancelled"):
+        raise HTTPException(status_code=400, detail="Cannot delete a running job")
+
+    await db.delete(job)
+    await db.commit()
+
+    # Clean up files on disk
+    job_dir = settings.data_dir / "jobs" / job_id
+    if job_dir.exists():
+        shutil.rmtree(job_dir)
+
+    return {"ok": True}
 
 
 @router.get("/jobs/{job_id}")

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import JobProgress from "../components/JobProgress";
 import ClipList from "../components/ClipList";
@@ -8,16 +8,22 @@ import { useSSE } from "../hooks/useSSE";
 import {
   getJob,
   listTags,
+  listProjects,
   addTagToJob,
   removeTagFromJob,
   createTag,
   retryJob,
+  updateJob,
+  deleteJob,
+  cancelJob,
 } from "../api";
 
 export default function JobDetailPage() {
   const { jobId } = useParams();
+  const navigate = useNavigate();
   const [job, setJob] = useState(null);
   const [allTags, setAllTags] = useState([]);
+  const [allProjects, setAllProjects] = useState([]);
   const { progress, clips, status: sseStatus, error } = useSSE(jobId);
 
   const fetchJob = useCallback(async () => {
@@ -30,10 +36,16 @@ export default function JobDetailPage() {
     setAllTags(data.tags);
   }, []);
 
+  const fetchProjects = useCallback(async () => {
+    const data = await listProjects();
+    setAllProjects(data.projects);
+  }, []);
+
   useEffect(() => {
     fetchJob();
     fetchTags();
-  }, [fetchJob, fetchTags]);
+    fetchProjects();
+  }, [fetchJob, fetchTags, fetchProjects]);
 
   // Refetch job when SSE says complete
   useEffect(() => {
@@ -42,9 +54,10 @@ export default function JobDetailPage() {
     }
   }, [sseStatus, fetchJob]);
 
-  const isRunning = job && !["complete", "failed"].includes(job.status);
+  const isRunning = job && !["complete", "failed", "cancelled"].includes(job.status);
   const isComplete = job?.status === "complete";
   const isFailed = job?.status === "failed";
+  const isCancelled = job?.status === "cancelled";
 
   const handleAddTag = async (tagId) => {
     await addTagToJob(jobId, tagId);
@@ -56,13 +69,32 @@ export default function JobDetailPage() {
     fetchJob();
   };
 
+  const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
+
+  const handleCancel = async () => {
+    setCancelling(true);
+    await cancelJob(jobId);
+    await fetchJob();
+    setCancelling(false);
+  };
 
   const handleRetry = async () => {
     setRetrying(true);
     await retryJob(jobId);
     await fetchJob();
     setRetrying(false);
+  };
+
+  const handleDelete = async () => {
+    if (!confirm("Delete this job and all its clips?")) return;
+    await deleteJob(jobId);
+    navigate("/");
+  };
+
+  const handleChangeProject = async (projectId) => {
+    await updateJob(jobId, { project_id: projectId });
+    fetchJob();
   };
 
   const handleCreateTag = async (name) => {
@@ -98,21 +130,41 @@ export default function JobDetailPage() {
                 ? job.source_url
                 : job.source_filename || "Uploaded video"}
             </h1>
-            <p className="text-sm text-gray-500 mt-1">
-              {new Date(job.created_at).toLocaleString()}
-              {job.project && (
-                <span>
-                  {" "}
-                  &middot;{" "}
-                  <Link
-                    to={`/projects/${job.project.id}`}
-                    className="text-blue-400 hover:text-blue-300"
-                  >
-                    {job.project.name}
-                  </Link>
-                </span>
-              )}
-            </p>
+            <div className="flex items-center gap-2 text-sm text-gray-500 mt-1">
+              <span>{new Date(job.created_at).toLocaleString()}</span>
+              <span>&middot;</span>
+              <select
+                value={job.project?.id || ""}
+                onChange={(e) => handleChangeProject(e.target.value)}
+                className="bg-gray-800 border border-gray-700 rounded text-xs text-gray-300 px-2 py-0.5 focus:outline-none focus:border-blue-500"
+              >
+                {!job.project && <option value="">No project</option>}
+                {allProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            {isRunning && (
+              <button
+                onClick={handleCancel}
+                disabled={cancelling}
+                className="text-sm text-yellow-400 hover:text-yellow-300 disabled:opacity-50"
+              >
+                {cancelling ? "Cancelling..." : "Cancel job"}
+              </button>
+            )}
+            {(isComplete || isFailed || isCancelled) && (
+              <button
+                onClick={handleDelete}
+                className="text-sm text-red-400 hover:text-red-300"
+              >
+                Delete job
+              </button>
+            )}
           </div>
         </div>
 
@@ -131,6 +183,21 @@ export default function JobDetailPage() {
         {/* Progress */}
         {(isRunning || sseStatus === "running") && (
           <JobProgress progress={progress} />
+        )}
+
+        {/* Cancelled */}
+        {isCancelled && (
+          <div className="mt-6 p-4 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200">
+            <p className="font-semibold">Cancelled</p>
+            <p className="text-sm mt-1">This job was cancelled.</p>
+            <button
+              onClick={handleRetry}
+              disabled={retrying}
+              className="mt-3 px-4 py-2 bg-yellow-600 hover:bg-yellow-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
+            >
+              {retrying ? "Retrying..." : "Retry"}
+            </button>
+          </div>
         )}
 
         {/* Error */}

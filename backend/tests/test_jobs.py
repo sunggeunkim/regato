@@ -1,6 +1,6 @@
 import pytest
 
-from app.db_models import JobRecord
+from app.db_models import JobRecord, Project
 
 
 @pytest.mark.asyncio
@@ -107,3 +107,107 @@ async def test_list_jobs_filter_by_status(user_client, db):
     jobs = res.json()["jobs"]
     assert len(jobs) == 2
     assert all(j["status"] == "complete" for j in jobs)
+
+
+@pytest.mark.asyncio
+async def test_create_job_requires_project(user_client):
+    res = await user_client.post(
+        "/api/jobs",
+        data={"youtube_url": "https://youtube.com/watch?v=test"},
+    )
+    assert res.status_code == 400
+    assert "project_id" in res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_create_job_invalid_project(user_client):
+    res = await user_client.post(
+        "/api/jobs",
+        data={
+            "youtube_url": "https://youtube.com/watch?v=test",
+            "project_id": "nonexistent",
+        },
+    )
+    assert res.status_code == 400
+    assert "not found" in res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_create_job_with_project(user_client, db):
+    project = Project(id="test-proj", user_id="user-1", name="Test")
+    db.add(project)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs",
+        data={
+            "youtube_url": "https://youtube.com/watch?v=test",
+            "project_id": "test-proj",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_delete_completed_job(user_client, db):
+    job = JobRecord(
+        id="del-complete",
+        user_id="user-1",
+        source_type="youtube",
+        status="complete",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.delete("/api/jobs/del-complete")
+    assert res.status_code == 200
+
+    res = await user_client.get("/api/jobs/del-complete")
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_failed_job(user_client, db):
+    job = JobRecord(
+        id="del-failed",
+        user_id="user-1",
+        source_type="youtube",
+        status="failed",
+        error="Something broke",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.delete("/api/jobs/del-failed")
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cannot_delete_running_job(user_client, db):
+    job = JobRecord(
+        id="del-running",
+        user_id="user-1",
+        source_type="youtube",
+        status="transcribing",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.delete("/api/jobs/del-running")
+    assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_cannot_delete_other_users_job(user_client, db):
+    job = JobRecord(
+        id="del-other",
+        user_id="other-user",
+        source_type="youtube",
+        status="complete",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.delete("/api/jobs/del-other")
+    assert res.status_code == 404

@@ -19,6 +19,7 @@ export default function DashboardPage() {
   const [tags, setTags] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [selectedProjectId, setSelectedProjectId] = useState(null);
   const [statusFilter, setStatusFilter] = useState(null);
   const [tagFilter, setTagFilter] = useState(null);
 
@@ -47,6 +48,13 @@ export default function DashboardPage() {
     fetchTags();
   }, [fetchProjects, fetchTags]);
 
+  // Auto-select project if only one exists
+  useEffect(() => {
+    if (projects.length === 1 && !selectedProjectId) {
+      setSelectedProjectId(projects[0].id);
+    }
+  }, [projects, selectedProjectId]);
+
   useEffect(() => {
     fetchJobs();
   }, [fetchJobs]);
@@ -72,7 +80,31 @@ export default function DashboardPage() {
         />
 
         <main className="flex-1 min-w-0">
-          <UploadForm onJobCreated={handleJobCreated} disabled={false} />
+          <div className="flex items-center gap-3 mb-4">
+            <label className="text-sm text-gray-400">Project:</label>
+            <select
+              value={selectedProjectId || ""}
+              onChange={(e) => setSelectedProjectId(e.target.value || null)}
+              className="bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-300 px-3 py-1.5 focus:outline-none focus:border-blue-500"
+            >
+              <option value="">Select a project...</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            {!selectedProjectId && projects.length === 0 && (
+              <span className="text-xs text-gray-500">
+                Create a project first using the sidebar
+              </span>
+            )}
+          </div>
+          <UploadForm
+            onJobCreated={handleJobCreated}
+            disabled={!selectedProjectId}
+            projectId={selectedProjectId}
+          />
 
           {/* Filters */}
           <div className="mt-6 flex flex-wrap items-center gap-3">

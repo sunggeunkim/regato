@@ -45,8 +45,36 @@ export async function listJobs({ projectId, tagId, status, page = 1 } = {}) {
   return res.json();
 }
 
+export async function updateJob(jobId, data) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function assignOrphanJobs(projectId) {
+  const res = await fetch(`${API_BASE}/jobs/assign-orphans`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_id: projectId }),
+  });
+  return res.json();
+}
+
+export async function deleteJob(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}`, { method: "DELETE" });
+  return res.json();
+}
+
 export async function retryJob(jobId) {
   const res = await fetch(`${API_BASE}/jobs/${jobId}/retry`, { method: "POST" });
+  return res.json();
+}
+
+export async function cancelJob(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/cancel`, { method: "POST" });
   return res.json();
 }
 
