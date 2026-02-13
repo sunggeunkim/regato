@@ -8,9 +8,11 @@ backend/.venv/
 
 # Environment
 .env
+backend/.env
 
 # Data (runtime storage)
 data/
+backend/data/
 
 # Frontend
 frontend/node_modules/
