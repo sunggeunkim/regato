@@ -1,5 +1,10 @@
+import os
 import subprocess
 from pathlib import Path
+
+# Suppress ONNX Runtime C++ native GPU discovery warning on systems without GPU (e.g. WSL2).
+# Must be set before importing onnxruntime (loaded by faster_whisper).
+os.environ.setdefault("ORT_LOG_LEVEL", "3")  # 3 = ERROR
 
 from faster_whisper import WhisperModel
 
