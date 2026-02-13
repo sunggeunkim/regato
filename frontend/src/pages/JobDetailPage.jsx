@@ -166,6 +166,22 @@ export default function JobDetailPage() {
               )}
               <span>{new Date(job.created_at).toLocaleString()}</span>
               <span>&middot;</span>
+              <span className={`px-2 py-0.5 rounded-full text-xs ${
+                job.mode === "manual"
+                  ? "bg-purple-100 text-purple-700"
+                  : "bg-blue-100 text-blue-700"
+              }`}>
+                {job.mode === "manual" ? "Manual" : "AI"}
+              </span>
+              {job.prompt_version && (
+                <>
+                  <span>&middot;</span>
+                  <span className="text-xs">
+                    Prompt v{job.prompt_version.version} ({job.prompt_version.min_clip_duration}-{job.prompt_version.max_clip_duration}s)
+                  </span>
+                </>
+              )}
+              <span>&middot;</span>
               <select
                 value={job.project?.id || ""}
                 onChange={(e) => handleChangeProject(e.target.value)}

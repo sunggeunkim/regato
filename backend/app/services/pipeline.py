@@ -1,11 +1,15 @@
+import json
 import traceback
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.config import settings
 from app.database import AsyncSessionLocal
+from app.db_models import PromptVersion
 from app.event_bus import event_bus
 from app.job_repository import add_clip, get_job, update_job
-from app.models import Clip, ClipExport, Platform
+from app.models import Clip, ClipExport, ClipSuggestion, Platform
 from app.services import analyzer, captioner, cropper, downloader, extractor, exporter
 from app.services import transcriber as transcriber_service
 from app.worker import run_in_thread
@@ -40,6 +44,22 @@ async def _save(job_id: str, **kwargs):
         await db.commit()
 
 
+def _manual_segments_to_suggestions(segments_json: str) -> list[ClipSuggestion]:
+    """Convert manual segment JSON into ClipSuggestion objects."""
+    segments = json.loads(segments_json)
+    suggestions = []
+    for i, seg in enumerate(segments):
+        suggestions.append(ClipSuggestion(
+            start_time=float(seg["start"]),
+            end_time=float(seg["end"]),
+            title=seg.get("title", f"Clip {i + 1}"),
+            description=seg.get("description", "Manually selected segment"),
+            virality_score=5,
+            reasoning="Manually selected by user",
+        ))
+    return suggestions
+
+
 async def run_pipeline(job_id: str, source: str):
     """Run the full video-to-shorts pipeline."""
     job_dir = settings.data_dir / "jobs" / job_id
@@ -47,10 +67,28 @@ async def run_pipeline(job_id: str, source: str):
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        # Read job's selected platforms
+        # Read job record including mode, prompt, and platform settings
         async with AsyncSessionLocal() as db:
             job_record = await get_job(db, job_id)
             target_platforms = job_record.platforms.split(",") if job_record and job_record.platforms else ["instagram", "youtube", "tiktok"]
+            job_mode = getattr(job_record, "mode", None) or "ai"
+            manual_segments_raw = getattr(job_record, "manual_segments", None)
+            prompt_version_id = getattr(job_record, "prompt_version_id", None)
+
+        # Load prompt version if AI mode with custom prompt
+        custom_system_prompt = None
+        min_clip_duration = 15
+        max_clip_duration = 60
+        if job_mode == "ai" and prompt_version_id:
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(
+                    select(PromptVersion).where(PromptVersion.id == prompt_version_id)
+                )
+                pv = result.scalar_one_or_none()
+                if pv:
+                    custom_system_prompt = pv.system_prompt
+                    min_clip_duration = pv.min_clip_duration
+                    max_clip_duration = pv.max_clip_duration
 
         # Step 1: Download (if YouTube URL)
         video_path = job_dir / "source.mp4"
@@ -79,7 +117,7 @@ async def run_pipeline(job_id: str, source: str):
                 "message": "Download complete",
             })
 
-        # Step 2: Transcribe
+        # Step 2: Transcribe (needed for captions in both modes)
         _check_cancelled(job_id)
         await _save(job_id, status="transcribing")
         _emit(job_id, "progress", {
@@ -97,20 +135,31 @@ async def run_pipeline(job_id: str, source: str):
             "message": f"Transcription complete ({len(transcript.segments)} segments)",
         })
 
-        # Step 3: Analyze
+        # Step 3: Analyze or use manual segments
         _check_cancelled(job_id)
-        await _save(job_id, status="analyzing")
-        _emit(job_id, "progress", {
-            "step": "analyze", "percent": 40,
-            "message": "AI analyzing transcript for best clips...",
-        })
-        suggestions = await run_in_thread(
-            analyzer.analyze_transcript, transcript
-        )
-        _emit(job_id, "progress", {
-            "step": "analyze", "percent": 50,
-            "message": f"Found {len(suggestions)} potential clips",
-        })
+        if job_mode == "manual" and manual_segments_raw:
+            _emit(job_id, "progress", {
+                "step": "analyze", "percent": 50,
+                "message": "Using manually defined clip segments...",
+            })
+            suggestions = _manual_segments_to_suggestions(manual_segments_raw)
+        else:
+            await _save(job_id, status="analyzing")
+            _emit(job_id, "progress", {
+                "step": "analyze", "percent": 40,
+                "message": "AI analyzing transcript for best clips...",
+            })
+            suggestions = await run_in_thread(
+                analyzer.analyze_transcript,
+                transcript,
+                custom_system_prompt,
+                min_clip_duration,
+                max_clip_duration,
+            )
+            _emit(job_id, "progress", {
+                "step": "analyze", "percent": 50,
+                "message": f"Found {len(suggestions)} potential clips",
+            })
 
         # Steps 4-7: Process each clip
         total_clips = len(suggestions)

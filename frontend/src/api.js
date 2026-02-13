@@ -14,22 +14,32 @@ export async function logout() {
 
 // --- Jobs ---
 
-export async function createJobFromURL(url, projectId = null, title = null, platforms = null) {
+export async function createJobFromURL(url, projectId = null, title = null, platforms = null, options = {}) {
   const form = new FormData();
   form.append("youtube_url", url);
   if (projectId) form.append("project_id", projectId);
   if (title) form.append("title", title);
   if (platforms) form.append("platforms", platforms);
+  if (options.mode) form.append("mode", options.mode);
+  if (options.manual_segments) form.append("manual_segments", JSON.stringify(options.manual_segments));
+  if (options.system_prompt) form.append("system_prompt", options.system_prompt);
+  if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
+  if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
 
-export async function createJobFromFile(file, projectId = null, title = null, platforms = null) {
+export async function createJobFromFile(file, projectId = null, title = null, platforms = null, options = {}) {
   const form = new FormData();
   form.append("file", file);
   if (projectId) form.append("project_id", projectId);
   if (title) form.append("title", title);
   if (platforms) form.append("platforms", platforms);
+  if (options.mode) form.append("mode", options.mode);
+  if (options.manual_segments) form.append("manual_segments", JSON.stringify(options.manual_segments));
+  if (options.system_prompt) form.append("system_prompt", options.system_prompt);
+  if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
+  if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
@@ -141,6 +151,23 @@ export async function deleteProject(projectId) {
   const res = await fetch(`${API_BASE}/projects/${projectId}`, {
     method: "DELETE",
   });
+  return res.json();
+}
+
+// --- Prompts ---
+
+export async function listPromptVersions(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/prompts`);
+  return res.json();
+}
+
+export async function getLatestPrompt(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/prompts/latest`);
+  return res.json();
+}
+
+export async function getPromptVersion(projectId, version) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/prompts/${version}`);
   return res.json();
 }
 

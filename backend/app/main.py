@@ -7,7 +7,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
 from app.database import AsyncSessionLocal, Base, engine
-from app.routes import admin, auth, clips, health, jobs, projects, tags
+from app.routes import admin, auth, clips, health, jobs, projects, prompts, tags
 from app.seed import ensure_admin
 
 
@@ -22,6 +22,15 @@ async def lifespan(app: FastAPI):
         ))
         await conn.execute(text(
             "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS platforms VARCHAR(100) NOT NULL DEFAULT 'instagram,youtube,tiktok'"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS mode VARCHAR(10) NOT NULL DEFAULT 'ai'"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS prompt_version_id VARCHAR REFERENCES prompt_versions(id) ON DELETE SET NULL"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS manual_segments TEXT"
         ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
@@ -45,4 +54,5 @@ app.include_router(admin.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
 app.include_router(clips.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
+app.include_router(prompts.router, prefix="/api")
 app.include_router(tags.router, prefix="/api")

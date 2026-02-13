@@ -11,7 +11,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.auth import require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import JobRecord, Project, User
+from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.job_repository import clear_clips, create_job, get_job, list_user_jobs, update_job
 from app.services.pipeline import request_cancel
@@ -32,6 +32,14 @@ def _job_to_dict(job):
         "progress_message": job.progress_message,
         "error": job.error,
         "platforms": job.platforms.split(",") if job.platforms else [],
+        "mode": getattr(job, "mode", None) or "ai",
+        "prompt_version": {
+            "id": job.prompt_version.id,
+            "version": job.prompt_version.version,
+            "min_clip_duration": job.prompt_version.min_clip_duration,
+            "max_clip_duration": job.prompt_version.max_clip_duration,
+        } if getattr(job, "prompt_version", None) else None,
+        "manual_segments": json.loads(job.manual_segments) if getattr(job, "manual_segments", None) else None,
         "project": {
             "id": job.project.id,
             "name": job.project.name,
@@ -70,6 +78,11 @@ async def create_job_endpoint(
     project_id: str | None = Form(default=None),
     title: str | None = Form(default=None),
     platforms: str | None = Form(default=None),
+    mode: str = Form(default="ai"),
+    manual_segments: str | None = Form(default=None),
+    system_prompt: str | None = Form(default=None),
+    min_clip_duration: int | None = Form(default=None),
+    max_clip_duration: int | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -77,6 +90,32 @@ async def create_job_endpoint(
         raise HTTPException(status_code=400, detail="Provide youtube_url or file")
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
+
+    # Validate mode
+    if mode not in ("ai", "manual"):
+        raise HTTPException(status_code=400, detail="mode must be 'ai' or 'manual'")
+
+    # Validate manual mode
+    if mode == "manual":
+        if not manual_segments:
+            raise HTTPException(
+                status_code=400,
+                detail="manual_segments is required for manual mode",
+            )
+        try:
+            segments = json.loads(manual_segments)
+            if not isinstance(segments, list) or len(segments) == 0:
+                raise ValueError
+            for seg in segments:
+                if "start" not in seg or "end" not in seg:
+                    raise ValueError
+                if float(seg["end"]) <= float(seg["start"]):
+                    raise ValueError
+        except (json.JSONDecodeError, ValueError, TypeError):
+            raise HTTPException(
+                status_code=400,
+                detail="manual_segments must be a JSON array of {start, end} objects with end > start",
+            )
 
     # Validate and normalize platforms
     valid_platforms = {"instagram", "youtube", "tiktok"}
@@ -97,6 +136,38 @@ async def create_job_endpoint(
     )
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Project not found")
+
+    # Handle prompt version (only for AI mode)
+    prompt_version_id = None
+    if mode == "ai" and system_prompt is not None:
+        min_dur = min_clip_duration or 15
+        max_dur = max_clip_duration or 60
+        if min_dur >= max_dur:
+            raise HTTPException(
+                status_code=400,
+                detail="min_clip_duration must be less than max_clip_duration",
+            )
+
+        # Auto-create a new prompt version
+        from sqlalchemy import func as sa_func
+        result = await db.execute(
+            select(sa_func.coalesce(sa_func.max(PromptVersion.version), 0)).where(
+                PromptVersion.project_id == project_id
+            )
+        )
+        current_max = result.scalar()
+
+        pv = PromptVersion(
+            project_id=project_id,
+            user_id=user.id,
+            version=current_max + 1,
+            system_prompt=system_prompt,
+            min_clip_duration=min_dur,
+            max_clip_duration=max_dur,
+        )
+        db.add(pv)
+        await db.flush()
+        prompt_version_id = pv.id
 
     job_id = str(uuid.uuid4())
     job_dir = settings.data_dir / "jobs" / job_id
@@ -131,6 +202,9 @@ async def create_job_endpoint(
         source_filename=source_filename,
         title=title,
         platforms=platforms,
+        mode=mode,
+        prompt_version_id=prompt_version_id,
+        manual_segments=manual_segments if mode == "manual" else None,
     )
     await db.commit()
 

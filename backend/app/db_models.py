@@ -75,6 +75,34 @@ class Project(Base):
 
     user: Mapped["User"] = relationship(back_populates="projects")
     jobs: Mapped[list["JobRecord"]] = relationship(back_populates="project")
+    prompt_versions: Mapped[list["PromptVersion"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class PromptVersion(Base):
+    __tablename__ = "prompt_versions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    max_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "version", name="uq_project_prompt_version"),
+    )
+
+    project: Mapped["Project"] = relationship(back_populates="prompt_versions")
+    user: Mapped["User"] = relationship()
+    jobs: Mapped[list["JobRecord"]] = relationship(back_populates="prompt_version")
 
 
 class JobRecord(Base):
@@ -89,6 +117,11 @@ class JobRecord(Base):
     source_filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
     title: Mapped[str | None] = mapped_column(String(500), nullable=True)
     platforms: Mapped[str] = mapped_column(String(100), nullable=False, default="instagram,youtube,tiktok")
+    mode: Mapped[str] = mapped_column(String(10), nullable=False, default="ai")
+    prompt_version_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("prompt_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    manual_segments: Mapped[str | None] = mapped_column(Text, nullable=True)
     progress_percent: Mapped[int] = mapped_column(Integer, default=0)
     progress_message: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -97,6 +130,7 @@ class JobRecord(Base):
 
     user: Mapped["User"] = relationship(back_populates="jobs")
     project: Mapped["Project | None"] = relationship(back_populates="jobs")
+    prompt_version: Mapped["PromptVersion | None"] = relationship(back_populates="jobs")
     clips: Mapped[list["ClipRecord"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     tags: Mapped[list["Tag"]] = relationship(secondary=job_tags, back_populates="jobs")
 

@@ -15,6 +15,9 @@ async def create_job(
     source_filename: str | None = None,
     title: str | None = None,
     platforms: str = "instagram,youtube,tiktok",
+    mode: str = "ai",
+    prompt_version_id: str | None = None,
+    manual_segments: str | None = None,
 ) -> JobRecord:
     job = JobRecord(
         id=job_id,
@@ -25,6 +28,9 @@ async def create_job(
         source_filename=source_filename,
         title=title,
         platforms=platforms,
+        mode=mode,
+        prompt_version_id=prompt_version_id,
+        manual_segments=manual_segments,
     )
     db.add(job)
     await db.flush()
@@ -38,6 +44,7 @@ async def get_job(db: AsyncSession, job_id: str) -> JobRecord | None:
             selectinload(JobRecord.clips).selectinload(ClipRecord.exports),
             selectinload(JobRecord.tags),
             selectinload(JobRecord.project),
+            selectinload(JobRecord.prompt_version),
         )
         .where(JobRecord.id == job_id)
     )
@@ -59,6 +66,7 @@ async def list_user_jobs(
             selectinload(JobRecord.clips).selectinload(ClipRecord.exports),
             selectinload(JobRecord.tags),
             selectinload(JobRecord.project),
+            selectinload(JobRecord.prompt_version),
         )
         .where(JobRecord.user_id == user_id)
     )
