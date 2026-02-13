@@ -4,6 +4,22 @@ from pathlib import Path
 from app.models import Word
 
 
+def _pick_font() -> str:
+    """Pick a font that supports CJK characters, falling back to Arial."""
+    try:
+        result = subprocess.run(
+            ["fc-list", ":lang=ko", "-f", "%{family}\n"],
+            capture_output=True, text=True, timeout=5,
+        )
+        for line in result.stdout.strip().splitlines():
+            family = line.split(",")[0].strip()
+            if family:
+                return family
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+    return "Arial"
+
+
 def _format_ass_time(seconds: float) -> str:
     """Format seconds as ASS timestamp (H:MM:SS.cc)."""
     h = int(seconds // 3600)
@@ -18,6 +34,7 @@ def _generate_ass_file(
     video_height: int = 1920,
 ) -> str:
     """Generate ASS subtitle file with word-level karaoke-style highlighting."""
+    font = _pick_font()
     header = f"""[Script Info]
 Title: Auto Captions
 ScriptType: v4.00+
@@ -27,7 +44,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,40,40,180,1
+Style: Default,{font},72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,40,40,180,0
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
