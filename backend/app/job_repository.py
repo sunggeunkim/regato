@@ -13,6 +13,8 @@ async def create_job(
     project_id: str | None = None,
     source_url: str | None = None,
     source_filename: str | None = None,
+    title: str | None = None,
+    platforms: str = "instagram,youtube,tiktok",
 ) -> JobRecord:
     job = JobRecord(
         id=job_id,
@@ -21,6 +23,8 @@ async def create_job(
         source_type=source_type,
         source_url=source_url,
         source_filename=source_filename,
+        title=title,
+        platforms=platforms,
     )
     db.add(job)
     await db.flush()

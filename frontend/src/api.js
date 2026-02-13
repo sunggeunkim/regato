@@ -14,18 +14,22 @@ export async function logout() {
 
 // --- Jobs ---
 
-export async function createJobFromURL(url, projectId = null) {
+export async function createJobFromURL(url, projectId = null, title = null, platforms = null) {
   const form = new FormData();
   form.append("youtube_url", url);
   if (projectId) form.append("project_id", projectId);
+  if (title) form.append("title", title);
+  if (platforms) form.append("platforms", platforms);
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
 
-export async function createJobFromFile(file, projectId = null) {
+export async function createJobFromFile(file, projectId = null, title = null, platforms = null) {
   const form = new FormData();
   form.append("file", file);
   if (projectId) form.append("project_id", projectId);
+  if (title) form.append("title", title);
+  if (platforms) form.append("platforms", platforms);
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }

@@ -87,6 +87,8 @@ class JobRecord(Base):
     source_type: Mapped[str] = mapped_column(String(20), nullable=False)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    platforms: Mapped[str] = mapped_column(String(100), nullable=False, default="instagram,youtube,tiktok")
     progress_percent: Mapped[int] = mapped_column(Integer, default=0)
     progress_message: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

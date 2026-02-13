@@ -1,172 +1,109 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
-import Sidebar from "../components/Sidebar";
-import UploadForm from "../components/UploadForm";
-import JobCard from "../components/JobCard";
-import TagFilter from "../components/TagFilter";
-import {
-  listJobs,
-  listProjects,
-  createProject,
-  listTags,
-} from "../api";
+import { listProjects, createProject } from "../api";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const [jobs, setJobs] = useState([]);
   const [projects, setProjects] = useState([]);
-  const [tags, setTags] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [selectedProjectId, setSelectedProjectId] = useState(null);
-  const [statusFilter, setStatusFilter] = useState(null);
-  const [tagFilter, setTagFilter] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
 
   const fetchProjects = useCallback(async () => {
     const data = await listProjects();
     setProjects(data.projects);
   }, []);
 
-  const fetchTags = useCallback(async () => {
-    const data = await listTags();
-    setTags(data.tags);
-  }, []);
-
-  const fetchJobs = useCallback(async () => {
-    const data = await listJobs({
-      status: statusFilter,
-      tagId: tagFilter,
-      page,
-    });
-    setJobs(data.jobs);
-    setTotal(data.total);
-  }, [statusFilter, tagFilter, page]);
-
   useEffect(() => {
     fetchProjects();
-    fetchTags();
-  }, [fetchProjects, fetchTags]);
+  }, [fetchProjects]);
 
-  // Auto-select project if only one exists
-  useEffect(() => {
-    if (projects.length === 1 && !selectedProjectId) {
-      setSelectedProjectId(projects[0].id);
-    }
-  }, [projects, selectedProjectId]);
-
-  useEffect(() => {
-    fetchJobs();
-  }, [fetchJobs]);
-
-  const handleJobCreated = (id) => {
-    navigate(`/jobs/${id}`);
+  const handleCreate = async (e) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    await createProject(newName.trim(), "");
+    setNewName("");
+    setCreating(false);
+    fetchProjects();
   };
-
-  const handleCreateProject = async (name) => {
-    await createProject(name, "");
-  };
-
-  const totalPages = Math.ceil(total / 20);
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-gray-50">
       <Navbar />
-      <div className="max-w-7xl mx-auto px-4 py-6 flex gap-6">
-        <Sidebar
-          projects={projects}
-          onCreateProject={handleCreateProject}
-          onRefresh={fetchProjects}
-        />
+      <div className="max-w-5xl mx-auto px-4 py-8">
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Projects</h1>
 
-        <main className="flex-1 min-w-0">
-          <div className="flex items-center gap-3 mb-4">
-            <label className="text-sm text-gray-400">Project:</label>
-            <select
-              value={selectedProjectId || ""}
-              onChange={(e) => setSelectedProjectId(e.target.value || null)}
-              className="bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-300 px-3 py-1.5 focus:outline-none focus:border-blue-500"
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {projects.map((p) => (
+            <div
+              key={p.id}
+              onClick={() => navigate(`/projects/${p.id}`)}
+              className="bg-white border border-gray-200 rounded-lg p-5 cursor-pointer hover:border-blue-300 hover:shadow-md transition-all"
             >
-              <option value="">Select a project...</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            {!selectedProjectId && projects.length === 0 && (
-              <span className="text-xs text-gray-500">
-                Create a project first using the sidebar
-              </span>
-            )}
-          </div>
-          <UploadForm
-            onJobCreated={handleJobCreated}
-            disabled={!selectedProjectId}
-            projectId={selectedProjectId}
-          />
-
-          {/* Filters */}
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            <select
-              value={statusFilter || ""}
-              onChange={(e) => {
-                setStatusFilter(e.target.value || null);
-                setPage(1);
-              }}
-              className="bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-300 px-3 py-1.5 focus:outline-none"
-            >
-              <option value="">All statuses</option>
-              <option value="complete">Complete</option>
-              <option value="failed">Failed</option>
-              <option value="queued">Queued</option>
-            </select>
-
-            <TagFilter
-              tags={tags}
-              selectedTagId={tagFilter}
-              onSelect={(id) => {
-                setTagFilter(id);
-                setPage(1);
-              }}
-            />
-          </div>
-
-          {/* Job list */}
-          <div className="mt-4 space-y-3">
-            {jobs.map((job) => (
-              <JobCard key={job.id} job={job} />
-            ))}
-            {jobs.length === 0 && (
-              <p className="text-center text-gray-500 py-12">
-                No jobs yet. Paste a YouTube URL or upload a video to get started.
+              <h2 className="text-lg font-semibold text-gray-900">{p.name}</h2>
+              <p className="text-sm text-gray-500 mt-1">
+                {p.job_count || 0} job{p.job_count !== 1 ? "s" : ""}
               </p>
-            )}
-          </div>
-
-          {/* Pagination */}
-          {totalPages > 1 && (
-            <div className="flex justify-center gap-2 mt-6">
-              <button
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page === 1}
-                className="text-sm text-gray-400 hover:text-white disabled:text-gray-600 px-3 py-1"
-              >
-                Prev
-              </button>
-              <span className="text-sm text-gray-500 px-3 py-1">
-                {page} / {totalPages}
-              </span>
-              <button
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                disabled={page === totalPages}
-                className="text-sm text-gray-400 hover:text-white disabled:text-gray-600 px-3 py-1"
-              >
-                Next
-              </button>
+              <p className="text-xs text-gray-400 mt-2">
+                {new Date(p.created_at).toLocaleDateString()}
+              </p>
             </div>
+          ))}
+
+          {/* New Project card */}
+          {creating ? (
+            <form
+              onSubmit={handleCreate}
+              className="bg-white border-2 border-dashed border-blue-300 rounded-lg p-5 flex flex-col justify-center"
+            >
+              <input
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Project name..."
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setCreating(false);
+                    setNewName("");
+                  }
+                }}
+              />
+              <div className="flex gap-2 mt-3">
+                <button
+                  type="submit"
+                  className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+                >
+                  Create
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreating(false);
+                    setNewName("");
+                  }}
+                  className="text-sm text-gray-500 hover:text-gray-700 px-4 py-2"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <button
+              onClick={() => setCreating(true)}
+              className="border-2 border-dashed border-gray-300 rounded-lg p-5 flex flex-col items-center justify-center text-gray-400 hover:border-blue-400 hover:text-blue-500 transition-colors cursor-pointer min-h-[120px]"
+            >
+              <span className="text-3xl leading-none mb-1">+</span>
+              <span className="text-sm font-medium">New Project</span>
+            </button>
           )}
-        </main>
+        </div>
+
+        {projects.length === 0 && !creating && (
+          <p className="text-center text-gray-400 py-12">
+            Create your first project to get started.
+          </p>
+        )}
       </div>
     </div>
   );

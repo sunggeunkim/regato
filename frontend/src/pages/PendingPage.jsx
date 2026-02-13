@@ -5,7 +5,7 @@ export default function PendingPage() {
 
   return (
     <div className="flex flex-col items-center justify-center min-h-screen px-4">
-      <div className="bg-gray-900 border border-gray-800 rounded-lg p-8 max-w-md text-center">
+      <div className="bg-white border border-gray-200 rounded-lg p-8 max-w-md text-center">
         <div className="w-12 h-12 bg-yellow-600/20 rounded-full flex items-center justify-center mx-auto mb-4">
           <svg
             className="w-6 h-6 text-yellow-500"
@@ -21,8 +21,8 @@ export default function PendingPage() {
             />
           </svg>
         </div>
-        <h2 className="text-xl font-bold text-white mb-2">Pending Approval</h2>
-        <p className="text-gray-400 text-sm mb-4">
+        <h2 className="text-xl font-bold text-gray-900 mb-2">Pending Approval</h2>
+        <p className="text-gray-500 text-sm mb-4">
           Your account ({user?.email}) is waiting for admin approval. You'll be
           able to use the app once an administrator approves your access.
         </p>
@@ -35,7 +35,7 @@ export default function PendingPage() {
           </button>
           <button
             onClick={logout}
-            className="bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm px-4 py-2 rounded-lg transition-colors"
+            className="bg-gray-100 hover:bg-gray-200 text-gray-600 text-sm px-4 py-2 rounded-lg transition-colors"
           >
             Sign out
           </button>

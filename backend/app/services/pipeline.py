@@ -4,7 +4,7 @@ from pathlib import Path
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.event_bus import event_bus
-from app.job_repository import add_clip, update_job
+from app.job_repository import add_clip, get_job, update_job
 from app.models import Clip, ClipExport, Platform
 from app.services import analyzer, captioner, cropper, downloader, extractor, exporter
 from app.services import transcriber as transcriber_service
@@ -47,6 +47,11 @@ async def run_pipeline(job_id: str, source: str):
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        # Read job's selected platforms
+        async with AsyncSessionLocal() as db:
+            job_record = await get_job(db, job_id)
+            target_platforms = job_record.platforms.split(",") if job_record and job_record.platforms else ["instagram", "youtube", "tiktok"]
+
         # Step 1: Download (if YouTube URL)
         video_path = job_dir / "source.mp4"
 
@@ -57,9 +62,18 @@ async def run_pipeline(job_id: str, source: str):
                 "step": "download", "percent": 0,
                 "message": "Downloading video...",
             })
-            await run_in_thread(
+            _, video_title = await run_in_thread(
                 downloader.download_video, source, video_path, job_id
             )
+
+            # Auto-fill title from YouTube if not set by user
+            if video_title:
+                async with AsyncSessionLocal() as db:
+                    job_record = await get_job(db, job_id)
+                    if job_record and not job_record.title:
+                        await update_job(db, job_id, title=video_title)
+                        await db.commit()
+
             _emit(job_id, "progress", {
                 "step": "download", "percent": 100,
                 "message": "Download complete",
@@ -151,7 +165,7 @@ async def run_pipeline(job_id: str, source: str):
             # Export for each platform
             await _save(job_id, status="exporting")
             exports = []
-            for platform in ["instagram", "youtube", "tiktok"]:
+            for platform in target_platforms:
                 _emit(job_id, "progress", {
                     "step": "export",
                     "percent": int(base_progress + 13),

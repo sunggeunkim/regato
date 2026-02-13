@@ -54,17 +54,17 @@ export default function ProjectPage() {
 
   if (!project) {
     return (
-      <div className="min-h-screen">
+      <div className="min-h-screen bg-gray-50">
         <Navbar />
         <div className="max-w-4xl mx-auto px-4 py-8">
-          <p className="text-gray-500">Loading...</p>
+          <p className="text-gray-400">Loading...</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-gray-50">
       <Navbar />
       <div className="max-w-4xl mx-auto px-4 py-8">
         <div className="flex items-center justify-between mb-6">
@@ -74,19 +74,19 @@ export default function ProjectPage() {
                 autoFocus
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1 text-white focus:outline-none focus:border-blue-500"
+                className="bg-white border border-gray-300 rounded-lg px-3 py-1 text-gray-900 focus:outline-none focus:border-blue-500"
                 onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
               />
               <button
                 type="submit"
-                className="text-sm text-blue-400 hover:text-blue-300"
+                className="text-sm text-blue-600 hover:text-blue-700"
               >
                 Save
               </button>
             </form>
           ) : (
             <h1
-              className="text-2xl font-bold text-white cursor-pointer hover:text-gray-300"
+              className="text-2xl font-bold text-gray-900 cursor-pointer hover:text-gray-600"
               onClick={() => setEditing(true)}
               title="Click to rename"
             >
@@ -95,7 +95,7 @@ export default function ProjectPage() {
           )}
           <button
             onClick={handleDelete}
-            className="text-sm text-red-400 hover:text-red-300"
+            className="text-sm text-red-500 hover:text-red-600"
           >
             Delete project
           </button>
@@ -112,7 +112,7 @@ export default function ProjectPage() {
             <JobCard key={job.id} job={job} />
           ))}
           {jobs.length === 0 && (
-            <p className="text-center text-gray-500 py-12">
+            <p className="text-center text-gray-400 py-12">
               No jobs in this project yet.
             </p>
           )}

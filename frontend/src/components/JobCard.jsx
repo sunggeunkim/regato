@@ -30,14 +30,15 @@ export default function JobCard({ job }) {
   return (
     <Link
       to={`/jobs/${job.id}`}
-      className="block bg-gray-900 border border-gray-800 rounded-lg p-4 hover:border-gray-700 transition-colors"
+      className="block bg-white border border-gray-200 rounded-lg p-4 hover:border-gray-300 transition-colors"
     >
       <div className="flex items-start justify-between">
         <div className="flex-1 min-w-0">
-          <p className="text-sm text-white truncate">
-            {job.source_type === "youtube"
-              ? job.source_url
-              : job.source_filename || "Uploaded video"}
+          <p className="text-sm text-gray-900 truncate">
+            {job.title
+              || (job.source_type === "youtube"
+                ? job.source_url
+                : job.source_filename || "Uploaded video")}
           </p>
           <div className="flex items-center gap-2 mt-1">
             <span
@@ -45,9 +46,9 @@ export default function JobCard({ job }) {
             >
               {job.status}
             </span>
-            <span className="text-xs text-gray-500">{timeAgo(job.created_at)}</span>
+            <span className="text-xs text-gray-400">{timeAgo(job.created_at)}</span>
             {job.status === "complete" && (
-              <span className="text-xs text-gray-500">
+              <span className="text-xs text-gray-400">
                 {job.clips.length} clip{job.clips.length !== 1 ? "s" : ""}
               </span>
             )}

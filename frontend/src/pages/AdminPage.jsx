@@ -36,25 +36,25 @@ export default function AdminPage() {
   };
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-gray-50">
       <Navbar />
       <div className="max-w-5xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold text-white mb-6">Admin Panel</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Admin Panel</h1>
 
         {/* Stats */}
         {stats && (
           <div className="grid grid-cols-3 gap-4 mb-8">
-            <div className="bg-gray-900 border border-gray-800 rounded-lg p-4">
-              <p className="text-2xl font-bold text-white">{stats.total_users}</p>
-              <p className="text-sm text-gray-400">Total Users</p>
+            <div className="bg-white border border-gray-200 rounded-lg p-4">
+              <p className="text-2xl font-bold text-gray-900">{stats.total_users}</p>
+              <p className="text-sm text-gray-500">Total Users</p>
             </div>
-            <div className="bg-gray-900 border border-gray-800 rounded-lg p-4">
+            <div className="bg-white border border-gray-200 rounded-lg p-4">
               <p className="text-2xl font-bold text-yellow-400">{stats.pending_users}</p>
-              <p className="text-sm text-gray-400">Pending Approval</p>
+              <p className="text-sm text-gray-500">Pending Approval</p>
             </div>
-            <div className="bg-gray-900 border border-gray-800 rounded-lg p-4">
-              <p className="text-2xl font-bold text-white">{stats.total_jobs}</p>
-              <p className="text-sm text-gray-400">Total Jobs</p>
+            <div className="bg-white border border-gray-200 rounded-lg p-4">
+              <p className="text-2xl font-bold text-gray-900">{stats.total_jobs}</p>
+              <p className="text-sm text-gray-500">Total Jobs</p>
             </div>
           </div>
         )}
@@ -64,7 +64,7 @@ export default function AdminPage() {
           <select
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value)}
-            className="bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-300 px-3 py-1.5 focus:outline-none"
+            className="bg-white border border-gray-300 rounded-lg text-sm text-gray-600 px-3 py-1.5 focus:outline-none"
           >
             <option value="">All roles</option>
             <option value="pending">Pending</option>
@@ -74,20 +74,20 @@ export default function AdminPage() {
         </div>
 
         {/* User table */}
-        <div className="bg-gray-900 border border-gray-800 rounded-lg overflow-hidden">
+        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
           <table className="w-full">
             <thead>
-              <tr className="border-b border-gray-800 text-left">
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">User</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Role</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Jobs</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Joined</th>
-                <th className="px-4 py-3 text-xs font-medium text-gray-500 uppercase">Actions</th>
+              <tr className="border-b border-gray-200 text-left">
+                <th className="px-4 py-3 text-xs font-medium text-gray-400 uppercase">User</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-400 uppercase">Role</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-400 uppercase">Jobs</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-400 uppercase">Joined</th>
+                <th className="px-4 py-3 text-xs font-medium text-gray-400 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody>
               {users.map((u) => (
-                <tr key={u.id} className="border-b border-gray-800/50">
+                <tr key={u.id} className="border-b border-gray-100">
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
                       {u.picture_url && (
@@ -99,8 +99,8 @@ export default function AdminPage() {
                         />
                       )}
                       <div>
-                        <p className="text-sm text-white">{u.name}</p>
-                        <p className="text-xs text-gray-500">{u.email}</p>
+                        <p className="text-sm text-gray-900">{u.name}</p>
+                        <p className="text-xs text-gray-400">{u.email}</p>
                       </div>
                     </div>
                   </td>
@@ -121,14 +121,14 @@ export default function AdminPage() {
                       <option value="admin">admin</option>
                     </select>
                   </td>
-                  <td className="px-4 py-3 text-sm text-gray-400">{u.job_count}</td>
-                  <td className="px-4 py-3 text-sm text-gray-500">
+                  <td className="px-4 py-3 text-sm text-gray-500">{u.job_count}</td>
+                  <td className="px-4 py-3 text-sm text-gray-400">
                     {new Date(u.created_at).toLocaleDateString()}
                   </td>
                   <td className="px-4 py-3">
                     <button
                       onClick={() => handleDelete(u.id, u.name)}
-                      className="text-xs text-red-400 hover:text-red-300"
+                      className="text-xs text-red-500 hover:text-red-600"
                     >
                       Delete
                     </button>
@@ -138,7 +138,7 @@ export default function AdminPage() {
             </tbody>
           </table>
           {users.length === 0 && (
-            <p className="text-center text-gray-500 py-8">No users found</p>
+            <p className="text-center text-gray-400 py-8">No users found</p>
           )}
         </div>
       </div>

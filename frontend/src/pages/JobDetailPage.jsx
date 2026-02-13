@@ -18,13 +18,23 @@ import {
   cancelJob,
 } from "../api";
 
+const STATUS_TO_STEP = {
+  downloading: "download",
+  transcribing: "transcribe",
+  analyzing: "analyze",
+  extracting: "extract",
+  cropping: "crop",
+  captioning: "caption",
+  exporting: "export",
+};
+
 export default function JobDetailPage() {
   const { jobId } = useParams();
   const navigate = useNavigate();
   const [job, setJob] = useState(null);
   const [allTags, setAllTags] = useState([]);
   const [allProjects, setAllProjects] = useState([]);
-  const { progress, clips, status: sseStatus, error } = useSSE(jobId);
+  const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime } = useSSE(jobId);
 
   const fetchJob = useCallback(async () => {
     const data = await getJob(jobId);
@@ -58,6 +68,15 @@ export default function JobDetailPage() {
   const isComplete = job?.status === "complete";
   const isFailed = job?.status === "failed";
   const isCancelled = job?.status === "cancelled";
+
+  // Use SSE progress when available; otherwise fall back to the job's persisted state
+  const effectiveProgress = progress || (isRunning && STATUS_TO_STEP[job.status]
+    ? {
+        step: STATUS_TO_STEP[job.status],
+        percent: job.progress_percent || 0,
+        message: job.progress_message || `${job.status.charAt(0).toUpperCase() + job.status.slice(1)}...`,
+      }
+    : null);
 
   const handleAddTag = async (tagId) => {
     await addTagToJob(jobId, tagId);
@@ -106,37 +125,51 @@ export default function JobDetailPage() {
 
   if (!job) {
     return (
-      <div className="min-h-screen">
+      <div className="min-h-screen bg-gray-50">
         <Navbar />
         <div className="max-w-4xl mx-auto px-4 py-8">
-          <p className="text-gray-500">Loading...</p>
+          <p className="text-gray-400">Loading...</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-gray-50">
       <Navbar />
       <div className="max-w-4xl mx-auto px-4 py-8">
-        <Link to="/" className="text-sm text-gray-500 hover:text-gray-300 mb-4 inline-block">
+        <Link to="/" className="text-sm text-gray-400 hover:text-gray-700 mb-4 inline-block">
           &larr; Back to Dashboard
         </Link>
 
         <div className="flex items-start justify-between mb-4">
           <div>
-            <h1 className="text-xl font-bold text-white">
-              {job.source_type === "youtube"
-                ? job.source_url
-                : job.source_filename || "Uploaded video"}
+            <h1 className="text-xl font-bold text-gray-900">
+              {job.title
+                || (job.source_type === "youtube"
+                  ? job.source_url
+                  : job.source_filename || "Uploaded video")}
             </h1>
-            <div className="flex items-center gap-2 text-sm text-gray-500 mt-1">
+            <div className="flex items-center gap-2 text-sm text-gray-400 mt-1">
+              {job.title && job.source_url && (
+                <>
+                  <a
+                    href={job.source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-blue-500 truncate max-w-xs"
+                  >
+                    {job.source_url}
+                  </a>
+                  <span>&middot;</span>
+                </>
+              )}
               <span>{new Date(job.created_at).toLocaleString()}</span>
               <span>&middot;</span>
               <select
                 value={job.project?.id || ""}
                 onChange={(e) => handleChangeProject(e.target.value)}
-                className="bg-gray-800 border border-gray-700 rounded text-xs text-gray-300 px-2 py-0.5 focus:outline-none focus:border-blue-500"
+                className="bg-white border border-gray-300 rounded text-xs text-gray-600 px-2 py-0.5 focus:outline-none focus:border-blue-500"
               >
                 {!job.project && <option value="">No project</option>}
                 {allProjects.map((p) => (
@@ -152,7 +185,7 @@ export default function JobDetailPage() {
               <button
                 onClick={handleCancel}
                 disabled={cancelling}
-                className="text-sm text-yellow-400 hover:text-yellow-300 disabled:opacity-50"
+                className="text-sm text-yellow-600 hover:text-yellow-700 disabled:opacity-50"
               >
                 {cancelling ? "Cancelling..." : "Cancel job"}
               </button>
@@ -160,7 +193,7 @@ export default function JobDetailPage() {
             {(isComplete || isFailed || isCancelled) && (
               <button
                 onClick={handleDelete}
-                className="text-sm text-red-400 hover:text-red-300"
+                className="text-sm text-red-500 hover:text-red-600"
               >
                 Delete job
               </button>
@@ -182,12 +215,12 @@ export default function JobDetailPage() {
 
         {/* Progress */}
         {(isRunning || sseStatus === "running") && (
-          <JobProgress progress={progress} />
+          <JobProgress progress={effectiveProgress} stepTimes={stepTimes} jobStartTime={jobStartTime} />
         )}
 
         {/* Cancelled */}
         {isCancelled && (
-          <div className="mt-6 p-4 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200">
+          <div className="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg text-yellow-800">
             <p className="font-semibold">Cancelled</p>
             <p className="text-sm mt-1">This job was cancelled.</p>
             <button
@@ -202,7 +235,7 @@ export default function JobDetailPage() {
 
         {/* Error */}
         {(isFailed || sseStatus === "error") && (
-          <div className="mt-6 p-4 bg-red-900/50 border border-red-700 rounded-lg text-red-200">
+          <div className="mt-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-800">
             <p className="font-semibold">Error</p>
             <p className="text-sm mt-1">{job.error || error}</p>
             <button

@@ -35,13 +35,13 @@ export default function TagManager({ jobId, jobTags, allTags, onAdd, onRemove, o
       <div className="relative">
         <button
           onClick={() => setOpen(!open)}
-          className="text-xs text-gray-500 hover:text-gray-300 px-2 py-0.5 border border-gray-700 rounded-full"
+          className="text-xs text-gray-400 hover:text-gray-700 px-2 py-0.5 border border-gray-300 rounded-full"
         >
           + tag
         </button>
 
         {open && (
-          <div className="absolute z-10 mt-1 w-48 bg-gray-800 border border-gray-700 rounded-lg shadow-lg p-2">
+          <div className="absolute z-10 mt-1 w-48 bg-white border border-gray-200 rounded-lg shadow-lg p-2">
             {available.map((t) => (
               <button
                 key={t.id}
@@ -49,7 +49,7 @@ export default function TagManager({ jobId, jobTags, allTags, onAdd, onRemove, o
                   onAdd(t.id);
                   setOpen(false);
                 }}
-                className="w-full text-left text-sm text-gray-300 hover:bg-gray-700 px-2 py-1 rounded flex items-center gap-2"
+                className="w-full text-left text-sm text-gray-700 hover:bg-gray-100 px-2 py-1 rounded flex items-center gap-2"
               >
                 <span
                   className="w-2 h-2 rounded-full"
@@ -58,17 +58,17 @@ export default function TagManager({ jobId, jobTags, allTags, onAdd, onRemove, o
                 {t.name}
               </button>
             ))}
-            <div className="flex gap-1 mt-1 pt-1 border-t border-gray-700">
+            <div className="flex gap-1 mt-1 pt-1 border-t border-gray-200">
               <input
                 value={newTagName}
                 onChange={(e) => setNewTagName(e.target.value)}
                 placeholder="New tag"
-                className="flex-1 bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs text-white placeholder-gray-500 focus:outline-none"
+                className="flex-1 bg-gray-50 border border-gray-300 rounded px-2 py-1 text-xs text-gray-900 placeholder-gray-400 focus:outline-none"
                 onKeyDown={(e) => e.key === "Enter" && handleCreate()}
               />
               <button
                 onClick={handleCreate}
-                className="text-xs text-blue-400 hover:text-blue-300 px-2"
+                className="text-xs text-blue-600 hover:text-blue-700 px-2"
               >
                 Add
               </button>

@@ -8,7 +8,7 @@ export default function TagFilter({ tags, selectedTagId, onSelect }) {
           className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
             selectedTagId === t.id
               ? "border-transparent"
-              : "border-gray-700 hover:border-gray-600"
+              : "border-gray-300 hover:border-gray-400"
           }`}
           style={
             selectedTagId === t.id

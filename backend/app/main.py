@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
@@ -15,6 +16,13 @@ async def lifespan(app: FastAPI):
     settings.ensure_dirs()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Add columns if missing (for existing PostgreSQL databases)
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS title VARCHAR(500)"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS platforms VARCHAR(100) NOT NULL DEFAULT 'instagram,youtube,tiktok'"
+        ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
     yield

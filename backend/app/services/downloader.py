@@ -5,8 +5,8 @@ import yt_dlp
 from app.event_bus import event_bus
 
 
-def download_video(url: str, output_path: Path, job_id: str) -> Path:
-    """Download a YouTube video using yt-dlp."""
+def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str | None]:
+    """Download a YouTube video using yt-dlp. Returns (path, video_title)."""
 
     def progress_hook(d):
         if d["status"] == "downloading":
@@ -33,7 +33,10 @@ def download_video(url: str, output_path: Path, job_id: str) -> Path:
         "no_warnings": True,
     }
 
+    video_title = None
     with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+        info = ydl.extract_info(url, download=True)
+        if info:
+            video_title = info.get("title")
 
-    return output_path
+    return output_path, video_title

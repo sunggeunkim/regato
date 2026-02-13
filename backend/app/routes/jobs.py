@@ -22,6 +22,7 @@ router = APIRouter()
 def _job_to_dict(job):
     return {
         "id": job.id,
+        "title": job.title,
         "status": job.status,
         "created_at": job.created_at.isoformat(),
         "source_type": job.source_type,
@@ -30,6 +31,7 @@ def _job_to_dict(job):
         "progress_percent": job.progress_percent,
         "progress_message": job.progress_message,
         "error": job.error,
+        "platforms": job.platforms.split(",") if job.platforms else [],
         "project": {
             "id": job.project.id,
             "name": job.project.name,
@@ -66,6 +68,8 @@ async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
     file: UploadFile | None = File(default=None),
     project_id: str | None = Form(default=None),
+    title: str | None = Form(default=None),
+    platforms: str | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -73,6 +77,19 @@ async def create_job_endpoint(
         raise HTTPException(status_code=400, detail="Provide youtube_url or file")
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
+
+    # Validate and normalize platforms
+    valid_platforms = {"instagram", "youtube", "tiktok"}
+    if platforms:
+        platform_list = [p.strip() for p in platforms.split(",") if p.strip()]
+        invalid = set(platform_list) - valid_platforms
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"Invalid platforms: {', '.join(invalid)}")
+        if not platform_list:
+            raise HTTPException(status_code=400, detail="At least one platform is required")
+        platforms = ",".join(platform_list)
+    else:
+        platforms = "instagram,youtube,tiktok"
 
     # Validate project belongs to user
     result = await db.execute(
@@ -101,6 +118,9 @@ async def create_job_endpoint(
             f.write(content)
         source = str(video_path)
 
+    if not title and source_type == "upload":
+        title = source_filename
+
     job = await create_job(
         db,
         job_id=job_id,
@@ -109,6 +129,8 @@ async def create_job_endpoint(
         project_id=project_id,
         source_url=source_url,
         source_filename=source_filename,
+        title=title,
+        platforms=platforms,
     )
     await db.commit()
 
@@ -236,6 +258,9 @@ async def update_job_endpoint(
         if not result.scalar_one_or_none():
             raise HTTPException(status_code=400, detail="Project not found")
         await update_job(db, job_id, project_id=project_id)
+
+    if "title" in body:
+        await update_job(db, job_id, title=body["title"])
 
     await db.commit()
     job = await get_job(db, job_id)
