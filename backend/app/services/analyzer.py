@@ -36,7 +36,6 @@ def analyze_transcript(transcript: Transcript) -> list[ClipSuggestion]:
             },
         ],
         response_format=AnalysisResponse,
-        temperature=0.7,
     )
 
     result = response.choices[0].message.parsed

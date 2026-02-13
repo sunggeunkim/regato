@@ -45,6 +45,11 @@ export async function listJobs({ projectId, tagId, status, page = 1 } = {}) {
   return res.json();
 }
 
+export async function retryJob(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/retry`, { method: "POST" });
+  return res.json();
+}
+
 export function subscribeToJob(jobId, onEvent) {
   const es = new EventSource(`${API_BASE}/jobs/${jobId}/events`);
 

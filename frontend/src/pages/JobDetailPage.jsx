@@ -11,6 +11,7 @@ import {
   addTagToJob,
   removeTagFromJob,
   createTag,
+  retryJob,
 } from "../api";
 
 export default function JobDetailPage() {
@@ -53,6 +54,15 @@ export default function JobDetailPage() {
   const handleRemoveTag = async (tagId) => {
     await removeTagFromJob(jobId, tagId);
     fetchJob();
+  };
+
+  const [retrying, setRetrying] = useState(false);
+
+  const handleRetry = async () => {
+    setRetrying(true);
+    await retryJob(jobId);
+    await fetchJob();
+    setRetrying(false);
   };
 
   const handleCreateTag = async (name) => {
@@ -128,6 +138,13 @@ export default function JobDetailPage() {
           <div className="mt-6 p-4 bg-red-900/50 border border-red-700 rounded-lg text-red-200">
             <p className="font-semibold">Error</p>
             <p className="text-sm mt-1">{job.error || error}</p>
+            <button
+              onClick={handleRetry}
+              disabled={retrying}
+              className="mt-3 px-4 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
+            >
+              {retrying ? "Retrying..." : "Retry"}
+            </button>
           </div>
         )}
 

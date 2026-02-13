@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -11,7 +12,7 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import User
 from app.event_bus import event_bus
-from app.job_repository import create_job, get_job, list_user_jobs
+from app.job_repository import clear_clips, create_job, get_job, list_user_jobs, update_job
 
 router = APIRouter()
 
@@ -104,6 +105,51 @@ async def create_job_endpoint(
     asyncio.create_task(run_pipeline(job.id, source))
 
     return {"job_id": job.id, "status": job.status}
+
+
+@router.post("/jobs/{job_id}/retry")
+async def retry_job_endpoint(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.status != "failed":
+        raise HTTPException(status_code=400, detail="Only failed jobs can be retried")
+
+    # Clear old clips from DB
+    await clear_clips(db, job_id)
+
+    # Reset job state
+    await update_job(
+        db, job_id,
+        status="queued",
+        error=None,
+        progress_percent=0,
+        progress_message="",
+    )
+    await db.commit()
+
+    # Clean up clip files on disk
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    if clips_dir.exists():
+        shutil.rmtree(clips_dir)
+        clips_dir.mkdir()
+
+    # Reconstruct source
+    if job.source_type == "youtube":
+        source = job.source_url
+    else:
+        source = str(settings.data_dir / "jobs" / job_id / "source.mp4")
+
+    from app.services.pipeline import run_pipeline
+    asyncio.create_task(run_pipeline(job_id, source))
+
+    return {"job_id": job_id, "status": "queued"}
 
 
 @router.get("/jobs/{job_id}")

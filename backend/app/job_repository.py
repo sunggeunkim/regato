@@ -91,6 +91,13 @@ async def update_job(db: AsyncSession, job_id: str, **kwargs) -> None:
     await db.flush()
 
 
+async def clear_clips(db: AsyncSession, job_id: str) -> None:
+    result = await db.execute(select(ClipRecord).where(ClipRecord.job_id == job_id))
+    for clip in result.scalars().all():
+        await db.delete(clip)
+    await db.flush()
+
+
 async def add_clip(db: AsyncSession, job_id: str, clip_data: dict) -> ClipRecord:
     exports_data = clip_data.pop("exports", [])
     clip = ClipRecord(job_id=job_id, **clip_data)
