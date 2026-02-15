@@ -50,7 +50,6 @@ class Settings(BaseSettings):
         (self.data_dir / "uploads").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "jobs").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "projects").mkdir(parents=True, exist_ok=True)
-        (self.data_dir / "montages").mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()

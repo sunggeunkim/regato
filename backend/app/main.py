@@ -8,7 +8,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import settings
 from app.database import AsyncSessionLocal, Base, engine
 from app.routes import (
-    admin, analytics, auth, audio, clip_library, clips, health, jobs, montage,
+    admin, auth, audio, clip_library, clips, health, jobs,
     notifications, overlays, projects, prompts, social, tags, templates, tts,
     watermarks,
 )
@@ -83,8 +83,6 @@ app.include_router(audio.router, prefix="/api")
 app.include_router(overlays.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
-app.include_router(analytics.router, prefix="/api")
 app.include_router(watermarks.router, prefix="/api")
 app.include_router(social.router, prefix="/api")
-app.include_router(montage.router, prefix="/api")
 app.include_router(tts.router, prefix="/api")

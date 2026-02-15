@@ -443,23 +443,6 @@ export async function translateJob(jobId, targetLanguage) {
   return res.json();
 }
 
-// --- Analytics ---
-
-export async function getAnalyticsOverview() {
-  const res = await fetch(`${API_BASE}/analytics/overview`);
-  return res.json();
-}
-
-export async function getAnalyticsPipelineTimes() {
-  const res = await fetch(`${API_BASE}/analytics/pipeline-times`);
-  return res.json();
-}
-
-export async function getAnalyticsStorage() {
-  const res = await fetch(`${API_BASE}/analytics/storage`);
-  return res.json();
-}
-
 // --- Watermarks ---
 
 export async function getWatermark(projectId) {
@@ -550,11 +533,6 @@ export async function disconnectSocial(accountId) {
   return res.json();
 }
 
-export async function getClipPerformance(clipId) {
-  const res = await fetch(`${API_BASE}/clips/${clipId}/performance`);
-  return res.json();
-}
-
 // --- Caption Suggestion ---
 
 export async function suggestCaption(clipId, platform = "instagram") {
@@ -563,22 +541,6 @@ export async function suggestCaption(clipId, platform = "instagram") {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ platform }),
   });
-  return res.json();
-}
-
-// --- Montage ---
-
-export async function createMontage(clipIds, transition = "cut") {
-  const res = await fetch(`${API_BASE}/montage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clip_ids: clipIds, transition }),
-  });
-  return res.json();
-}
-
-export async function getMontage(montageId) {
-  const res = await fetch(`${API_BASE}/montage/${montageId}`);
   return res.json();
 }
 
