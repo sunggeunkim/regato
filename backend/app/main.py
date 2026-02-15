@@ -7,7 +7,11 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
 from app.database import AsyncSessionLocal, Base, engine
-from app.routes import admin, auth, clips, health, jobs, projects, prompts, tags
+from app.routes import (
+    admin, analytics, auth, audio, clip_library, clips, health, jobs, montage,
+    notifications, overlays, projects, prompts, social, tags, templates, tts,
+    watermarks,
+)
 from app.seed import ensure_admin
 
 
@@ -32,6 +36,24 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS manual_segments TEXT"
         ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS caption_style TEXT"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS audio_config TEXT"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS overlay_config TEXT"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMP WITH TIME ZONE"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS priority INTEGER DEFAULT 0"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS watermark_config TEXT"
+        ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
     yield
@@ -53,6 +75,16 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
 app.include_router(clips.router, prefix="/api")
+app.include_router(clip_library.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
 app.include_router(prompts.router, prefix="/api")
 app.include_router(tags.router, prefix="/api")
+app.include_router(audio.router, prefix="/api")
+app.include_router(overlays.router, prefix="/api")
+app.include_router(templates.router, prefix="/api")
+app.include_router(notifications.router, prefix="/api")
+app.include_router(analytics.router, prefix="/api")
+app.include_router(watermarks.router, prefix="/api")
+app.include_router(social.router, prefix="/api")
+app.include_router(montage.router, prefix="/api")
+app.include_router(tts.router, prefix="/api")

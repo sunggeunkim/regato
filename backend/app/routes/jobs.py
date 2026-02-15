@@ -40,6 +40,9 @@ def _job_to_dict(job):
             "max_clip_duration": job.prompt_version.max_clip_duration,
         } if getattr(job, "prompt_version", None) else None,
         "manual_segments": json.loads(job.manual_segments) if getattr(job, "manual_segments", None) else None,
+        "caption_style": json.loads(job.caption_style) if getattr(job, "caption_style", None) else None,
+        "audio_config": json.loads(job.audio_config) if getattr(job, "audio_config", None) else None,
+        "overlay_config": json.loads(job.overlay_config) if getattr(job, "overlay_config", None) else None,
         "project": {
             "id": job.project.id,
             "name": job.project.name,
@@ -83,6 +86,9 @@ async def create_job_endpoint(
     system_prompt: str | None = Form(default=None),
     min_clip_duration: int | None = Form(default=None),
     max_clip_duration: int | None = Form(default=None),
+    caption_style: str | None = Form(default=None),
+    audio_config: str | None = Form(default=None),
+    overlay_config: str | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -129,6 +135,25 @@ async def create_job_endpoint(
         platforms = ",".join(platform_list)
     else:
         platforms = "instagram,youtube,tiktok"
+
+    # Validate optional JSON configs
+    if caption_style:
+        try:
+            json.loads(caption_style)
+        except (json.JSONDecodeError, TypeError):
+            raise HTTPException(status_code=400, detail="caption_style must be valid JSON")
+    if audio_config:
+        try:
+            cfg = json.loads(audio_config)
+            if "audio_track_id" not in cfg:
+                raise ValueError
+        except (json.JSONDecodeError, TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="audio_config must be valid JSON with audio_track_id")
+    if overlay_config:
+        try:
+            json.loads(overlay_config)
+        except (json.JSONDecodeError, TypeError):
+            raise HTTPException(status_code=400, detail="overlay_config must be valid JSON")
 
     # Validate project belongs to user
     result = await db.execute(
@@ -205,6 +230,9 @@ async def create_job_endpoint(
         mode=mode,
         prompt_version_id=prompt_version_id,
         manual_segments=manual_segments if mode == "manual" else None,
+        caption_style=caption_style,
+        audio_config=audio_config,
+        overlay_config=overlay_config,
     )
     await db.commit()
 
@@ -408,6 +436,180 @@ async def job_events(
             event_bus.unsubscribe(job_id, queue)
 
     return EventSourceResponse(event_generator())
+
+
+@router.get("/jobs/{job_id}/transcript")
+async def get_transcript(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    if not transcript_path.exists():
+        raise HTTPException(status_code=404, detail="Transcript not available")
+
+    return json.loads(transcript_path.read_text())
+
+
+@router.post("/video-preview")
+async def video_preview(
+    body: dict = Body(...),
+    user: User = Depends(require_approved),
+):
+    url = body.get("url")
+    if not url:
+        raise HTTPException(status_code=400, detail="url is required")
+
+    from app.services.downloader import get_video_metadata
+    from app.worker import run_in_thread
+    try:
+        metadata = await run_in_thread(get_video_metadata, url)
+        return metadata
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/jobs/{job_id}/translate")
+async def translate_job(
+    job_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    target_language = body.get("target_language")
+    if not target_language:
+        raise HTTPException(status_code=400, detail="target_language is required")
+
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    if not transcript_path.exists():
+        raise HTTPException(status_code=404, detail="Transcript not available")
+
+    from app.models import Transcript
+    from app.services.translator import translate_transcript
+    from app.worker import run_in_thread
+
+    transcript = Transcript.model_validate_json(transcript_path.read_text())
+    translated = await run_in_thread(translate_transcript, transcript, target_language)
+
+    # Save translated transcript
+    translated_path = settings.data_dir / "jobs" / job_id / f"transcript_{target_language.lower()}.json"
+    translated_path.write_text(translated.model_dump_json(indent=2))
+
+    return {"language": target_language, "segments": len(translated.segments)}
+
+
+@router.post("/jobs/batch")
+async def batch_create_jobs(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    project_id = body.get("project_id")
+    urls = body.get("urls", [])
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+    if not urls or not isinstance(urls, list):
+        raise HTTPException(status_code=400, detail="urls must be a non-empty list")
+
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Project not found")
+
+    job_ids = []
+    for url in urls:
+        job_id = str(uuid.uuid4())
+        job_dir = settings.data_dir / "jobs" / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "clips").mkdir(exist_ok=True)
+
+        await create_job(
+            db,
+            job_id=job_id,
+            user_id=user.id,
+            source_type="youtube",
+            project_id=project_id,
+            source_url=url,
+        )
+        job_ids.append(job_id)
+
+    await db.commit()
+
+    from app.services.pipeline import run_pipeline
+    for job_id, url in zip(job_ids, urls):
+        asyncio.create_task(run_pipeline(job_id, url))
+
+    return {"job_ids": job_ids}
+
+
+@router.post("/jobs/ab-test")
+async def ab_test_create(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    source = body.get("source")
+    prompt_version_ids = body.get("prompt_version_ids", [])
+    project_id = body.get("project_id")
+
+    if not source:
+        raise HTTPException(status_code=400, detail="source is required")
+    if not prompt_version_ids or len(prompt_version_ids) < 2:
+        raise HTTPException(status_code=400, detail="At least 2 prompt_version_ids required")
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Project not found")
+
+    job_ids = []
+    for pv_id in prompt_version_ids:
+        # Validate prompt version exists
+        pv_result = await db.execute(
+            select(PromptVersion).where(PromptVersion.id == pv_id)
+        )
+        if not pv_result.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail=f"Prompt version {pv_id} not found")
+
+        job_id = str(uuid.uuid4())
+        job_dir = settings.data_dir / "jobs" / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "clips").mkdir(exist_ok=True)
+
+        await create_job(
+            db,
+            job_id=job_id,
+            user_id=user.id,
+            source_type="youtube",
+            project_id=project_id,
+            source_url=source,
+            prompt_version_id=pv_id,
+        )
+        job_ids.append(job_id)
+
+    await db.commit()
+
+    from app.services.pipeline import run_pipeline
+    for job_id in job_ids:
+        asyncio.create_task(run_pipeline(job_id, source))
+
+    return {"job_ids": job_ids}
 
 
 @router.get("/jobs")

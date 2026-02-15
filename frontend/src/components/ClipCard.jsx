@@ -1,5 +1,7 @@
 import { useState } from "react";
 import VideoPreview from "./VideoPreview";
+import CaptionSuggestion from "./CaptionSuggestion";
+import { updateClip } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -20,8 +22,12 @@ const PLATFORM_POST_STYLES = {
   tiktok: "bg-gray-900 hover:bg-black text-white",
 };
 
-export default function ClipCard({ clip, jobId }) {
+export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect }) {
   const [copiedPlatform, setCopiedPlatform] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(clip.title);
+  const [editDesc, setEditDesc] = useState(clip.description);
+  const [showCaption, setShowCaption] = useState(false);
 
   const formatTime = (seconds) => {
     const m = Math.floor(seconds / 60);
@@ -41,9 +47,30 @@ export default function ClipCard({ clip, jobId }) {
     window.open(PLATFORM_UPLOAD_URLS[platform], "_blank");
   };
 
+  const handleSaveEdit = async () => {
+    if (clip.id) {
+      await updateClip(clip.id, { title: editTitle, description: editDesc });
+    }
+    clip.title = editTitle;
+    clip.description = editDesc;
+    setEditing(false);
+  };
+
   return (
     <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
       <div className="flex flex-col md:flex-row">
+        {/* Checkbox for selection mode */}
+        {selectable && (
+          <div className="flex items-center px-3 pt-3 md:pt-0 md:pl-3">
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={onToggleSelect}
+              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+          </div>
+        )}
+
         {/* Video Preview */}
         <div className="md:w-64 flex-shrink-0">
           <VideoPreview src={clip.preview_url} />
@@ -52,10 +79,36 @@ export default function ClipCard({ clip, jobId }) {
         {/* Clip Info */}
         <div className="flex-1 p-4">
           <div className="flex items-start justify-between">
-            <div>
-              <h3 className="text-lg font-semibold text-gray-900">{clip.title}</h3>
-              <p className="text-sm text-gray-500 mt-1">{clip.description}</p>
-            </div>
+            {editing ? (
+              <div className="flex-1 space-y-2 mr-2">
+                <input
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full text-sm bg-white border border-gray-300 rounded px-2 py-1 text-gray-900 focus:outline-none focus:border-blue-500"
+                />
+                <textarea
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  rows={2}
+                  className="w-full text-xs bg-white border border-gray-300 rounded px-2 py-1 text-gray-900 focus:outline-none focus:border-blue-500 resize-y"
+                />
+                <div className="flex gap-2">
+                  <button onClick={handleSaveEdit} className="text-xs text-blue-600 hover:text-blue-700">Save</button>
+                  <button onClick={() => setEditing(false)} className="text-xs text-gray-400 hover:text-gray-600">Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <h3
+                  className="text-lg font-semibold text-gray-900 cursor-pointer hover:text-gray-600"
+                  onClick={() => setEditing(true)}
+                  title="Click to edit"
+                >
+                  {clip.title}
+                </h3>
+                <p className="text-sm text-gray-500 mt-1">{clip.description}</p>
+              </div>
+            )}
             <span className="bg-blue-50 text-blue-600 text-sm font-medium px-2 py-1 rounded">
               {clip.virality_score}/10
             </span>
@@ -88,6 +141,17 @@ export default function ClipCard({ clip, jobId }) {
                 </button>
               </div>
             ))}
+          </div>
+
+          {/* Caption suggestion toggle */}
+          <div className="mt-3">
+            <button
+              onClick={() => setShowCaption(!showCaption)}
+              className="text-xs text-blue-600 hover:text-blue-700"
+            >
+              {showCaption ? "Hide caption tools" : "Generate social caption"}
+            </button>
+            {showCaption && <CaptionSuggestion clipId={clip.id} />}
           </div>
         </div>
       </div>

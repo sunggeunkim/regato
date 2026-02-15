@@ -100,6 +100,29 @@ class Clip(BaseModel):
     preview_url: str = ""
 
 
+class CaptionStyle(BaseModel):
+    font_family: str = "auto"
+    font_size: str = "medium"  # small | medium | large
+    font_color: str = "#FFFFFF"
+    outline_style: str = "both"  # none | outline | shadow | both
+    position: str = "bottom"  # top | center | bottom
+    animation: str = "karaoke"  # karaoke | pop | none
+
+
+class AudioConfig(BaseModel):
+    audio_track_id: str
+    volume: float = 0.15
+    fade_in_seconds: float = 1.0
+    fade_out_seconds: float = 1.0
+
+
+class OverlayConfig(BaseModel):
+    intro_overlay_id: str | None = None
+    intro_duration: float = 2.0
+    outro_overlay_id: str | None = None
+    outro_duration: float = 3.0
+
+
 class JobCreate(BaseModel):
     youtube_url: str | None = None
 

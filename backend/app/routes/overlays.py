@@ -1,0 +1,181 @@
+import subprocess
+import uuid
+
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import require_approved
+from app.config import settings
+from app.database import get_db
+from app.db_models import Overlay, Project, User
+
+router = APIRouter()
+
+
+def _probe_duration(file_path) -> float | None:
+    """Get video duration using ffprobe."""
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "csv=p=0",
+                str(file_path),
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        return float(result.stdout.strip())
+    except (subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _detect_media_type(content_type: str | None) -> str:
+    """Detect whether upload is image or video from content type."""
+    if content_type and content_type.startswith("image/"):
+        return "image"
+    return "video"
+
+
+@router.post("/projects/{project_id}/overlays")
+async def upload_overlay(
+    project_id: str,
+    overlay_type: str = Form(...),
+    duration: float = Form(default=2.0),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    if overlay_type not in ("intro", "outro"):
+        raise HTTPException(status_code=400, detail="overlay_type must be 'intro' or 'outro'")
+
+    # Validate project ownership
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    media_type = _detect_media_type(file.content_type)
+
+    # Save file
+    overlay_dir = settings.data_dir / "projects" / project_id / "overlays"
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+
+    file_id = str(uuid.uuid4())
+    safe_name = file.filename.replace("/", "_").replace("\\", "_") if file.filename else "overlay"
+    filename = f"{file_id}_{safe_name}"
+    file_path = overlay_dir / filename
+
+    content = await file.read()
+    file_path.write_bytes(content)
+
+    # For video files, detect actual duration
+    actual_duration = duration
+    if media_type == "video":
+        probed = _probe_duration(file_path)
+        if probed:
+            actual_duration = probed
+
+    overlay = Overlay(
+        project_id=project_id,
+        user_id=user.id,
+        overlay_type=overlay_type,
+        media_type=media_type,
+        filename=filename,
+        original_name=file.filename or "overlay",
+        duration=actual_duration,
+        file_size_bytes=len(content),
+    )
+    db.add(overlay)
+    await db.commit()
+    await db.refresh(overlay)
+
+    return {
+        "id": overlay.id,
+        "overlay_type": overlay.overlay_type,
+        "media_type": overlay.media_type,
+        "original_name": overlay.original_name,
+        "duration": overlay.duration,
+        "file_size_bytes": overlay.file_size_bytes,
+        "created_at": overlay.created_at.isoformat(),
+    }
+
+
+@router.get("/projects/{project_id}/overlays")
+async def list_overlays(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(Overlay)
+        .where(Overlay.project_id == project_id)
+        .order_by(Overlay.created_at.desc())
+    )
+    overlays = result.scalars().all()
+
+    return {
+        "overlays": [
+            {
+                "id": o.id,
+                "overlay_type": o.overlay_type,
+                "media_type": o.media_type,
+                "original_name": o.original_name,
+                "duration": o.duration,
+                "file_size_bytes": o.file_size_bytes,
+                "created_at": o.created_at.isoformat(),
+            }
+            for o in overlays
+        ]
+    }
+
+
+@router.delete("/overlays/{overlay_id}")
+async def delete_overlay(
+    overlay_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(
+        select(Overlay).where(Overlay.id == overlay_id, Overlay.user_id == user.id)
+    )
+    overlay = result.scalar_one_or_none()
+    if not overlay:
+        raise HTTPException(status_code=404, detail="Overlay not found")
+
+    file_path = settings.data_dir / "projects" / overlay.project_id / "overlays" / overlay.filename
+    if file_path.exists():
+        file_path.unlink()
+
+    await db.delete(overlay)
+    await db.commit()
+
+    return {"ok": True}
+
+
+@router.get("/overlays/{overlay_id}/file")
+async def preview_overlay(
+    overlay_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(
+        select(Overlay).where(Overlay.id == overlay_id, Overlay.user_id == user.id)
+    )
+    overlay = result.scalar_one_or_none()
+    if not overlay:
+        raise HTTPException(status_code=404, detail="Overlay not found")
+
+    file_path = settings.data_dir / "projects" / overlay.project_id / "overlays" / overlay.filename
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    return FileResponse(path=file_path, filename=overlay.original_name)

@@ -7,6 +7,10 @@ import PendingPage from "./pages/PendingPage";
 import DashboardPage from "./pages/DashboardPage";
 import JobDetailPage from "./pages/JobDetailPage";
 import ProjectPage from "./pages/ProjectPage";
+import ClipLibraryPage from "./pages/ClipLibraryPage";
+import AnalyticsPage from "./pages/AnalyticsPage";
+import ABTestPage from "./pages/ABTestPage";
+import MontagePage from "./pages/MontagePage";
 import AdminPage from "./pages/AdminPage";
 
 export default function App() {
@@ -47,6 +51,38 @@ export default function App() {
         element={
           <ProtectedRoute>
             <ProjectPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/clips"
+        element={
+          <ProtectedRoute>
+            <ClipLibraryPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/analytics"
+        element={
+          <ProtectedRoute>
+            <AnalyticsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/ab-test/:jobIds"
+        element={
+          <ProtectedRoute>
+            <ABTestPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/montage"
+        element={
+          <ProtectedRoute>
+            <MontagePage />
           </ProtectedRoute>
         }
       />

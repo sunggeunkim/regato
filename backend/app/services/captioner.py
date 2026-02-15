@@ -28,13 +28,63 @@ def _format_ass_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
+def _hex_to_ass_color(hex_color: str) -> str:
+    """Convert #RRGGBB to ASS &H00BBGGRR format."""
+    hex_color = hex_color.lstrip("#")
+    if len(hex_color) != 6:
+        return "&H00FFFFFF"
+    r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+    return f"&H00{b:02X}{g:02X}{r:02X}"
+
+
+FONT_SIZE_MAP = {"small": 56, "medium": 72, "large": 88}
+POSITION_MAP = {
+    "bottom": (2, 180),   # Alignment, MarginV
+    "center": (5, 0),
+    "top": (8, 100),
+}
+
+
 def _generate_ass_file(
     words: list[Word],
     video_width: int = 1080,
     video_height: int = 1920,
+    caption_style: dict | None = None,
 ) -> str:
     """Generate ASS subtitle file with word-level karaoke-style highlighting."""
-    font = _pick_font()
+    style = caption_style or {}
+
+    # Font
+    font_family = style.get("font_family", "auto")
+    font = _pick_font() if font_family == "auto" else font_family
+
+    # Size
+    font_size = FONT_SIZE_MAP.get(style.get("font_size", "medium"), 72)
+
+    # Color
+    primary_color = _hex_to_ass_color(style.get("font_color", "#FFFFFF"))
+    secondary_color = "&H0000FFFF"
+    outline_color = "&H00000000"
+    back_color = "&H80000000"
+
+    # Outline / Shadow
+    outline_style_name = style.get("outline_style", "both")
+    if outline_style_name == "none":
+        outline_val, shadow_val = 0, 0
+    elif outline_style_name == "outline":
+        outline_val, shadow_val = 4, 0
+    elif outline_style_name == "shadow":
+        outline_val, shadow_val = 0, 3
+    else:  # both
+        outline_val, shadow_val = 4, 2
+
+    # Position
+    position_name = style.get("position", "bottom")
+    alignment, margin_v = POSITION_MAP.get(position_name, (2, 180))
+
+    # Animation type
+    animation = style.get("animation", "karaoke")
+
     header = f"""[Script Info]
 Title: Auto Captions
 ScriptType: v4.00+
@@ -44,7 +94,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font},72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,40,40,180,0
+Style: Default,{font},{font_size},{primary_color},{secondary_color},{outline_color},{back_color},-1,0,0,0,100,100,0,0,1,{outline_val},{shadow_val},{alignment},40,40,{margin_v},0
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -61,11 +111,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         chunk_start = chunk[0].start
         chunk_end = chunk[-1].end
 
-        # Build text with karaoke tags for per-word timing
         parts = []
-        for w in chunk:
-            dur_cs = int((w.end - w.start) * 100)
-            parts.append(f"{{\\kf{dur_cs}}}{w.text}")
+        if animation == "karaoke":
+            for w in chunk:
+                dur_cs = int((w.end - w.start) * 100)
+                parts.append(f"{{\\kf{dur_cs}}}{w.text}")
+        elif animation == "pop":
+            for w in chunk:
+                dur_cs = int((w.end - w.start) * 100)
+                word_offset_cs = int((w.start - chunk_start) * 100)
+                parts.append(
+                    f"{{\\fscx0\\fscy0\\t({word_offset_cs},{word_offset_cs + 5},\\fscx100\\fscy100)\\kf{dur_cs}}}{w.text}"
+                )
+        else:  # none
+            for w in chunk:
+                parts.append(w.text)
 
         text = " ".join(parts)
         start_ts = _format_ass_time(chunk_start)
@@ -75,10 +135,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(events)
 
 
-def burn_captions(video_path: Path, words: list[Word], output_path: Path) -> Path:
+def burn_captions(
+    video_path: Path,
+    words: list[Word],
+    output_path: Path,
+    caption_style: dict | None = None,
+) -> Path:
     """Burn word-level captions into the video using ASS subtitles."""
     if not words:
-        # No words to caption — just copy the file
         subprocess.run(
             ["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)],
             check=True,
@@ -87,7 +151,7 @@ def burn_captions(video_path: Path, words: list[Word], output_path: Path) -> Pat
         return output_path
 
     ass_path = output_path.with_suffix(".ass")
-    ass_content = _generate_ass_file(words)
+    ass_content = _generate_ass_file(words, caption_style=caption_style)
     ass_path.write_text(ass_content, encoding="utf-8")
 
     subprocess.run(

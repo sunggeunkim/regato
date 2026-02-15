@@ -25,6 +25,9 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   if (options.system_prompt) form.append("system_prompt", options.system_prompt);
   if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
   if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
+  if (options.caption_style) form.append("caption_style", options.caption_style);
+  if (options.audio_config) form.append("audio_config", options.audio_config);
+  if (options.overlay_config) form.append("overlay_config", options.overlay_config);
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
@@ -40,6 +43,9 @@ export async function createJobFromFile(file, projectId = null, title = null, pl
   if (options.system_prompt) form.append("system_prompt", options.system_prompt);
   if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
   if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
+  if (options.caption_style) form.append("caption_style", options.caption_style);
+  if (options.audio_config) form.append("audio_config", options.audio_config);
+  if (options.overlay_config) form.append("overlay_config", options.overlay_config);
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
@@ -217,6 +223,74 @@ export async function removeTagFromJob(jobId, tagId) {
   return res.json();
 }
 
+// --- Clip Library ---
+
+export async function searchClips({ search, projectId, tagId, platform, dateFrom, dateTo, sortBy, sortOrder, page = 1, perPage = 20 } = {}) {
+  const params = new URLSearchParams();
+  if (search) params.set("search", search);
+  if (projectId) params.set("project_id", projectId);
+  if (tagId) params.set("tag_id", tagId);
+  if (platform) params.set("platform", platform);
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
+  if (sortBy) params.set("sort_by", sortBy);
+  if (sortOrder) params.set("sort_order", sortOrder);
+  params.set("page", page);
+  params.set("per_page", perPage);
+  const res = await fetch(`${API_BASE}/clip-library?${params}`);
+  return res.json();
+}
+
+// --- Batch Download ---
+
+export function getBatchDownloadUrl(jobId, { platforms, clipIndices } = {}) {
+  const params = new URLSearchParams();
+  if (platforms && platforms.length) params.set("platforms", platforms.join(","));
+  if (clipIndices && clipIndices.length) params.set("clip_indices", clipIndices.join(","));
+  const qs = params.toString();
+  return `${API_BASE}/jobs/${jobId}/download${qs ? `?${qs}` : ""}`;
+}
+
+// --- Audio ---
+
+export async function uploadAudio(projectId, file) {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}/projects/${projectId}/audio`, { method: "POST", body: form });
+  return res.json();
+}
+
+export async function listAudio(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/audio`);
+  return res.json();
+}
+
+export async function deleteAudio(audioId) {
+  const res = await fetch(`${API_BASE}/audio/${audioId}`, { method: "DELETE" });
+  return res.json();
+}
+
+// --- Overlays ---
+
+export async function uploadOverlay(projectId, file, overlayType, duration = 2.0) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("overlay_type", overlayType);
+  form.append("duration", duration);
+  const res = await fetch(`${API_BASE}/projects/${projectId}/overlays`, { method: "POST", body: form });
+  return res.json();
+}
+
+export async function listOverlays(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/overlays`);
+  return res.json();
+}
+
+export async function deleteOverlay(overlayId) {
+  const res = await fetch(`${API_BASE}/overlays/${overlayId}`, { method: "DELETE" });
+  return res.json();
+}
+
 // --- Admin ---
 
 export async function listUsers(roleFilter = null) {
@@ -243,5 +317,283 @@ export async function deleteUser(userId) {
 
 export async function getAdminStats() {
   const res = await fetch(`${API_BASE}/admin/stats`);
+  return res.json();
+}
+
+// --- Templates ---
+
+export async function listTemplates(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/templates`);
+  return res.json();
+}
+
+export async function createTemplate(projectId, data) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/templates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function getTemplate(templateId) {
+  const res = await fetch(`${API_BASE}/templates/${templateId}`);
+  return res.json();
+}
+
+export async function updateTemplate(templateId, data) {
+  const res = await fetch(`${API_BASE}/templates/${templateId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function deleteTemplate(templateId) {
+  const res = await fetch(`${API_BASE}/templates/${templateId}`, { method: "DELETE" });
+  return res.json();
+}
+
+// --- Clip Editing ---
+
+export async function updateClip(clipId, data) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function trimClip(clipId, startTime, endTime) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/trim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ start_time: startTime, end_time: endTime }),
+  });
+  return res.json();
+}
+
+export async function reCaptionClip(clipId, captionStyle) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/re-caption`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ caption_style: captionStyle }),
+  });
+  return res.json();
+}
+
+export async function reExportClip(clipId, platforms) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/re-export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ platforms }),
+  });
+  return res.json();
+}
+
+// --- Notifications / Webhooks ---
+
+export async function getWebhook(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/webhook`);
+  return res.json();
+}
+
+export async function setWebhook(projectId, url) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/webhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return res.json();
+}
+
+export async function deleteWebhook(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/webhook`, { method: "DELETE" });
+  return res.json();
+}
+
+// --- Transcript ---
+
+export async function getTranscript(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/transcript`);
+  return res.json();
+}
+
+// --- Video Preview ---
+
+export async function getVideoPreview(url) {
+  const res = await fetch(`${API_BASE}/video-preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return res.json();
+}
+
+// --- Translation ---
+
+export async function translateJob(jobId, targetLanguage) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_language: targetLanguage }),
+  });
+  return res.json();
+}
+
+// --- Analytics ---
+
+export async function getAnalyticsOverview() {
+  const res = await fetch(`${API_BASE}/analytics/overview`);
+  return res.json();
+}
+
+export async function getAnalyticsPipelineTimes() {
+  const res = await fetch(`${API_BASE}/analytics/pipeline-times`);
+  return res.json();
+}
+
+export async function getAnalyticsStorage() {
+  const res = await fetch(`${API_BASE}/analytics/storage`);
+  return res.json();
+}
+
+// --- Watermarks ---
+
+export async function getWatermark(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/watermark`);
+  return res.json();
+}
+
+export async function uploadWatermark(projectId, file, position = "bottom-right", opacity = 0.5) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("position", position);
+  form.append("opacity", opacity);
+  const res = await fetch(`${API_BASE}/projects/${projectId}/watermark`, { method: "POST", body: form });
+  return res.json();
+}
+
+export async function deleteWatermark(watermarkId) {
+  const res = await fetch(`${API_BASE}/watermarks/${watermarkId}`, { method: "DELETE" });
+  return res.json();
+}
+
+// --- Team Collaboration ---
+
+export async function listMembers(projectId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/members`);
+  return res.json();
+}
+
+export async function inviteMember(projectId, email, role = "viewer") {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/members`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, role }),
+  });
+  return res.json();
+}
+
+export async function updateMemberRole(projectId, memberId, role) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/members/${memberId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role }),
+  });
+  return res.json();
+}
+
+export async function removeMember(projectId, memberId) {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/members/${memberId}`, { method: "DELETE" });
+  return res.json();
+}
+
+// --- Batch Jobs ---
+
+export async function createBatchJobs(projectId, urls, options = {}) {
+  const res = await fetch(`${API_BASE}/jobs/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_id: projectId, urls, ...options }),
+  });
+  return res.json();
+}
+
+// --- A/B Testing ---
+
+export async function createABTest(source, promptVersionIds, projectId) {
+  const res = await fetch(`${API_BASE}/jobs/ab-test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source, prompt_version_ids: promptVersionIds, project_id: projectId }),
+  });
+  return res.json();
+}
+
+// --- Social Media ---
+
+export async function listSocialAccounts() {
+  const res = await fetch(`${API_BASE}/social/accounts`);
+  return res.json();
+}
+
+export async function connectSocial(platform) {
+  const res = await fetch(`${API_BASE}/social/connect/${platform}`, { method: "POST" });
+  return res.json();
+}
+
+export async function disconnectSocial(accountId) {
+  const res = await fetch(`${API_BASE}/social/accounts/${accountId}`, { method: "DELETE" });
+  return res.json();
+}
+
+export async function getClipPerformance(clipId) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/performance`);
+  return res.json();
+}
+
+// --- Caption Suggestion ---
+
+export async function suggestCaption(clipId, platform = "instagram") {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/suggest-caption`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ platform }),
+  });
+  return res.json();
+}
+
+// --- Montage ---
+
+export async function createMontage(clipIds, transition = "cut") {
+  const res = await fetch(`${API_BASE}/montage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clip_ids: clipIds, transition }),
+  });
+  return res.json();
+}
+
+export async function getMontage(montageId) {
+  const res = await fetch(`${API_BASE}/montage/${montageId}`);
+  return res.json();
+}
+
+// --- TTS ---
+
+export async function listVoices() {
+  const res = await fetch(`${API_BASE}/tts/voices`);
+  return res.json();
+}
+
+export async function generateTTS(text, voiceId = "alloy") {
+  const res = await fetch(`${API_BASE}/tts/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, voice_id: voiceId }),
+  });
   return res.json();
 }

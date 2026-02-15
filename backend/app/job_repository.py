@@ -2,7 +2,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Tag, job_tags
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
 
 
 async def create_job(
@@ -18,6 +18,9 @@ async def create_job(
     mode: str = "ai",
     prompt_version_id: str | None = None,
     manual_segments: str | None = None,
+    caption_style: str | None = None,
+    audio_config: str | None = None,
+    overlay_config: str | None = None,
 ) -> JobRecord:
     job = JobRecord(
         id=job_id,
@@ -31,6 +34,9 @@ async def create_job(
         mode=mode,
         prompt_version_id=prompt_version_id,
         manual_segments=manual_segments,
+        caption_style=caption_style,
+        audio_config=audio_config,
+        overlay_config=overlay_config,
     )
     db.add(job)
     await db.flush()
@@ -154,3 +160,35 @@ async def remove_tag_from_job(db: AsyncSession, job_id: str, tag_id: str) -> Non
     if tag and tag in job.tags:
         job.tags.remove(tag)
         await db.flush()
+
+
+async def get_clip(db: AsyncSession, clip_id: str) -> ClipRecord | None:
+    result = await db.execute(
+        select(ClipRecord)
+        .options(selectinload(ClipRecord.exports), selectinload(ClipRecord.job))
+        .where(ClipRecord.id == clip_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def update_clip(db: AsyncSession, clip_id: str, **kwargs) -> None:
+    result = await db.execute(select(ClipRecord).where(ClipRecord.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        return
+    for key, value in kwargs.items():
+        setattr(clip, key, value)
+    await db.flush()
+
+
+async def add_pipeline_metric(db: AsyncSession, job_id: str, stage: str, started_at, finished_at=None, duration_seconds=None) -> PipelineMetric:
+    metric = PipelineMetric(
+        job_id=job_id,
+        stage=stage,
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_seconds=duration_seconds,
+    )
+    db.add(metric)
+    await db.flush()
+    return metric

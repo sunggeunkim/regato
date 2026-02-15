@@ -14,6 +14,15 @@ export default function Navbar() {
           <Link to="/" className="text-sm text-gray-500 hover:text-gray-900">
             Dashboard
           </Link>
+          <Link to="/clips" className="text-sm text-gray-500 hover:text-gray-900">
+            Clip Library
+          </Link>
+          <Link to="/analytics" className="text-sm text-gray-500 hover:text-gray-900">
+            Analytics
+          </Link>
+          <Link to="/montage" className="text-sm text-gray-500 hover:text-gray-900">
+            Montage
+          </Link>
           {user?.role === "admin" && (
             <Link to="/admin" className="text-sm text-gray-500 hover:text-gray-900">
               Admin

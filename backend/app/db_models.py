@@ -78,6 +78,12 @@ class Project(Base):
     prompt_versions: Mapped[list["PromptVersion"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+    audio_tracks: Mapped[list["AudioTrack"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+    overlays: Mapped[list["Overlay"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
 
 
 class PromptVersion(Base):
@@ -122,9 +128,15 @@ class JobRecord(Base):
         String, ForeignKey("prompt_versions.id", ondelete="SET NULL"), nullable=True
     )
     manual_segments: Mapped[str | None] = mapped_column(Text, nullable=True)
+    caption_style: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audio_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    overlay_config: Mapped[str | None] = mapped_column(Text, nullable=True)
     progress_percent: Mapped[int] = mapped_column(Integer, default=0)
     progress_message: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    watermark_config: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -181,3 +193,195 @@ class Tag(Base):
 
     user: Mapped["User"] = relationship(back_populates="tags")
     jobs: Mapped[list["JobRecord"]] = relationship(secondary=job_tags, back_populates="tags")
+
+
+class AudioTrack(Base):
+    __tablename__ = "audio_tracks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    original_name: Mapped[str] = mapped_column(String(500), nullable=False)
+    duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    project: Mapped["Project"] = relationship(back_populates="audio_tracks")
+    user: Mapped["User"] = relationship()
+
+
+class Overlay(Base):
+    __tablename__ = "overlays"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    overlay_type: Mapped[str] = mapped_column(String(10), nullable=False)  # intro | outro
+    media_type: Mapped[str] = mapped_column(String(10), nullable=False)  # image | video
+    filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    original_name: Mapped[str] = mapped_column(String(500), nullable=False)
+    duration: Mapped[float] = mapped_column(Float, nullable=False, default=2.0)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    project: Mapped["Project"] = relationship(back_populates="overlays")
+    user: Mapped["User"] = relationship()
+
+
+class JobTemplate(Base):
+    __tablename__ = "job_templates"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    platforms: Mapped[str] = mapped_column(String(100), nullable=False, default="instagram,youtube,tiktok")
+    mode: Mapped[str] = mapped_column(String(10), nullable=False, default="ai")
+    caption_style: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audio_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    overlay_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prompt_version_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("prompt_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    max_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    project: Mapped["Project"] = relationship()
+    user: Mapped["User"] = relationship()
+
+
+class WebhookConfig(Base):
+    __tablename__ = "webhook_configs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (UniqueConstraint("project_id", name="uq_project_webhook"),)
+
+    project: Mapped["Project"] = relationship()
+    user: Mapped["User"] = relationship()
+
+
+class PipelineMetric(Base):
+    __tablename__ = "pipeline_metrics"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    job_id: Mapped[str] = mapped_column(
+        String, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    stage: Mapped[str] = mapped_column(String(50), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    job: Mapped["JobRecord"] = relationship()
+
+
+class Watermark(Base):
+    __tablename__ = "watermarks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    original_name: Mapped[str] = mapped_column(String(500), nullable=False)
+    position: Mapped[str] = mapped_column(String(20), nullable=False, default="bottom-right")
+    opacity: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    project: Mapped["Project"] = relationship()
+    user: Mapped["User"] = relationship()
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="viewer")
+    invited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (UniqueConstraint("project_id", "user_id", name="uq_project_member"),)
+
+    project: Mapped["Project"] = relationship()
+    user: Mapped["User"] = relationship()
+
+
+class SocialAccount(Base):
+    __tablename__ = "social_accounts"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(20), nullable=False)
+    access_token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    refresh_token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    platform_user_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    user: Mapped["User"] = relationship()
+
+
+class ClipPerformance(Base):
+    __tablename__ = "clip_performance"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    clip_export_id: Mapped[str] = mapped_column(
+        String, ForeignKey("clip_exports.id", ondelete="CASCADE"), nullable=False
+    )
+    views: Mapped[int] = mapped_column(Integer, default=0)
+    likes: Mapped[int] = mapped_column(Integer, default=0)
+    comments: Mapped[int] = mapped_column(Integer, default=0)
+    shares: Mapped[int] = mapped_column(Integer, default=0)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    clip_export: Mapped["ClipExportRecord"] = relationship()
+
+
+class Montage(Base):
+    __tablename__ = "montages"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    clip_ids: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array of clip IDs
+    transition: Mapped[str] = mapped_column(String(20), nullable=False, default="cut")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    output_filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    user: Mapped["User"] = relationship()

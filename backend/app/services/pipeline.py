@@ -6,11 +6,11 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.db_models import PromptVersion
+from app.db_models import AudioTrack, Overlay, PromptVersion
 from app.event_bus import event_bus
 from app.job_repository import add_clip, get_job, update_job
 from app.models import Clip, ClipExport, ClipSuggestion, Platform
-from app.services import analyzer, captioner, cropper, downloader, extractor, exporter
+from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, overlay as overlay_service
 from app.services import transcriber as transcriber_service
 from app.worker import run_in_thread
 
@@ -60,6 +60,33 @@ def _manual_segments_to_suggestions(segments_json: str) -> list[ClipSuggestion]:
     return suggestions
 
 
+async def _resolve_audio_track(track_id: str) -> Path | None:
+    """Look up an audio track file path by ID."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(AudioTrack).where(AudioTrack.id == track_id)
+        )
+        track = result.scalar_one_or_none()
+        if track:
+            return settings.data_dir / "projects" / track.project_id / "audio" / track.filename
+    return None
+
+
+async def _resolve_overlay(overlay_id: str | None, duration: float) -> tuple[Path | None, str | None, float]:
+    """Look up an overlay file path by ID. Returns (path, media_type, duration)."""
+    if not overlay_id:
+        return None, None, duration
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Overlay).where(Overlay.id == overlay_id)
+        )
+        ov = result.scalar_one_or_none()
+        if ov:
+            path = settings.data_dir / "projects" / ov.project_id / "overlays" / ov.filename
+            return path, ov.media_type, ov.duration if ov.media_type == "video" else duration
+    return None, None, duration
+
+
 async def run_pipeline(job_id: str, source: str):
     """Run the full video-to-shorts pipeline."""
     job_dir = settings.data_dir / "jobs" / job_id
@@ -74,6 +101,12 @@ async def run_pipeline(job_id: str, source: str):
             job_mode = getattr(job_record, "mode", None) or "ai"
             manual_segments_raw = getattr(job_record, "manual_segments", None)
             prompt_version_id = getattr(job_record, "prompt_version_id", None)
+            caption_style_raw = getattr(job_record, "caption_style", None)
+            caption_style = json.loads(caption_style_raw) if caption_style_raw else None
+            audio_config_raw = getattr(job_record, "audio_config", None)
+            audio_config = json.loads(audio_config_raw) if audio_config_raw else None
+            overlay_config_raw = getattr(job_record, "overlay_config", None)
+            overlay_config = json.loads(overlay_config_raw) if overlay_config_raw else None
 
         # Load prompt version if AI mode with custom prompt
         custom_system_prompt = None
@@ -208,8 +241,57 @@ async def run_pipeline(job_id: str, source: str):
             )
             captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
             await run_in_thread(
-                captioner.burn_captions, cropped_path, clip_words, captioned_path
+                captioner.burn_captions, cropped_path, clip_words, captioned_path,
+                caption_style,
             )
+
+            # Mix background music (if configured)
+            export_source = captioned_path
+            if audio_config and audio_config.get("audio_track_id"):
+                audio_track_path = await _resolve_audio_track(audio_config["audio_track_id"])
+                if audio_track_path and audio_track_path.exists():
+                    _emit(job_id, "progress", {
+                        "step": "mixing",
+                        "percent": int(base_progress + 11),
+                        "message": f"Adding background music to clip {clip_num}...",
+                    })
+                    mixed_path = clips_dir / f"{clip_name}_mixed.mp4"
+                    await run_in_thread(
+                        audio_mixer.mix_audio,
+                        captioned_path,
+                        audio_track_path,
+                        mixed_path,
+                        audio_config.get("volume", 0.15),
+                        audio_config.get("fade_in_seconds", 1.0),
+                        audio_config.get("fade_out_seconds", 1.0),
+                    )
+                    export_source = mixed_path
+
+            # Apply intro/outro overlays (if configured)
+            if overlay_config:
+                intro_path, intro_media_type, intro_dur = await _resolve_overlay(
+                    overlay_config.get("intro_overlay_id"),
+                    overlay_config.get("intro_duration", 2.0),
+                )
+                outro_path, outro_media_type, outro_dur = await _resolve_overlay(
+                    overlay_config.get("outro_overlay_id"),
+                    overlay_config.get("outro_duration", 3.0),
+                )
+                if intro_path or outro_path:
+                    _emit(job_id, "progress", {
+                        "step": "overlays",
+                        "percent": int(base_progress + 12),
+                        "message": f"Adding intro/outro to clip {clip_num}...",
+                    })
+                    overlaid_path = clips_dir / f"{clip_name}_overlaid.mp4"
+                    await run_in_thread(
+                        overlay_service.apply_overlays,
+                        export_source,
+                        overlaid_path,
+                        intro_path, intro_media_type, intro_dur,
+                        outro_path, outro_media_type, outro_dur,
+                    )
+                    export_source = overlaid_path
 
             # Export for each platform
             await _save(job_id, status="exporting")
@@ -224,7 +306,7 @@ async def run_pipeline(job_id: str, source: str):
                 export_path = clips_dir / export_filename
                 await run_in_thread(
                     exporter.export_for_platform,
-                    captioned_path, platform, export_path,
+                    export_source, platform, export_path,
                 )
                 file_size = export_path.stat().st_size if export_path.exists() else 0
                 exports.append({

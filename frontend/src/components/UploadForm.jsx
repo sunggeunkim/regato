@@ -4,7 +4,10 @@ import {
   createJobFromFile,
   getLatestPrompt,
   listPromptVersions,
+  listAudio,
+  listOverlays,
 } from "../api";
+import CaptionStyleEditor from "./CaptionStyleEditor";
 
 const ALL_PLATFORMS = [
   { key: "instagram", label: "Instagram" },
@@ -33,7 +36,32 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // Manual mode state
   const [segments, setSegments] = useState([{ start: "", end: "", title: "" }]);
 
-  // Load latest prompt and version history when projectId changes
+  // Caption style
+  const [showCaptionStyle, setShowCaptionStyle] = useState(false);
+  const [captionStyle, setCaptionStyle] = useState({
+    font_family: "auto",
+    font_size: "medium",
+    font_color: "#FFFFFF",
+    outline_style: "both",
+    position: "bottom",
+    animation: "karaoke",
+  });
+
+  // Audio config (project-level tracks)
+  const [audioTracks, setAudioTracks] = useState([]);
+  const [audioTrackId, setAudioTrackId] = useState("");
+  const [audioVolume, setAudioVolume] = useState(15);
+  const [audioFadeIn, setAudioFadeIn] = useState(1.0);
+  const [audioFadeOut, setAudioFadeOut] = useState(1.0);
+
+  // Overlay config (project-level overlays)
+  const [overlaysList, setOverlaysList] = useState([]);
+  const [introOverlayId, setIntroOverlayId] = useState("");
+  const [introDuration, setIntroDuration] = useState(2.0);
+  const [outroOverlayId, setOutroOverlayId] = useState("");
+  const [outroDuration, setOutroDuration] = useState(3.0);
+
+  // Load latest prompt, version history, audio tracks, and overlays when projectId changes
   useEffect(() => {
     if (!projectId) return;
     getLatestPrompt(projectId).then((data) => {
@@ -43,6 +71,12 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     });
     listPromptVersions(projectId).then((data) => {
       setPromptVersions(data.prompts || []);
+    });
+    listAudio(projectId).then((data) => {
+      setAudioTracks(data.tracks || []);
+    });
+    listOverlays(projectId).then((data) => {
+      setOverlaysList(data.overlays || []);
     });
   }, [projectId]);
 
@@ -79,6 +113,25 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       options.system_prompt = systemPrompt;
       options.min_clip_duration = minDuration;
       options.max_clip_duration = maxDuration;
+    }
+    if (showCaptionStyle) {
+      options.caption_style = JSON.stringify(captionStyle);
+    }
+    if (audioTrackId) {
+      options.audio_config = JSON.stringify({
+        audio_track_id: audioTrackId,
+        volume: audioVolume / 100,
+        fade_in_seconds: audioFadeIn,
+        fade_out_seconds: audioFadeOut,
+      });
+    }
+    if (introOverlayId || outroOverlayId) {
+      options.overlay_config = JSON.stringify({
+        intro_overlay_id: introOverlayId || null,
+        intro_duration: introDuration,
+        outro_overlay_id: outroOverlayId || null,
+        outro_duration: outroDuration,
+      });
     }
     return options;
   };
@@ -382,6 +435,168 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
             </label>
           ))}
         </div>
+
+        {/* Caption Style */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowCaptionStyle(!showCaptionStyle)}
+            className="text-sm text-blue-600 hover:text-blue-700"
+          >
+            {showCaptionStyle ? "Hide" : "Customize"} caption style
+          </button>
+          {showCaptionStyle && (
+            <div className="mt-2">
+              <CaptionStyleEditor
+                style={captionStyle}
+                onChange={setCaptionStyle}
+                disabled={loading || disabled}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Background Music (only when project has audio tracks) */}
+        {projectId && audioTracks.length > 0 && (
+          <div className="border border-gray-200 rounded-lg p-3 space-y-2">
+            <p className="text-sm font-medium text-gray-700">Background Music</p>
+            <div className="flex items-center gap-3">
+              <select
+                value={audioTrackId}
+                onChange={(e) => setAudioTrackId(e.target.value)}
+                disabled={loading || disabled}
+                className="flex-1 text-sm bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+              >
+                <option value="">None</option>
+                {audioTracks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.original_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {audioTrackId && (
+              <div className="flex items-center gap-4">
+                <label className="flex items-center gap-1.5 text-xs text-gray-500">
+                  Volume
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={audioVolume}
+                    onChange={(e) => setAudioVolume(parseInt(e.target.value))}
+                    disabled={loading || disabled}
+                    className="w-24"
+                  />
+                  <span className="w-8 text-right">{audioVolume}%</span>
+                </label>
+                <label className="flex items-center gap-1 text-xs text-gray-500">
+                  Fade in
+                  <input
+                    type="number"
+                    value={audioFadeIn}
+                    onChange={(e) => setAudioFadeIn(parseFloat(e.target.value) || 0)}
+                    min="0"
+                    max="10"
+                    step="0.5"
+                    disabled={loading || disabled}
+                    className="w-14 text-xs bg-white border border-gray-300 rounded px-1 py-0.5 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                  s
+                </label>
+                <label className="flex items-center gap-1 text-xs text-gray-500">
+                  Fade out
+                  <input
+                    type="number"
+                    value={audioFadeOut}
+                    onChange={(e) => setAudioFadeOut(parseFloat(e.target.value) || 0)}
+                    min="0"
+                    max="10"
+                    step="0.5"
+                    disabled={loading || disabled}
+                    className="w-14 text-xs bg-white border border-gray-300 rounded px-1 py-0.5 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                  s
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Intro/Outro Overlays (only when project has overlays) */}
+        {projectId && overlaysList.length > 0 && (
+          <div className="border border-gray-200 rounded-lg p-3 space-y-2">
+            <p className="text-sm font-medium text-gray-700">Intro / Outro Overlays</p>
+            <div className="flex flex-wrap gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-gray-500">Intro:</span>
+                <select
+                  value={introOverlayId}
+                  onChange={(e) => setIntroOverlayId(e.target.value)}
+                  disabled={loading || disabled}
+                  className="text-sm bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                >
+                  <option value="">None</option>
+                  {overlaysList
+                    .filter((o) => o.overlay_type === "intro")
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.original_name}
+                      </option>
+                    ))}
+                </select>
+                {introOverlayId && (
+                  <label className="flex items-center gap-1 text-xs text-gray-500">
+                    <input
+                      type="number"
+                      value={introDuration}
+                      onChange={(e) => setIntroDuration(parseFloat(e.target.value) || 2)}
+                      min="0.5"
+                      max="10"
+                      step="0.5"
+                      disabled={loading || disabled}
+                      className="w-14 text-xs bg-white border border-gray-300 rounded px-1 py-0.5 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                    />
+                    sec
+                  </label>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-gray-500">Outro:</span>
+                <select
+                  value={outroOverlayId}
+                  onChange={(e) => setOutroOverlayId(e.target.value)}
+                  disabled={loading || disabled}
+                  className="text-sm bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                >
+                  <option value="">None</option>
+                  {overlaysList
+                    .filter((o) => o.overlay_type === "outro")
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.original_name}
+                      </option>
+                    ))}
+                </select>
+                {outroOverlayId && (
+                  <label className="flex items-center gap-1 text-xs text-gray-500">
+                    <input
+                      type="number"
+                      value={outroDuration}
+                      onChange={(e) => setOutroDuration(parseFloat(e.target.value) || 3)}
+                      min="0.5"
+                      max="10"
+                      step="0.5"
+                      disabled={loading || disabled}
+                      className="w-14 text-xs bg-white border border-gray-300 rounded px-1 py-0.5 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                    />
+                    sec
+                  </label>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </form>
 
       {/* File Upload Drop Zone */}

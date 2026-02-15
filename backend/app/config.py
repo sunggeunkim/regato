@@ -34,11 +34,23 @@ class Settings(BaseSettings):
     # Admin
     admin_email: str = ""
 
+    # Storage
+    storage_backend: str = "local"  # local | s3
+    s3_bucket: str = ""
+    s3_region: str = "us-east-1"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+
+    # TTS
+    tts_provider: str = "openai"  # openai
+
     model_config = {"env_file": ".env"}
 
     def ensure_dirs(self):
         (self.data_dir / "uploads").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "jobs").mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "projects").mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "montages").mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()
