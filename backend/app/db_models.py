@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -34,6 +35,38 @@ job_tags = Table(
 )
 
 
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    memberships: Mapped[list["TenantMembership"]] = relationship(
+        back_populates="tenant", cascade="all, delete-orphan"
+    )
+
+
+class TenantMembership(Base):
+    __tablename__ = "tenant_memberships"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id", name="uq_tenant_member"),)
+
+    tenant: Mapped["Tenant"] = relationship(back_populates="memberships")
+    user: Mapped["User"] = relationship()
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -43,6 +76,9 @@ class User(Base):
     picture_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     google_id: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    active_tenant_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -50,6 +86,7 @@ class User(Base):
     jobs: Mapped[list["JobRecord"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     tags: Mapped[list["Tag"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     sessions: Mapped[list["Session"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    active_tenant: Mapped["Tenant | None"] = relationship()
 
 
 class Session(Base):
@@ -68,12 +105,16 @@ class Project(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
     user: Mapped["User"] = relationship(back_populates="projects")
+    tenant: Mapped["Tenant | None"] = relationship()
     jobs: Mapped[list["JobRecord"]] = relationship(back_populates="project")
     prompt_versions: Mapped[list["PromptVersion"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
@@ -137,6 +178,7 @@ class JobRecord(Base):
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     watermark_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    shared_with_tenant: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -318,24 +360,6 @@ class Watermark(Base):
     project: Mapped["Project"] = relationship()
     user: Mapped["User"] = relationship()
 
-
-class ProjectMember(Base):
-    __tablename__ = "project_members"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    project_id: Mapped[str] = mapped_column(
-        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
-    )
-    user_id: Mapped[str] = mapped_column(
-        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
-    )
-    role: Mapped[str] = mapped_column(String(20), nullable=False, default="viewer")
-    invited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-
-    __table_args__ = (UniqueConstraint("project_id", "user_id", name="uq_project_member"),)
-
-    project: Mapped["Project"] = relationship()
-    user: Mapped["User"] = relationship()
 
 
 class SocialAccount(Base):

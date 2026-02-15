@@ -1,5 +1,84 @@
+import { useState, useRef, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+
+function TenantSwitcher() {
+  const { user, switchTenant, clearTenant } = useAuth();
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const handleClick = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, []);
+
+  const hasTeams = user?.tenants?.length > 0;
+  const label = user?.active_tenant?.name || "Personal";
+
+  // No teams yet — show a simple "Create Team" link
+  if (!hasTeams) {
+    return (
+      <Link
+        to="/tenants/new"
+        className="text-sm text-gray-500 hover:text-blue-600"
+      >
+        Create Team
+      </Link>
+    );
+  }
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        onClick={() => setOpen(!open)}
+        className="text-sm px-3 py-1 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-700"
+      >
+        {label} <span className="text-gray-400 ml-1">&#9662;</span>
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full mt-1 w-56 bg-white border border-gray-200 rounded-md shadow-lg z-50">
+          <button
+            onClick={() => { clearTenant(); setOpen(false); }}
+            className={`block w-full text-left px-4 py-2 text-sm hover:bg-gray-50 ${!user.active_tenant_id ? "font-semibold text-blue-600" : "text-gray-700"}`}
+          >
+            Personal
+          </button>
+          <div className="border-t border-gray-100" />
+          {user.tenants.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => { switchTenant(t.id); setOpen(false); }}
+              className={`block w-full text-left px-4 py-2 text-sm hover:bg-gray-50 ${user.active_tenant_id === t.id ? "font-semibold text-blue-600" : "text-gray-700"}`}
+            >
+              {t.name}
+              <span className="text-xs text-gray-400 ml-2">{t.role}</span>
+            </button>
+          ))}
+          <div className="border-t border-gray-100" />
+          {user.active_tenant_id && (
+            <Link
+              to={`/tenants/${user.active_tenant_id}`}
+              onClick={() => setOpen(false)}
+              className="block px-4 py-2 text-sm text-gray-500 hover:bg-gray-50"
+            >
+              Manage Team
+            </Link>
+          )}
+          <Link
+            to="/tenants/new"
+            onClick={() => setOpen(false)}
+            className="block px-4 py-2 text-sm text-blue-600 hover:bg-gray-50"
+          >
+            + Create Team
+          </Link>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function Navbar() {
   const { user, logout } = useAuth();
@@ -24,6 +103,7 @@ export default function Navbar() {
           )}
         </div>
         <div className="flex items-center gap-3">
+          <TenantSwitcher />
           {user?.picture_url && (
             <img
               src={user.picture_url}

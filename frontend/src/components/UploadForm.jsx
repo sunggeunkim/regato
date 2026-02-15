@@ -6,8 +6,11 @@ import {
   listPromptVersions,
   listAudio,
   listOverlays,
+  listTemplates,
+  createTemplate,
 } from "../api";
 import CaptionStyleEditor from "./CaptionStyleEditor";
+import TemplateSelector from "./TemplateSelector";
 
 const ALL_PLATFORMS = [
   { key: "instagram", label: "Instagram" },
@@ -36,8 +39,8 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // Manual mode state
   const [segments, setSegments] = useState([{ start: "", end: "", title: "" }]);
 
-  // Caption style
-  const [showCaptionStyle, setShowCaptionStyle] = useState(false);
+  // Caption mode: "default" | "custom" | "none"
+  const [captionMode, setCaptionMode] = useState("default");
   const [captionStyle, setCaptionStyle] = useState({
     font_family: "auto",
     font_size: "medium",
@@ -60,6 +63,10 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   const [introDuration, setIntroDuration] = useState(2.0);
   const [outroOverlayId, setOutroOverlayId] = useState("");
   const [outroDuration, setOutroDuration] = useState(3.0);
+
+  // Template save
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateSaved, setTemplateSaved] = useState(false);
 
   // Load latest prompt, version history, audio tracks, and overlays when projectId changes
   useEffect(() => {
@@ -114,8 +121,10 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       options.min_clip_duration = minDuration;
       options.max_clip_duration = maxDuration;
     }
-    if (showCaptionStyle) {
+    if (captionMode === "custom") {
       options.caption_style = JSON.stringify(captionStyle);
+    } else if (captionMode === "none") {
+      options.caption_style = JSON.stringify({ disabled: true });
     }
     if (audioTrackId) {
       options.audio_config = JSON.stringify({
@@ -214,8 +223,98 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     }
   };
 
+  const handleLoadTemplate = (template) => {
+    if (template.platforms) setPlatforms(template.platforms);
+    if (template.mode) setMode(template.mode);
+    if (template.min_clip_duration) setMinDuration(template.min_clip_duration);
+    if (template.max_clip_duration) setMaxDuration(template.max_clip_duration);
+
+    // Caption style
+    if (template.caption_style) {
+      if (template.caption_style.disabled) {
+        setCaptionMode("none");
+      } else {
+        setCaptionMode("custom");
+        setCaptionStyle(template.caption_style);
+      }
+    } else {
+      setCaptionMode("default");
+    }
+
+    // Audio config
+    if (template.audio_config) {
+      setAudioTrackId(template.audio_config.audio_track_id || "");
+      setAudioVolume(Math.round((template.audio_config.volume || 0.15) * 100));
+      setAudioFadeIn(template.audio_config.fade_in_seconds || 1.0);
+      setAudioFadeOut(template.audio_config.fade_out_seconds || 1.0);
+    }
+
+    // Overlay config
+    if (template.overlay_config) {
+      setIntroOverlayId(template.overlay_config.intro_overlay_id || "");
+      setIntroDuration(template.overlay_config.intro_duration || 2.0);
+      setOutroOverlayId(template.overlay_config.outro_overlay_id || "");
+      setOutroDuration(template.overlay_config.outro_duration || 3.0);
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    const name = prompt("Template name:");
+    if (!name || !name.trim()) return;
+
+    setSavingTemplate(true);
+    setTemplateSaved(false);
+
+    let captionStyleJson = null;
+    if (captionMode === "custom") {
+      captionStyleJson = JSON.stringify(captionStyle);
+    } else if (captionMode === "none") {
+      captionStyleJson = JSON.stringify({ disabled: true });
+    }
+
+    let audioConfigJson = null;
+    if (audioTrackId) {
+      audioConfigJson = JSON.stringify({
+        audio_track_id: audioTrackId,
+        volume: audioVolume / 100,
+        fade_in_seconds: audioFadeIn,
+        fade_out_seconds: audioFadeOut,
+      });
+    }
+
+    let overlayConfigJson = null;
+    if (introOverlayId || outroOverlayId) {
+      overlayConfigJson = JSON.stringify({
+        intro_overlay_id: introOverlayId || null,
+        intro_duration: introDuration,
+        outro_overlay_id: outroOverlayId || null,
+        outro_duration: outroDuration,
+      });
+    }
+
+    await createTemplate(projectId, {
+      name: name.trim(),
+      platforms: platforms.join(","),
+      mode,
+      caption_style: captionStyleJson,
+      audio_config: audioConfigJson,
+      overlay_config: overlayConfigJson,
+      min_clip_duration: minDuration,
+      max_clip_duration: maxDuration,
+    });
+
+    setSavingTemplate(false);
+    setTemplateSaved(true);
+    setTimeout(() => setTemplateSaved(false), 3000);
+  };
+
   return (
     <div className="space-y-4">
+      {/* Template Selector (only when project has templates) */}
+      {projectId && (
+        <TemplateSelector projectId={projectId} onSelect={handleLoadTemplate} />
+      )}
+
       {/* Mode Toggle */}
       <div className="flex items-center gap-3">
         <span className="text-sm text-gray-500">Mode:</span>
@@ -436,16 +535,45 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
           ))}
         </div>
 
-        {/* Caption Style */}
-        <div>
-          <button
-            type="button"
-            onClick={() => setShowCaptionStyle(!showCaptionStyle)}
-            className="text-sm text-blue-600 hover:text-blue-700"
-          >
-            {showCaptionStyle ? "Hide" : "Customize"} caption style
-          </button>
-          {showCaptionStyle && (
+        {/* Caption Mode Selector */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-gray-500">Captions:</span>
+            <button
+              type="button"
+              onClick={() => setCaptionMode("default")}
+              className={`text-sm px-3 py-1 rounded-full transition-colors ${
+                captionMode === "default"
+                  ? "bg-green-600 text-white"
+                  : "bg-gray-200 text-gray-600 hover:bg-gray-300"
+              }`}
+            >
+              Default
+            </button>
+            <button
+              type="button"
+              onClick={() => setCaptionMode("custom")}
+              className={`text-sm px-3 py-1 rounded-full transition-colors ${
+                captionMode === "custom"
+                  ? "bg-blue-600 text-white"
+                  : "bg-gray-200 text-gray-600 hover:bg-gray-300"
+              }`}
+            >
+              Custom style
+            </button>
+            <button
+              type="button"
+              onClick={() => setCaptionMode("none")}
+              className={`text-sm px-3 py-1 rounded-full transition-colors ${
+                captionMode === "none"
+                  ? "bg-gray-600 text-white"
+                  : "bg-gray-200 text-gray-600 hover:bg-gray-300"
+              }`}
+            >
+              No captions
+            </button>
+          </div>
+          {captionMode === "custom" && (
             <div className="mt-2">
               <CaptionStyleEditor
                 style={captionStyle}
@@ -595,6 +723,23 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
                 )}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Save as Template */}
+        {projectId && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSaveTemplate}
+              disabled={savingTemplate || loading || disabled}
+              className="text-sm text-gray-500 hover:text-blue-600 disabled:opacity-50"
+            >
+              {savingTemplate ? "Saving..." : "Save as template"}
+            </button>
+            {templateSaved && (
+              <span className="text-sm text-green-600">Template saved</span>
+            )}
           </div>
         )}
       </form>

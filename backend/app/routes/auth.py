@@ -12,7 +12,7 @@ from app.auth import (
 )
 from app.config import settings
 from app.database import get_db
-from app.db_models import User
+from app.db_models import Tenant, TenantMembership, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -93,11 +93,37 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/me")
-async def me(user: User = Depends(get_current_user)):
+async def me(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    # Fetch tenant memberships
+    result = await db.execute(
+        select(TenantMembership, Tenant)
+        .join(Tenant, TenantMembership.tenant_id == Tenant.id)
+        .where(TenantMembership.user_id == user.id)
+    )
+    memberships = result.all()
+
+    tenants = [
+        {"id": t.id, "name": t.name, "role": m.role}
+        for m, t in memberships
+    ]
+
+    active_tenant = None
+    if user.active_tenant_id:
+        for item in tenants:
+            if item["id"] == user.active_tenant_id:
+                active_tenant = {"id": item["id"], "name": item["name"]}
+                break
+
     return {
         "id": user.id,
         "email": user.email,
         "name": user.name,
         "picture_url": user.picture_url,
         "role": user.role,
+        "active_tenant_id": user.active_tenant_id,
+        "active_tenant": active_tenant,
+        "tenants": tenants,
     }

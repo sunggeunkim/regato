@@ -5,10 +5,10 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_approved
+from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import Project, User, Watermark
+from app.db_models import User, Watermark
 
 router = APIRouter()
 
@@ -24,11 +24,8 @@ async def upload_watermark(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_write_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     # Validate position
@@ -96,11 +93,8 @@ async def get_watermark(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_access_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     result = await db.execute(
@@ -130,13 +124,13 @@ async def delete_watermark(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    result = await db.execute(
-        select(Watermark).where(
-            Watermark.id == watermark_id, Watermark.user_id == user.id
-        )
-    )
+    result = await db.execute(select(Watermark).where(Watermark.id == watermark_id))
     watermark = result.scalar_one_or_none()
     if not watermark:
+        raise HTTPException(status_code=404, detail="Watermark not found")
+
+    project = await can_write_project(db, watermark.project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Watermark not found")
 
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
@@ -155,13 +149,13 @@ async def preview_watermark(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    result = await db.execute(
-        select(Watermark).where(
-            Watermark.id == watermark_id, Watermark.user_id == user.id
-        )
-    )
+    result = await db.execute(select(Watermark).where(Watermark.id == watermark_id))
     watermark = result.scalar_one_or_none()
     if not watermark:
+        raise HTTPException(status_code=404, detail="Watermark not found")
+
+    project = await can_access_project(db, watermark.project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Watermark not found")
 
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename

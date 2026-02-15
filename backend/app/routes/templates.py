@@ -5,9 +5,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_approved
+from app.auth import can_access_project, can_write_project, require_approved
 from app.database import get_db
-from app.db_models import JobTemplate, Project, User
+from app.db_models import JobTemplate, User
 
 router = APIRouter()
 
@@ -60,11 +60,8 @@ async def create_template(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_write_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     # Validate mode
@@ -130,11 +127,8 @@ async def list_templates(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_access_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     result = await db.execute(
@@ -155,13 +149,13 @@ async def get_template(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    result = await db.execute(
-        select(JobTemplate).where(
-            JobTemplate.id == template_id, JobTemplate.user_id == user.id
-        )
-    )
+    result = await db.execute(select(JobTemplate).where(JobTemplate.id == template_id))
     template = result.scalar_one_or_none()
     if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    project = await can_access_project(db, template.project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Template not found")
 
     return _template_to_dict(template)
@@ -174,13 +168,13 @@ async def update_template(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    result = await db.execute(
-        select(JobTemplate).where(
-            JobTemplate.id == template_id, JobTemplate.user_id == user.id
-        )
-    )
+    result = await db.execute(select(JobTemplate).where(JobTemplate.id == template_id))
     template = result.scalar_one_or_none()
     if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    project = await can_write_project(db, template.project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Template not found")
 
     if body.name is not None:
@@ -240,13 +234,13 @@ async def delete_template(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    result = await db.execute(
-        select(JobTemplate).where(
-            JobTemplate.id == template_id, JobTemplate.user_id == user.id
-        )
-    )
+    result = await db.execute(select(JobTemplate).where(JobTemplate.id == template_id))
     template = result.scalar_one_or_none()
     if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    project = await can_write_project(db, template.project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Template not found")
 
     await db.delete(template)

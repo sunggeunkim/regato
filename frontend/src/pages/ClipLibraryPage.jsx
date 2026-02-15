@@ -22,7 +22,7 @@ export default function ClipLibraryPage() {
   const [tags, setTags] = useState([]);
 
   useEffect(() => {
-    listProjects().then((d) => setProjects(d.projects || []));
+    listProjects({ scope: "all" }).then((d) => setProjects(d.projects || []));
     listTags().then((d) => setTags(d.tags || []));
   }, []);
 

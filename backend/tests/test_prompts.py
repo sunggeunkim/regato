@@ -126,11 +126,11 @@ async def test_prompt_requires_auth(anon_client, user_client):
 
 @pytest.mark.asyncio
 async def test_prompt_project_isolation(user_client, admin_client):
-    """User cannot access prompts of another user's project."""
+    """Site admin can access any project's prompts (admin override)."""
     # Create project as regular user
     res = await user_client.post("/api/projects", json={"name": "UserProj"})
     project_id = res.json()["id"]
 
-    # Admin cannot access this project's prompts
+    # Admin CAN access this project's prompts (admin override)
     res = await admin_client.get(f"/api/projects/{project_id}/prompts")
-    assert res.status_code == 404
+    assert res.status_code == 200

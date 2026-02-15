@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import require_approved
 from app.database import get_db
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User, job_tags
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project, User, job_tags
 
 router = APIRouter()
 
@@ -27,7 +27,15 @@ async def search_clips(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Base query: clips from completed jobs owned by user
+    # Base query: clips from completed jobs owned by user OR shared in tenant
+    ownership_conditions = [JobRecord.user_id == user.id]
+    if user.active_tenant_id:
+        tenant_project_ids_q = select(Project.id).where(Project.tenant_id == user.active_tenant_id)
+        ownership_conditions.append(
+            (JobRecord.shared_with_tenant == True) & JobRecord.project_id.in_(tenant_project_ids_q)
+        )
+    ownership_filter = or_(*ownership_conditions)
+
     query = (
         select(ClipRecord)
         .join(JobRecord)
@@ -36,13 +44,13 @@ async def search_clips(
             selectinload(ClipRecord.job).selectinload(JobRecord.project),
             selectinload(ClipRecord.job).selectinload(JobRecord.tags),
         )
-        .where(JobRecord.user_id == user.id)
+        .where(ownership_filter)
         .where(JobRecord.status == "complete")
     )
     count_query = (
         select(func.count(ClipRecord.id))
         .join(JobRecord)
-        .where(JobRecord.user_id == user.id)
+        .where(ownership_filter)
         .where(JobRecord.status == "complete")
     )
 

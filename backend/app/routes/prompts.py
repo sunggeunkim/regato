@@ -3,9 +3,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_approved
+from app.auth import can_access_project, can_write_project, require_approved
 from app.database import get_db
-from app.db_models import Project, PromptVersion, User
+from app.db_models import PromptVersion, User
 from app.services.analyzer import DEFAULT_SYSTEM_PROMPT
 
 router = APIRouter()
@@ -29,25 +29,14 @@ def _prompt_to_dict(pv: PromptVersion) -> dict:
     }
 
 
-async def _validate_project_access(
-    db: AsyncSession, project_id: str, user: User
-) -> Project:
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return project
-
-
 @router.get("/projects/{project_id}/prompts")
 async def list_prompt_versions(
     project_id: str,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    await _validate_project_access(db, project_id, user)
+    if not await can_access_project(db, project_id, user):
+        raise HTTPException(status_code=404, detail="Project not found")
     result = await db.execute(
         select(PromptVersion)
         .where(PromptVersion.project_id == project_id)
@@ -63,7 +52,8 @@ async def get_latest_prompt(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    await _validate_project_access(db, project_id, user)
+    if not await can_access_project(db, project_id, user):
+        raise HTTPException(status_code=404, detail="Project not found")
     result = await db.execute(
         select(PromptVersion)
         .where(PromptVersion.project_id == project_id)
@@ -91,7 +81,8 @@ async def get_prompt_version(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    await _validate_project_access(db, project_id, user)
+    if not await can_access_project(db, project_id, user):
+        raise HTTPException(status_code=404, detail="Project not found")
     result = await db.execute(
         select(PromptVersion).where(
             PromptVersion.project_id == project_id,
@@ -111,7 +102,8 @@ async def create_prompt_version(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    await _validate_project_access(db, project_id, user)
+    if not await can_write_project(db, project_id, user):
+        raise HTTPException(status_code=404, detail="Project not found")
 
     if body.min_clip_duration >= body.max_clip_duration:
         raise HTTPException(

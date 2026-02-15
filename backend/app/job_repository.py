@@ -1,8 +1,8 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project, Tag, TenantMembership, job_tags, PipelineMetric
 
 
 async def create_job(
@@ -65,18 +65,28 @@ async def list_user_jobs(
     status: str | None = None,
     page: int = 1,
     per_page: int = 20,
+    active_tenant_id: str | None = None,
 ) -> tuple[list[JobRecord], int]:
-    query = (
-        select(JobRecord)
-        .options(
-            selectinload(JobRecord.clips).selectinload(ClipRecord.exports),
-            selectinload(JobRecord.tags),
-            selectinload(JobRecord.project),
-            selectinload(JobRecord.prompt_version),
+    eager = [
+        selectinload(JobRecord.clips).selectinload(ClipRecord.exports),
+        selectinload(JobRecord.tags),
+        selectinload(JobRecord.project),
+        selectinload(JobRecord.prompt_version),
+    ]
+
+    # Own jobs OR shared jobs from tenant projects the user can access
+    ownership_conditions = [JobRecord.user_id == user_id]
+    if active_tenant_id:
+        # Shared jobs in projects belonging to the active tenant
+        tenant_project_ids_q = select(Project.id).where(Project.tenant_id == active_tenant_id)
+        ownership_conditions.append(
+            (JobRecord.shared_with_tenant == True) & JobRecord.project_id.in_(tenant_project_ids_q)
         )
-        .where(JobRecord.user_id == user_id)
-    )
-    count_query = select(func.count(JobRecord.id)).where(JobRecord.user_id == user_id)
+
+    base_filter = or_(*ownership_conditions)
+
+    query = select(JobRecord).options(*eager).where(base_filter)
+    count_query = select(func.count(JobRecord.id)).where(base_filter)
 
     if project_id:
         query = query.where(JobRecord.project_id == project_id)

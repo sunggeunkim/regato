@@ -50,7 +50,7 @@ export default function JobDetailPage() {
   }, []);
 
   const fetchProjects = useCallback(async () => {
-    const data = await listProjects();
+    const data = await listProjects({ scope: "all" });
     setAllProjects(data.projects);
   }, []);
 
@@ -283,7 +283,7 @@ export default function JobDetailPage() {
             </button>
             {showTranscript && (
               <>
-                <TranscriptViewer jobId={jobId} clips={job.clips} />
+                <TranscriptViewer jobId={jobId} clips={job.clips} editable={true} />
                 <TranslationPanel jobId={jobId} />
               </>
             )}

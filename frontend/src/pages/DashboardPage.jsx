@@ -1,18 +1,23 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
+import { useAuth } from "../contexts/AuthContext";
 import { listProjects, createProject } from "../api";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [projects, setProjects] = useState([]);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
 
+  const activeTenantId = user?.active_tenant_id || null;
+  const scopeLabel = user?.active_tenant?.name || "Personal";
+
   const fetchProjects = useCallback(async () => {
-    const data = await listProjects();
+    const data = await listProjects({ tenantId: activeTenantId });
     setProjects(data.projects);
-  }, []);
+  }, [activeTenantId]);
 
   useEffect(() => {
     fetchProjects();
@@ -31,7 +36,12 @@ export default function DashboardPage() {
     <div className="min-h-screen bg-gray-50">
       <Navbar />
       <div className="max-w-5xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">Projects</h1>
+        <div className="flex items-center gap-3 mb-6">
+          <h1 className="text-2xl font-bold text-gray-900">Projects</h1>
+          <span className="text-sm bg-gray-100 text-gray-600 px-2.5 py-0.5 rounded-full">
+            {scopeLabel}
+          </span>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {projects.map((p) => (
@@ -101,7 +111,9 @@ export default function DashboardPage() {
 
         {projects.length === 0 && !creating && (
           <p className="text-center text-gray-400 py-12">
-            Create your first project to get started.
+            {activeTenantId
+              ? `No projects in ${scopeLabel} yet. Create one to get started.`
+              : "Create your first project to get started."}
           </p>
         )}
       </div>

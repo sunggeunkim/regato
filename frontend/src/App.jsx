@@ -10,6 +10,7 @@ import ProjectPage from "./pages/ProjectPage";
 import ClipLibraryPage from "./pages/ClipLibraryPage";
 import ABTestPage from "./pages/ABTestPage";
 import AdminPage from "./pages/AdminPage";
+import TenantPage from "./pages/TenantPage";
 
 export default function App() {
   const { user, loading } = useAuth();
@@ -65,6 +66,22 @@ export default function App() {
         element={
           <ProtectedRoute>
             <ABTestPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/tenants/new"
+        element={
+          <ProtectedRoute>
+            <TenantPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/tenants/:tenantId"
+        element={
+          <ProtectedRoute>
+            <TenantPage />
           </ProtectedRoute>
         }
       />

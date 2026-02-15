@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from app.auth import require_approved
+from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import JobRecord, Project, PromptVersion, User
@@ -43,6 +43,7 @@ def _job_to_dict(job):
         "caption_style": json.loads(job.caption_style) if getattr(job, "caption_style", None) else None,
         "audio_config": json.loads(job.audio_config) if getattr(job, "audio_config", None) else None,
         "overlay_config": json.loads(job.overlay_config) if getattr(job, "overlay_config", None) else None,
+        "shared_with_tenant": getattr(job, "shared_with_tenant", False),
         "project": {
             "id": job.project.id,
             "name": job.project.name,
@@ -155,11 +156,8 @@ async def create_job_endpoint(
         except (json.JSONDecodeError, TypeError):
             raise HTTPException(status_code=400, detail="overlay_config must be valid JSON")
 
-    # Validate project belongs to user
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    # Validate project access (owner or tenant member with write)
+    if not await can_write_project(db, project_id, user):
         raise HTTPException(status_code=400, detail="Project not found")
 
     # Handle prompt version (only for AI mode)
@@ -252,10 +250,7 @@ async def assign_orphan_jobs(
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
 
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    if not await can_write_project(db, project_id, user):
         raise HTTPException(status_code=400, detail="Project not found")
 
     # Find all jobs without a project for this user
@@ -280,9 +275,7 @@ async def retry_job_endpoint(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status not in ("failed", "cancelled"):
         raise HTTPException(status_code=400, detail="Only failed or cancelled jobs can be retried")
@@ -325,9 +318,7 @@ async def cancel_job_endpoint(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status in ("complete", "failed", "cancelled"):
         raise HTTPException(status_code=400, detail="Job is not running")
@@ -347,17 +338,12 @@ async def update_job_endpoint(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     if "project_id" in body:
         project_id = body["project_id"]
-        result = await db.execute(
-            select(Project).where(Project.id == project_id, Project.user_id == user.id)
-        )
-        if not result.scalar_one_or_none():
+        if not await can_write_project(db, project_id, user):
             raise HTTPException(status_code=400, detail="Project not found")
         await update_job(db, job_id, project_id=project_id)
 
@@ -376,9 +362,7 @@ async def delete_job_endpoint(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status not in ("complete", "failed", "cancelled"):
         raise HTTPException(status_code=400, detail="Cannot delete a running job")
@@ -401,9 +385,7 @@ async def get_job_endpoint(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     return _job_to_dict(job)
 
@@ -415,9 +397,7 @@ async def job_events(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     queue = event_bus.subscribe(job_id)
@@ -445,9 +425,7 @@ async def get_transcript(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
@@ -455,6 +433,41 @@ async def get_transcript(
         raise HTTPException(status_code=404, detail="Transcript not available")
 
     return json.loads(transcript_path.read_text())
+
+
+@router.patch("/jobs/{job_id}/transcript")
+async def update_transcript(
+    job_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    if not transcript_path.exists():
+        raise HTTPException(status_code=404, detail="Transcript not available")
+
+    segments = body.get("segments")
+    if not segments or not isinstance(segments, list):
+        raise HTTPException(status_code=400, detail="segments must be a non-empty list")
+
+    # Validate each segment has required fields
+    for seg in segments:
+        if "start" not in seg or "end" not in seg or "text" not in seg:
+            raise HTTPException(
+                status_code=400,
+                detail="Each segment must have start, end, and text fields",
+            )
+
+    # Read existing transcript and update segments
+    transcript_data = json.loads(transcript_path.read_text())
+    transcript_data["segments"] = segments
+    transcript_path.write_text(json.dumps(transcript_data, indent=2))
+
+    return {"ok": True, "segments": len(segments)}
 
 
 @router.post("/video-preview")
@@ -483,9 +496,7 @@ async def translate_job(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     target_language = body.get("target_language")
@@ -523,10 +534,7 @@ async def batch_create_jobs(
     if not urls or not isinstance(urls, list):
         raise HTTPException(status_code=400, detail="urls must be a non-empty list")
 
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    if not await can_write_project(db, project_id, user):
         raise HTTPException(status_code=400, detail="Project not found")
 
     job_ids = []
@@ -572,10 +580,7 @@ async def ab_test_create(
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
 
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    if not await can_write_project(db, project_id, user):
         raise HTTPException(status_code=400, detail="Project not found")
 
     job_ids = []
@@ -630,6 +635,7 @@ async def list_jobs(
         status=status,
         page=page,
         per_page=per_page,
+        active_tenant_id=user.active_tenant_id,
     )
     return {
         "jobs": [_job_to_dict(j) for j in jobs],
@@ -637,3 +643,43 @@ async def list_jobs(
         "page": page,
         "per_page": per_page,
     }
+
+
+@router.post("/jobs/{job_id}/share")
+async def share_job(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the job owner can share")
+    if not job.project_id:
+        raise HTTPException(status_code=400, detail="Job must belong to a project")
+
+    project = await db.get(Project, job.project_id)
+    if not project or not project.tenant_id:
+        raise HTTPException(status_code=400, detail="Project is not in a tenant")
+
+    job.shared_with_tenant = True
+    await db.commit()
+    return {"shared_with_tenant": True}
+
+
+@router.post("/jobs/{job_id}/unshare")
+async def unshare_job(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the job owner can unshare")
+
+    job.shared_with_tenant = False
+    await db.commit()
+    return {"shared_with_tenant": False}

@@ -1,4 +1,5 @@
 import json
+import subprocess
 import traceback
 from pathlib import Path
 
@@ -229,21 +230,34 @@ async def run_pipeline(job_id: str, source: str):
                 cropper.crop_to_vertical, raw_path, cropped_path
             )
 
-            # Burn captions
-            await _save(job_id, status="captioning")
-            _emit(job_id, "progress", {
-                "step": "caption",
-                "percent": int(base_progress + 10),
-                "message": f"Adding captions to clip {clip_num}...",
-            })
-            clip_words = transcript.get_words_in_range(
-                suggestion.start_time, suggestion.end_time
-            )
+            # Burn captions (skip if disabled)
             captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-            await run_in_thread(
-                captioner.burn_captions, cropped_path, clip_words, captioned_path,
-                caption_style,
-            )
+            captions_disabled = caption_style and caption_style.get("disabled")
+            if captions_disabled:
+                _emit(job_id, "progress", {
+                    "step": "caption",
+                    "percent": int(base_progress + 10),
+                    "message": f"Skipping captions for clip {clip_num} (disabled)...",
+                })
+                await run_in_thread(
+                    subprocess.run,
+                    ["ffmpeg", "-y", "-i", str(cropped_path), "-c", "copy", str(captioned_path)],
+                    check=True, capture_output=True,
+                )
+            else:
+                await _save(job_id, status="captioning")
+                _emit(job_id, "progress", {
+                    "step": "caption",
+                    "percent": int(base_progress + 10),
+                    "message": f"Adding captions to clip {clip_num}...",
+                })
+                clip_words = transcript.get_words_in_range(
+                    suggestion.start_time, suggestion.end_time
+                )
+                await run_in_thread(
+                    captioner.burn_captions, cropped_path, clip_words, captioned_path,
+                    caption_style,
+                )
 
             # Mix background music (if configured)
             export_source = captioned_path

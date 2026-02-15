@@ -6,7 +6,6 @@ import AudioManager from "../components/AudioManager";
 import OverlayManager from "../components/OverlayManager";
 import TemplateManager from "../components/TemplateManager";
 import WatermarkManager from "../components/WatermarkManager";
-import TeamManager from "../components/TeamManager";
 import BatchUpload from "../components/BatchUpload";
 import JobCard from "../components/JobCard";
 import {
@@ -174,11 +173,6 @@ export default function ProjectPage() {
             </button>
           </div>
           <p className="text-xs text-gray-400 mt-1">Receive a POST notification when jobs complete</p>
-        </div>
-
-        {/* Team management */}
-        <div className="mt-4">
-          <TeamManager projectId={projectId} />
         </div>
 
         <div className="mt-6 space-y-3">

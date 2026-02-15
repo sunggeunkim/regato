@@ -9,8 +9,8 @@ from app.config import settings
 from app.database import AsyncSessionLocal, Base, engine
 from app.routes import (
     admin, auth, audio, clip_library, clips, health, jobs,
-    notifications, overlays, projects, prompts, social, tags, templates, tts,
-    watermarks,
+    notifications, overlays, projects, prompts, social, tags, templates, tenants,
+    tts, watermarks,
 )
 from app.seed import ensure_admin
 
@@ -54,6 +54,15 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS watermark_config TEXT"
         ))
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS active_tenant_id VARCHAR REFERENCES tenants(id) ON DELETE SET NULL"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS tenant_id VARCHAR REFERENCES tenants(id) ON DELETE SET NULL"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS shared_with_tenant BOOLEAN DEFAULT false"
+        ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
     yield
@@ -84,5 +93,6 @@ app.include_router(overlays.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(watermarks.router, prefix="/api")
+app.include_router(tenants.router, prefix="/api")
 app.include_router(social.router, prefix="/api")
 app.include_router(tts.router, prefix="/api")

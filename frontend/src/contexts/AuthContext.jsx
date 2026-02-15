@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { switchTenant as apiSwitchTenant, clearActiveTenant as apiClearTenant } from "../api";
 
 const AuthContext = createContext();
 
@@ -34,8 +35,26 @@ export function AuthProvider({ children }) {
     setUser(null);
   };
 
+  const switchTenant = async (tenantId) => {
+    await apiSwitchTenant(tenantId);
+    await fetchUser();
+  };
+
+  const clearTenant = async () => {
+    await apiClearTenant();
+    await fetchUser();
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser: fetchUser }}>
+    <AuthContext.Provider value={{
+      user,
+      loading,
+      login,
+      logout,
+      refreshUser: fetchUser,
+      switchTenant,
+      clearTenant,
+    }}>
       {children}
     </AuthContext.Provider>
   );

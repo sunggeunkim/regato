@@ -1,16 +1,21 @@
 import io
+import json
 import re
 import zipfile
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_approved
+from app.auth import can_access_job, require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import User
+from app.db_models import ClipExportRecord, User
 from app.job_repository import get_clip, get_job, update_clip
+from app.models import Word
+from app.services import captioner, exporter
+from app.worker import run_in_thread
 
 router = APIRouter()
 
@@ -22,9 +27,7 @@ async def get_clips(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     return {
@@ -63,9 +66,7 @@ async def batch_download_clips(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     # Parse filters
@@ -124,7 +125,7 @@ async def update_clip_endpoint(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job = await get_job(db, clip.job_id)
-    if not job or (job.user_id != user.id and user.role != "admin"):
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     allowed_fields = {"title", "description"}
@@ -157,7 +158,7 @@ async def trim_clip_endpoint(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job = await get_job(db, clip.job_id)
-    if not job or (job.user_id != user.id and user.role != "admin"):
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     start_time = body.get("start_time")
@@ -189,10 +190,91 @@ async def re_caption_clip(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job = await get_job(db, clip.job_id)
-    if not job or (job.user_id != user.id and user.role != "admin"):
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    return {"id": clip_id, "status": "re-caption queued"}
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    # Find the cropped source file
+    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+    if not cropped_path.exists():
+        raise HTTPException(status_code=400, detail="Cropped video file not found")
+
+    # Read transcript
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    if not transcript_path.exists():
+        raise HTTPException(status_code=400, detail="Transcript not available")
+
+    transcript_data = json.loads(transcript_path.read_text())
+
+    # Get words in the clip's time range from all segments
+    clip_words = []
+    for seg in transcript_data.get("segments", []):
+        for w in seg.get("words", []):
+            if w["start"] >= clip.start_time and w["end"] <= clip.end_time:
+                clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
+
+    # Determine caption style (use override from body or job's original)
+    caption_style = body.get("caption_style")
+    if caption_style is None and job.caption_style:
+        caption_style = json.loads(job.caption_style)
+
+    # Re-burn captions
+    captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
+    await run_in_thread(
+        captioner.burn_captions, cropped_path, clip_words, captioned_path,
+        caption_style,
+    )
+
+    # Re-export for each platform
+    target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
+    exports = []
+    for platform in target_platforms:
+        export_filename = f"{clip_name}_{platform}.mp4"
+        export_path = clips_dir / export_filename
+        await run_in_thread(
+            exporter.export_for_platform,
+            captioned_path, platform, export_path,
+        )
+        file_size = export_path.stat().st_size if export_path.exists() else 0
+
+        # Update existing export record or create new one
+        existing = None
+        for e in clip.exports:
+            if e.platform == platform:
+                existing = e
+                break
+
+        if existing:
+            existing.filename = export_filename
+            existing.file_size_bytes = file_size
+            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
+        else:
+            new_export = ClipExportRecord(
+                clip_id=clip_id,
+                platform=platform,
+                filename=export_filename,
+                file_size_bytes=file_size,
+                download_url=f"/api/clips/{job_id}/{export_filename}",
+            )
+            db.add(new_export)
+
+        exports.append({
+            "platform": platform,
+            "filename": export_filename,
+            "file_size_bytes": file_size,
+            "download_url": f"/api/clips/{job_id}/{export_filename}",
+        })
+
+    await db.commit()
+
+    return {
+        "id": clip_id,
+        "status": "re-captioned",
+        "exports": exports,
+    }
 
 
 @router.post("/clips/{clip_id}/re-export")
@@ -207,7 +289,7 @@ async def re_export_clip(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job = await get_job(db, clip.job_id)
-    if not job or (job.user_id != user.id and user.role != "admin"):
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     platforms = body.get("platforms", [])
@@ -229,7 +311,7 @@ async def suggest_caption(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job = await get_job(db, clip.job_id)
-    if not job or (job.user_id != user.id and user.role != "admin"):
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     platform = body.get("platform", "instagram")
@@ -249,9 +331,7 @@ async def download_clip(
     user: User = Depends(require_approved),
 ):
     job = await get_job(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.user_id != user.id and user.role != "admin":
+    if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
     clip_path = settings.data_dir / "jobs" / job_id / "clips" / filename

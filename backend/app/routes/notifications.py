@@ -3,9 +3,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_approved
+from app.auth import can_access_project, can_write_project, require_approved
 from app.database import get_db
-from app.db_models import Project, User, WebhookConfig
+from app.db_models import User, WebhookConfig
 
 router = APIRouter()
 
@@ -21,11 +21,8 @@ async def set_webhook(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_write_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     if not body.url or not body.url.startswith(("http://", "https://")):
@@ -65,11 +62,8 @@ async def get_webhook(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_access_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     result = await db.execute(
@@ -96,11 +90,8 @@ async def delete_webhook(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Validate project ownership
-    result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user.id)
-    )
-    if not result.scalar_one_or_none():
+    project = await can_write_project(db, project_id, user)
+    if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     result = await db.execute(

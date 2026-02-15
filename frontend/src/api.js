@@ -125,8 +125,12 @@ export function subscribeToJob(jobId, onEvent) {
 
 // --- Projects ---
 
-export async function listProjects() {
-  const res = await fetch(`${API_BASE}/projects`);
+export async function listProjects({ tenantId, scope } = {}) {
+  const params = new URLSearchParams();
+  if (tenantId) params.set("tenant_id", tenantId);
+  if (scope) params.set("scope", scope);
+  const qs = params.toString();
+  const res = await fetch(`${API_BASE}/projects${qs ? `?${qs}` : ""}`);
   return res.json();
 }
 
@@ -421,6 +425,15 @@ export async function getTranscript(jobId) {
   return res.json();
 }
 
+export async function updateTranscript(jobId, segments) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/transcript`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ segments }),
+  });
+  return res.json();
+}
+
 // --- Video Preview ---
 
 export async function getVideoPreview(url) {
@@ -464,15 +477,43 @@ export async function deleteWatermark(watermarkId) {
   return res.json();
 }
 
-// --- Team Collaboration ---
+// --- Tenants ---
 
-export async function listMembers(projectId) {
-  const res = await fetch(`${API_BASE}/projects/${projectId}/members`);
+export async function createTenant(name) {
+  const res = await fetch(`${API_BASE}/tenants`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
   return res.json();
 }
 
-export async function inviteMember(projectId, email, role = "viewer") {
-  const res = await fetch(`${API_BASE}/projects/${projectId}/members`, {
+export async function listTenants() {
+  const res = await fetch(`${API_BASE}/tenants`);
+  return res.json();
+}
+
+export async function getTenant(tenantId) {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}`);
+  return res.json();
+}
+
+export async function updateTenant(tenantId, name) {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  return res.json();
+}
+
+export async function deleteTenant(tenantId) {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}`, { method: "DELETE" });
+  return res.json();
+}
+
+export async function inviteTenantMember(tenantId, email, role = "member") {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}/members`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, role }),
@@ -480,8 +521,8 @@ export async function inviteMember(projectId, email, role = "viewer") {
   return res.json();
 }
 
-export async function updateMemberRole(projectId, memberId, role) {
-  const res = await fetch(`${API_BASE}/projects/${projectId}/members/${memberId}`, {
+export async function updateTenantMemberRole(tenantId, userId, role) {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}/members/${userId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ role }),
@@ -489,8 +530,30 @@ export async function updateMemberRole(projectId, memberId, role) {
   return res.json();
 }
 
-export async function removeMember(projectId, memberId) {
-  const res = await fetch(`${API_BASE}/projects/${projectId}/members/${memberId}`, { method: "DELETE" });
+export async function removeTenantMember(tenantId, userId) {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}/members/${userId}`, { method: "DELETE" });
+  return res.json();
+}
+
+export async function switchTenant(tenantId) {
+  const res = await fetch(`${API_BASE}/tenants/${tenantId}/switch`, { method: "POST" });
+  return res.json();
+}
+
+export async function clearActiveTenant() {
+  const res = await fetch(`${API_BASE}/tenants/clear`, { method: "POST" });
+  return res.json();
+}
+
+// --- Job Sharing ---
+
+export async function shareJob(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/share`, { method: "POST" });
+  return res.json();
+}
+
+export async function unshareJob(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/unshare`, { method: "POST" });
   return res.json();
 }
 

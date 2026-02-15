@@ -1,7 +1,7 @@
 import { useState } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
-import { updateClip } from "../api";
+import { updateClip, reCaptionClip } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -28,6 +28,8 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [editTitle, setEditTitle] = useState(clip.title);
   const [editDesc, setEditDesc] = useState(clip.description);
   const [showCaption, setShowCaption] = useState(false);
+  const [reCaptioning, setReCaptioning] = useState(false);
+  const [reCaptioned, setReCaptioned] = useState(false);
 
   const formatTime = (seconds) => {
     const m = Math.floor(seconds / 60);
@@ -143,16 +145,35 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             ))}
           </div>
 
-          {/* Caption suggestion toggle */}
-          <div className="mt-3">
+          {/* Re-caption & Caption suggestion */}
+          <div className="mt-3 flex items-center gap-3">
+            <button
+              onClick={async () => {
+                setReCaptioning(true);
+                setReCaptioned(false);
+                try {
+                  await reCaptionClip(clip.id, {});
+                  setReCaptioned(true);
+                  setTimeout(() => setReCaptioned(false), 3000);
+                } catch (err) {
+                  console.error("Re-caption failed:", err);
+                } finally {
+                  setReCaptioning(false);
+                }
+              }}
+              disabled={reCaptioning}
+              className="text-xs text-purple-600 hover:text-purple-700 disabled:opacity-50"
+            >
+              {reCaptioning ? "Re-captioning..." : reCaptioned ? "Re-captioned!" : "Re-caption"}
+            </button>
             <button
               onClick={() => setShowCaption(!showCaption)}
               className="text-xs text-blue-600 hover:text-blue-700"
             >
               {showCaption ? "Hide caption tools" : "Generate social caption"}
             </button>
-            {showCaption && <CaptionSuggestion clipId={clip.id} />}
           </div>
+          {showCaption && <CaptionSuggestion clipId={clip.id} />}
         </div>
       </div>
     </div>
