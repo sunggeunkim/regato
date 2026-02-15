@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_approved
 from app.database import get_db
-from app.db_models import JobRecord, Project, User
+from app.db_models import JobRecord, Project, ProjectMember, User
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -129,5 +129,152 @@ async def delete_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     await db.delete(project)
+    await db.commit()
+    return {"ok": True}
+
+
+class MemberInvite(BaseModel):
+    email: str
+    role: str = "viewer"
+
+
+class MemberUpdate(BaseModel):
+    role: str
+
+
+@router.post("/{project_id}/members")
+async def invite_member(
+    project_id: str,
+    body: MemberInvite,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project or project.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if body.role not in ("viewer", "editor", "admin"):
+        raise HTTPException(status_code=400, detail="role must be viewer, editor, or admin")
+
+    # Find user by email
+    result = await db.execute(select(User).where(User.email == body.email))
+    target_user = result.scalar_one_or_none()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Check if already a member
+    result = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == target_user.id,
+        )
+    )
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="User is already a member")
+
+    member = ProjectMember(
+        project_id=project_id,
+        user_id=target_user.id,
+        role=body.role,
+    )
+    db.add(member)
+    await db.commit()
+    await db.refresh(member)
+
+    return {
+        "id": member.id,
+        "project_id": member.project_id,
+        "user_id": member.user_id,
+        "email": target_user.email,
+        "name": target_user.name,
+        "role": member.role,
+    }
+
+
+@router.get("/{project_id}/members")
+async def list_members(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project or project.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(ProjectMember).where(ProjectMember.project_id == project_id)
+    )
+    members = result.scalars().all()
+
+    member_list = []
+    for m in members:
+        user_result = await db.execute(select(User).where(User.id == m.user_id))
+        u = user_result.scalar_one_or_none()
+        member_list.append({
+            "id": m.id,
+            "user_id": m.user_id,
+            "email": u.email if u else None,
+            "name": u.name if u else None,
+            "role": m.role,
+            "invited_at": m.invited_at.isoformat(),
+        })
+
+    return {"members": member_list}
+
+
+@router.patch("/{project_id}/members/{member_id}")
+async def update_member(
+    project_id: str,
+    member_id: str,
+    body: MemberUpdate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project or project.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.id == member_id, ProjectMember.project_id == project_id
+        )
+    )
+    member = result.scalar_one_or_none()
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+
+    if body.role not in ("viewer", "editor", "admin"):
+        raise HTTPException(status_code=400, detail="role must be viewer, editor, or admin")
+
+    member.role = body.role
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/{project_id}/members/{member_id}")
+async def remove_member(
+    project_id: str,
+    member_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project or project.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.id == member_id, ProjectMember.project_id == project_id
+        )
+    )
+    member = result.scalar_one_or_none()
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+
+    await db.delete(member)
     await db.commit()
     return {"ok": True}

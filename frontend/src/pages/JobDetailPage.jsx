@@ -4,6 +4,8 @@ import Navbar from "../components/Navbar";
 import JobProgress from "../components/JobProgress";
 import ClipList from "../components/ClipList";
 import TagManager from "../components/TagManager";
+import TranscriptViewer from "../components/TranscriptViewer";
+import TranslationPanel from "../components/TranslationPanel";
 import { useSSE } from "../hooks/useSSE";
 import {
   getJob,
@@ -34,6 +36,7 @@ export default function JobDetailPage() {
   const [job, setJob] = useState(null);
   const [allTags, setAllTags] = useState([]);
   const [allProjects, setAllProjects] = useState([]);
+  const [showTranscript, setShowTranscript] = useState(false);
   const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime } = useSSE(jobId);
 
   const fetchJob = useCallback(async () => {
@@ -267,6 +270,24 @@ export default function JobDetailPage() {
         {/* Clips */}
         {isComplete && job.clips.length > 0 && (
           <ClipList clips={job.clips} jobId={jobId} />
+        )}
+
+        {/* Transcript & Translation (when complete) */}
+        {isComplete && (
+          <div className="mt-6 space-y-4">
+            <button
+              onClick={() => setShowTranscript(!showTranscript)}
+              className="text-sm text-blue-600 hover:text-blue-700"
+            >
+              {showTranscript ? "Hide transcript" : "View transcript"}
+            </button>
+            {showTranscript && (
+              <>
+                <TranscriptViewer jobId={jobId} clips={job.clips} />
+                <TranslationPanel jobId={jobId} />
+              </>
+            )}
+          </div>
         )}
       </div>
     </div>

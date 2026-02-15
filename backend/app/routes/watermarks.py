@@ -1,0 +1,171 @@
+import uuid
+
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import require_approved
+from app.config import settings
+from app.database import get_db
+from app.db_models import Project, User, Watermark
+
+router = APIRouter()
+
+VALID_POSITIONS = {"top-left", "top-right", "bottom-left", "bottom-right"}
+
+
+@router.post("/projects/{project_id}/watermark")
+async def upload_watermark(
+    project_id: str,
+    position: str = Form(default="bottom-right"),
+    opacity: float = Form(default=0.5),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    # Validate project ownership
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Validate position
+    if position not in VALID_POSITIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"position must be one of: {', '.join(sorted(VALID_POSITIONS))}",
+        )
+
+    # Validate opacity
+    if not (0.0 <= opacity <= 1.0):
+        raise HTTPException(status_code=400, detail="opacity must be between 0 and 1")
+
+    # Save file
+    watermark_dir = settings.data_dir / "projects" / project_id / "watermarks"
+    watermark_dir.mkdir(parents=True, exist_ok=True)
+
+    file_id = str(uuid.uuid4())
+    safe_name = file.filename.replace("/", "_").replace("\\", "_") if file.filename else "watermark"
+    filename = f"{file_id}_{safe_name}"
+    file_path = watermark_dir / filename
+
+    content = await file.read()
+    file_path.write_bytes(content)
+
+    # Remove any existing watermark for this project
+    result = await db.execute(
+        select(Watermark).where(Watermark.project_id == project_id)
+    )
+    existing = result.scalar_one_or_none()
+    if existing:
+        old_path = settings.data_dir / "projects" / project_id / "watermarks" / existing.filename
+        if old_path.exists():
+            old_path.unlink()
+        await db.delete(existing)
+        await db.flush()
+
+    watermark = Watermark(
+        project_id=project_id,
+        user_id=user.id,
+        filename=filename,
+        original_name=file.filename or "watermark",
+        position=position,
+        opacity=opacity,
+        file_size_bytes=len(content),
+    )
+    db.add(watermark)
+    await db.commit()
+    await db.refresh(watermark)
+
+    return {
+        "id": watermark.id,
+        "project_id": watermark.project_id,
+        "original_name": watermark.original_name,
+        "position": watermark.position,
+        "opacity": watermark.opacity,
+        "file_size_bytes": watermark.file_size_bytes,
+        "created_at": watermark.created_at.isoformat(),
+    }
+
+
+@router.get("/projects/{project_id}/watermark")
+async def get_watermark(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    # Validate project ownership
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.user_id == user.id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(Watermark).where(Watermark.project_id == project_id)
+    )
+    watermark = result.scalar_one_or_none()
+
+    if not watermark:
+        return {"watermark": None}
+
+    return {
+        "watermark": {
+            "id": watermark.id,
+            "project_id": watermark.project_id,
+            "original_name": watermark.original_name,
+            "position": watermark.position,
+            "opacity": watermark.opacity,
+            "file_size_bytes": watermark.file_size_bytes,
+            "created_at": watermark.created_at.isoformat(),
+        }
+    }
+
+
+@router.delete("/watermarks/{watermark_id}")
+async def delete_watermark(
+    watermark_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(
+        select(Watermark).where(
+            Watermark.id == watermark_id, Watermark.user_id == user.id
+        )
+    )
+    watermark = result.scalar_one_or_none()
+    if not watermark:
+        raise HTTPException(status_code=404, detail="Watermark not found")
+
+    file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
+    if file_path.exists():
+        file_path.unlink()
+
+    await db.delete(watermark)
+    await db.commit()
+
+    return {"ok": True}
+
+
+@router.get("/watermarks/{watermark_id}/file")
+async def preview_watermark(
+    watermark_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    result = await db.execute(
+        select(Watermark).where(
+            Watermark.id == watermark_id, Watermark.user_id == user.id
+        )
+    )
+    watermark = result.scalar_one_or_none()
+    if not watermark:
+        raise HTTPException(status_code=404, detail="Watermark not found")
+
+    file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Watermark file not found")
+
+    return FileResponse(path=file_path, filename=watermark.original_name)

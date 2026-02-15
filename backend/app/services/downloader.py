@@ -40,3 +40,27 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
             video_title = info.get("title")
 
     return output_path, video_title
+
+
+def get_video_metadata(url: str) -> dict:
+    """Extract video metadata without downloading using yt-dlp."""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+    }
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    if not info:
+        raise ValueError("Could not extract video metadata")
+
+    return {
+        "title": info.get("title"),
+        "duration": info.get("duration"),
+        "resolution": f"{info.get('width', '?')}x{info.get('height', '?')}",
+        "thumbnail": info.get("thumbnail"),
+        "uploader": info.get("uploader"),
+        "view_count": info.get("view_count"),
+    }
