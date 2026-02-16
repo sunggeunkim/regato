@@ -1,6 +1,7 @@
 import io
 import json
 import re
+import subprocess
 import zipfile
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -11,10 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import can_access_job, require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import ClipExportRecord, User
-from app.job_repository import get_clip, get_job, update_clip
+from app.db_models import ClipExportRecord, ClipRecord, User
+from app.job_repository import add_clip, get_clip, get_job, update_clip
 from app.models import Word
-from app.services import captioner, exporter
+from app.services import captioner, cropper, exporter, extractor
 from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
@@ -170,17 +171,114 @@ async def trim_clip_endpoint(
     end_time = body.get("end_time")
     if start_time is None or end_time is None:
         raise HTTPException(status_code=400, detail="start_time and end_time required")
-    if float(end_time) <= float(start_time):
-        raise HTTPException(status_code=400, detail="end_time must be greater than start_time")
 
+    start_time = float(start_time)
+    end_time = float(end_time)
+
+    if end_time <= start_time:
+        raise HTTPException(status_code=400, detail="end_time must be greater than start_time")
+    if end_time - start_time < 1.0:
+        raise HTTPException(status_code=400, detail="Minimum clip duration is 1 second")
+
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    # Find source video
+    source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+    if not source_path.exists():
+        raise HTTPException(status_code=400, detail="Source video not found")
+
+    # Re-extract clip from source video
+    extracted_path = clips_dir / f"{clip_name}.mp4"
+    await run_in_thread(
+        extractor.extract_clip, source_path, start_time, end_time, extracted_path
+    )
+    r2_upload(extracted_path, f"jobs/{job_id}/clips/{clip_name}.mp4")
+
+    # Re-crop to vertical
+    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+    await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
+    r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
+
+    # Re-caption with transcript words in new time range
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+
+    clip_words = []
+    if transcript_path.exists():
+        transcript_data = json.loads(transcript_path.read_text())
+        for seg in transcript_data.get("segments", []):
+            for w in seg.get("words", []):
+                if w["start"] >= start_time and w["end"] <= end_time:
+                    clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
+
+    caption_style = None
+    if job.caption_style:
+        caption_style = json.loads(job.caption_style)
+
+    captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
+    await run_in_thread(
+        captioner.burn_captions, cropped_path, clip_words, captioned_path, caption_style
+    )
+    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+
+    # Re-export for each platform
+    target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
+    exports = []
+    for platform in target_platforms:
+        export_filename = f"{clip_name}_{platform}.mp4"
+        export_path = clips_dir / export_filename
+        await run_in_thread(
+            exporter.export_for_platform, captioned_path, platform, export_path
+        )
+        file_size = export_path.stat().st_size if export_path.exists() else 0
+        r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+
+        existing = None
+        for e in clip.exports:
+            if e.platform == platform:
+                existing = e
+                break
+
+        if existing:
+            existing.filename = export_filename
+            existing.file_size_bytes = file_size
+            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
+        else:
+            new_export = ClipExportRecord(
+                clip_id=clip_id,
+                platform=platform,
+                filename=export_filename,
+                file_size_bytes=file_size,
+                download_url=f"/api/clips/{job_id}/{export_filename}",
+            )
+            db.add(new_export)
+
+        exports.append({
+            "platform": platform,
+            "filename": export_filename,
+            "file_size_bytes": file_size,
+            "download_url": f"/api/clips/{job_id}/{export_filename}",
+        })
+
+    # Update clip metadata
     await update_clip(db, clip_id,
-        start_time=float(start_time),
-        end_time=float(end_time),
-        duration=float(end_time) - float(start_time),
+        start_time=start_time,
+        end_time=end_time,
+        duration=end_time - start_time,
     )
     await db.commit()
 
-    return {"id": clip_id, "start_time": float(start_time), "end_time": float(end_time), "status": "trimmed"}
+    return {
+        "id": clip_id,
+        "start_time": start_time,
+        "end_time": end_time,
+        "duration": end_time - start_time,
+        "status": "trimmed",
+        "exports": exports,
+    }
 
 
 @router.post("/clips/{clip_id}/re-caption")
@@ -328,6 +426,270 @@ async def suggest_caption(
 
     caption = await run_in_thread(generate_social_caption, clip.title, clip.description, platform)
     return {"caption": caption, "platform": platform}
+
+
+@router.post("/clips/{clip_id}/split")
+async def split_clip_endpoint(
+    clip_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    split_time = body.get("split_time")
+    if split_time is None:
+        raise HTTPException(status_code=400, detail="split_time is required")
+
+    split_time = float(split_time)
+
+    if split_time <= clip.start_time + 0.5:
+        raise HTTPException(
+            status_code=400,
+            detail="split_time must be at least 0.5 seconds after clip start",
+        )
+    if split_time >= clip.end_time - 0.5:
+        raise HTTPException(
+            status_code=400,
+            detail="split_time must be at least 0.5 seconds before clip end",
+        )
+
+    job_id = clip.job_id
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    # Find source video
+    source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+    if not source_path.exists():
+        raise HTTPException(status_code=400, detail="Source video not found")
+
+    # Load transcript words
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+    transcript_data = None
+    if transcript_path.exists():
+        transcript_data = json.loads(transcript_path.read_text())
+
+    caption_style = None
+    if job.caption_style:
+        caption_style = json.loads(job.caption_style)
+
+    target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
+
+    # Determine new clip index (max existing index + 1)
+    max_index = max((c.index for c in job.clips), default=-1)
+    new_index = max_index + 1
+
+    # Define the two halves
+    halves = [
+        {"start": clip.start_time, "end": split_time, "index": clip.index, "clip_id": clip_id, "is_original": True},
+        {"start": split_time, "end": clip.end_time, "index": new_index, "clip_id": None, "is_original": False},
+    ]
+
+    result_clips = []
+
+    for half in halves:
+        h_start = half["start"]
+        h_end = half["end"]
+        h_index = half["index"]
+        clip_name = f"clip_{h_index + 1:03d}"
+
+        # Extract
+        extracted_path = clips_dir / f"{clip_name}.mp4"
+        await run_in_thread(
+            extractor.extract_clip, source_path, h_start, h_end, extracted_path
+        )
+        r2_upload(extracted_path, f"jobs/{job_id}/clips/{clip_name}.mp4")
+
+        # Crop
+        cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+        await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
+        r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
+
+        # Caption
+        clip_words = []
+        if transcript_data:
+            for seg in transcript_data.get("segments", []):
+                for w in seg.get("words", []):
+                    if w["start"] >= h_start and w["end"] <= h_end:
+                        clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
+
+        captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
+        await run_in_thread(
+            captioner.burn_captions, cropped_path, clip_words, captioned_path, caption_style
+        )
+        r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+
+        # Export
+        exports_data = []
+        for platform in target_platforms:
+            export_filename = f"{clip_name}_{platform}.mp4"
+            export_path = clips_dir / export_filename
+            await run_in_thread(
+                exporter.export_for_platform, captioned_path, platform, export_path
+            )
+            file_size = export_path.stat().st_size if export_path.exists() else 0
+            r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+            exports_data.append({
+                "platform": platform,
+                "filename": export_filename,
+                "file_size_bytes": file_size,
+                "download_url": f"/api/clips/{job_id}/{export_filename}",
+            })
+
+        if half["is_original"]:
+            # Update the original clip
+            await update_clip(db, clip_id,
+                start_time=h_start,
+                end_time=h_end,
+                duration=h_end - h_start,
+            )
+            # Update export records
+            for exp_data in exports_data:
+                existing = None
+                for e in clip.exports:
+                    if e.platform == exp_data["platform"]:
+                        existing = e
+                        break
+                if existing:
+                    existing.filename = exp_data["filename"]
+                    existing.file_size_bytes = exp_data["file_size_bytes"]
+                    existing.download_url = exp_data["download_url"]
+                else:
+                    db.add(ClipExportRecord(
+                        clip_id=clip_id,
+                        platform=exp_data["platform"],
+                        filename=exp_data["filename"],
+                        file_size_bytes=exp_data["file_size_bytes"],
+                        download_url=exp_data["download_url"],
+                    ))
+
+            result_clips.append({
+                "id": clip_id,
+                "index": h_index,
+                "start_time": h_start,
+                "end_time": h_end,
+                "duration": h_end - h_start,
+                "exports": exports_data,
+            })
+        else:
+            # Create new clip record
+            new_clip = await add_clip(db, job_id, {
+                "index": h_index,
+                "title": f"{clip.title} (part 2)",
+                "description": clip.description,
+                "start_time": h_start,
+                "end_time": h_end,
+                "duration": h_end - h_start,
+                "virality_score": clip.virality_score,
+                "reasoning": clip.reasoning,
+                "preview_url": "",
+                "exports": exports_data,
+            })
+            result_clips.append({
+                "id": new_clip.id,
+                "index": h_index,
+                "start_time": h_start,
+                "end_time": h_end,
+                "duration": h_end - h_start,
+                "exports": exports_data,
+            })
+
+    await db.commit()
+
+    return {
+        "status": "split",
+        "clips": result_clips,
+    }
+
+
+@router.get("/jobs/{job_id}/source-video")
+async def get_source_video(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    # Try R2 presigned URL first
+    r2_key = f"jobs/{job_id}/source.mp4"
+    presigned = r2_presigned_url(r2_key)
+    if presigned:
+        return RedirectResponse(url=presigned)
+
+    # Fall back to local file
+    source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+    r2_download_if_missing(r2_key, source_path)
+    if not source_path.exists():
+        raise HTTPException(status_code=404, detail="Source video not found")
+
+    return FileResponse(
+        path=source_path,
+        media_type="video/mp4",
+        filename=f"source_{job_id[:8]}.mp4",
+    )
+
+
+@router.get("/jobs/{job_id}/frame")
+async def get_frame(
+    job_id: str,
+    t: float = 0,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+    if not source_path.exists():
+        raise HTTPException(status_code=404, detail="Source video not found")
+
+    if t < 0:
+        raise HTTPException(status_code=400, detail="t must be non-negative")
+
+    # Extract a single frame as JPEG using ffmpeg
+    frame_dir = settings.data_dir / "jobs" / job_id / "frames"
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    frame_path = frame_dir / f"frame_{t:.3f}.jpg"
+
+    await run_in_thread(
+        _extract_frame, source_path, t, frame_path
+    )
+
+    if not frame_path.exists():
+        raise HTTPException(status_code=400, detail="Could not extract frame")
+
+    return FileResponse(
+        path=frame_path,
+        media_type="image/jpeg",
+        filename=f"frame_{t:.3f}.jpg",
+    )
+
+
+def _extract_frame(source_path, t, output_path):
+    """Extract a single frame at time t from the source video."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-ss", str(t),
+            "-i", str(source_path),
+            "-frames:v", "1",
+            "-q:v", "2",
+            str(output_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
 
 
 @router.get("/clips/{job_id}/{filename}")
