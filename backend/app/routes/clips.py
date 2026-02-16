@@ -479,6 +479,165 @@ async def trim_clip_endpoint(
     }
 
 
+def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float, end_time: float) -> list[Word]:
+    """Load transcript words for a clip, checking for clip-specific override first."""
+    clip_name = f"clip_{clip_index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    # Check for clip-specific transcript override
+    clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
+    r2_download_if_missing(
+        f"jobs/{job_id}/clips/{clip_name}_transcript.json",
+        clip_transcript_path,
+    )
+
+    if clip_transcript_path.exists():
+        # Use clip-specific edited transcript
+        clip_transcript_data = json.loads(clip_transcript_path.read_text())
+        return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in clip_transcript_data.get("words", [])]
+
+    # Fall back to original transcript
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+
+    if not transcript_path.exists():
+        return []
+
+    transcript_data = json.loads(transcript_path.read_text())
+    clip_words = []
+    for seg in transcript_data.get("segments", []):
+        for w in seg.get("words", []):
+            if w["start"] >= start_time and w["end"] <= end_time:
+                clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
+
+    return clip_words
+
+
+@router.get("/clips/{clip_id}/transcript")
+async def get_clip_transcript(
+    clip_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    clip_words = _load_clip_transcript_words(job.id, clip.index, clip.start_time, clip.end_time)
+
+    return {
+        "words": [{"text": w.text, "start": w.start, "end": w.end} for w in clip_words]
+    }
+
+
+@router.post("/clips/{clip_id}/edit-transcript")
+async def edit_clip_transcript(
+    clip_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    words = body.get("words", [])
+    if not isinstance(words, list):
+        raise HTTPException(status_code=400, detail="words must be an array")
+
+    # Validate words structure
+    for w in words:
+        if not isinstance(w, dict) or "text" not in w or "start" not in w or "end" not in w:
+            raise HTTPException(status_code=400, detail="Each word must have text, start, and end")
+
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+
+    # Save clip-specific transcript override
+    clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
+    clip_transcript_path.write_text(json.dumps({"words": words}, indent=2))
+    r2_upload(clip_transcript_path, f"jobs/{job_id}/clips/{clip_name}_transcript.json")
+
+    # Find the cropped source file
+    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+    if not cropped_path.exists():
+        raise HTTPException(status_code=400, detail="Cropped video file not found")
+
+    # Convert to Word objects
+    clip_words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
+
+    # Determine caption style
+    caption_style = body.get("caption_style")
+    if caption_style is None and job.caption_style:
+        caption_style = json.loads(job.caption_style)
+
+    # Re-burn captions with edited transcript
+    captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
+    await run_in_thread(
+        captioner.burn_captions, cropped_path, clip_words, captioned_path, caption_style
+    )
+    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+
+    # Re-export for each platform
+    target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
+    exports = []
+    for platform in target_platforms:
+        export_filename = f"{clip_name}_{platform}.mp4"
+        export_path = clips_dir / export_filename
+        await run_in_thread(
+            exporter.export_for_platform, captioned_path, platform, export_path
+        )
+        file_size = export_path.stat().st_size if export_path.exists() else 0
+        r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+
+        # Update existing export record or create new one
+        existing = None
+        for e in clip.exports:
+            if e.platform == platform:
+                existing = e
+                break
+
+        if existing:
+            existing.filename = export_filename
+            existing.file_size_bytes = file_size
+            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
+        else:
+            new_export = ClipExportRecord(
+                clip_id=clip_id,
+                platform=platform,
+                filename=export_filename,
+                file_size_bytes=file_size,
+                download_url=f"/api/clips/{job_id}/{export_filename}",
+            )
+            db.add(new_export)
+
+        exports.append({
+            "platform": platform,
+            "filename": export_filename,
+            "file_size_bytes": file_size,
+            "download_url": f"/api/clips/{job_id}/{export_filename}",
+        })
+
+    await db.commit()
+
+    return {
+        "id": clip_id,
+        "status": "re-captioned",
+        "exports": exports,
+    }
+
+
 @router.post("/clips/{clip_id}/re-caption")
 async def re_caption_clip(
     clip_id: str,
@@ -500,22 +659,14 @@ async def re_caption_clip(
 
     # Find the cropped source file
     cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video file not found")
 
-    # Read transcript
-    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    if not transcript_path.exists():
+    # Load transcript words (checks for clip-specific override first)
+    clip_words = _load_clip_transcript_words(job_id, clip.index, clip.start_time, clip.end_time)
+    if not clip_words:
         raise HTTPException(status_code=400, detail="Transcript not available")
-
-    transcript_data = json.loads(transcript_path.read_text())
-
-    # Get words in the clip's time range from all segments
-    clip_words = []
-    for seg in transcript_data.get("segments", []):
-        for w in seg.get("words", []):
-            if w["start"] >= clip.start_time and w["end"] <= clip.end_time:
-                clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
 
     # Determine caption style (use override from body or job's original)
     caption_style = body.get("caption_style")

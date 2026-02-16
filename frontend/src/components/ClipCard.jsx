@@ -2,6 +2,7 @@ import { useState } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import ClipEditor from "./ClipEditor";
+import CaptionEditor from "./CaptionEditor";
 import { updateClip, reCaptionClip } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
@@ -31,6 +32,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [editDesc, setEditDesc] = useState(clip.description);
   const [showCaption, setShowCaption] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
+  const [showCaptionEditor, setShowCaptionEditor] = useState(false);
   const [reCaptioning, setReCaptioning] = useState(false);
   const [reCaptioned, setReCaptioned] = useState(false);
 
@@ -174,12 +176,18 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           </div>
 
           {/* Re-caption, Edit clip & Caption suggestion */}
-          <div className="mt-3 flex items-center gap-3">
+          <div className="mt-3 flex items-center gap-3 flex-wrap">
             <button
               onClick={() => setShowEditor(!showEditor)}
               className="text-xs text-blue-600 hover:text-blue-700"
             >
               {showEditor ? "Close editor" : "Edit clip"}
+            </button>
+            <button
+              onClick={() => setShowCaptionEditor(true)}
+              className="text-xs text-green-600 hover:text-green-700"
+            >
+              Edit captions
             </button>
             <button
               onClick={async () => {
@@ -220,6 +228,17 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             onClose={() => setShowEditor(false)}
           />
         </div>
+      )}
+
+      {/* Caption Editor Modal */}
+      {showCaptionEditor && (
+        <CaptionEditor
+          clipId={clip.id}
+          onClose={() => setShowCaptionEditor(false)}
+          onSaved={() => {
+            if (onClipUpdated) onClipUpdated();
+          }}
+        />
       )}
     </div>
   );

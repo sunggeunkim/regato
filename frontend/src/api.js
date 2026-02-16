@@ -457,6 +457,20 @@ export async function splitClip(clipId, splitTime) {
   return res.json();
 }
 
+export async function getClipTranscript(clipId) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/transcript`);
+  return res.json();
+}
+
+export async function editClipTranscript(clipId, words) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/edit-transcript`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ words }),
+  });
+  return res.json();
+}
+
 export function getSourceVideoUrl(jobId) {
   return `${API_BASE}/jobs/${jobId}/source-video`;
 }
