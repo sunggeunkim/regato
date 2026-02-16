@@ -17,7 +17,7 @@ from app.database import get_db
 from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
-from app.services import captioner, cropper, exporter, extractor, merger
+from app.services import captioner, cropper, exporter, extractor, merger, typo_fixer
 from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
@@ -495,7 +495,9 @@ def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float,
     if clip_transcript_path.exists():
         # Use clip-specific edited transcript
         clip_transcript_data = json.loads(clip_transcript_path.read_text())
-        return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in clip_transcript_data.get("words", [])]
+        words = clip_transcript_data.get("words", [])
+        logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(words)} words")
+        return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
 
     # Fall back to original transcript
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
@@ -536,6 +538,37 @@ async def get_clip_transcript(
     }
 
 
+@router.post("/clips/{clip_id}/fix-typos")
+async def fix_clip_transcript_typos(
+    clip_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Fix typos in the provided transcript words using LLM."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    words = body.get("words", [])
+    if not isinstance(words, list):
+        raise HTTPException(status_code=400, detail="words must be an array")
+
+    # Convert to Word objects
+    word_objects = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
+
+    # Fix typos using LLM
+    corrected_words = await typo_fixer.fix_transcript_typos(word_objects)
+
+    return {
+        "words": [{"text": w.text, "start": w.start, "end": w.end} for w in corrected_words]
+    }
+
+
 @router.post("/clips/{clip_id}/edit-transcript")
 async def edit_clip_transcript(
     clip_id: str,
@@ -555,10 +588,17 @@ async def edit_clip_transcript(
     if not isinstance(words, list):
         raise HTTPException(status_code=400, detail="words must be an array")
 
+    if not words:
+        raise HTTPException(status_code=400, detail="Cannot save empty transcript. Please provide at least one word.")
+
     # Validate words structure
     for w in words:
         if not isinstance(w, dict) or "text" not in w or "start" not in w or "end" not in w:
             raise HTTPException(status_code=400, detail="Each word must have text, start, and end")
+
+    logger.info(f"Editing transcript for clip {clip_id}: received {len(words)} words")
+    if words:
+        logger.debug(f"First word: {words[0]}, Last word: {words[-1]}")
 
     job_id = clip.job_id
     clip_name = f"clip_{clip.index + 1:03d}"
@@ -567,7 +607,9 @@ async def edit_clip_transcript(
 
     # Save clip-specific transcript override
     clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-    clip_transcript_path.write_text(json.dumps({"words": words}, indent=2))
+    clip_transcript_data = {"words": words}
+    clip_transcript_path.write_text(json.dumps(clip_transcript_data, indent=2))
+    logger.info(f"Saved clip transcript to {clip_transcript_path} ({len(words)} words)")
     r2_upload(clip_transcript_path, f"jobs/{job_id}/clips/{clip_name}_transcript.json")
 
     # Find the cropped source file
@@ -1062,8 +1104,14 @@ async def download_clip(
     clip_path = settings.data_dir / "jobs" / job_id / "clips" / filename
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail="Clip not found")
-    return FileResponse(
+
+    response = FileResponse(
         path=clip_path,
         media_type="video/mp4",
         filename=filename,
     )
+    # Prevent caching to ensure edited videos are always fresh
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response

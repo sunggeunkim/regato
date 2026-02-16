@@ -95,7 +95,8 @@ async def test_can_retry_stuck_job_in_intermediate_state(user_client, db):
 
 
 @pytest.mark.asyncio
-async def test_cannot_retry_complete_job(user_client, db):
+async def test_can_retry_complete_job(user_client, db):
+    # Completed jobs can be retried (useful for re-running with different settings)
     job = JobRecord(
         id="complete-job",
         user_id="user-1",
@@ -107,7 +108,9 @@ async def test_cannot_retry_complete_job(user_client, db):
     await db.commit()
 
     res = await user_client.post("/api/jobs/complete-job/retry")
-    assert res.status_code == 400
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "queued"
 
 
 @pytest.mark.asyncio

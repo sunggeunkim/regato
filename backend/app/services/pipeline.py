@@ -13,7 +13,7 @@ from app.event_bus import event_bus
 from app.job_repository import add_clip, get_job, update_job
 from app.models import Clip, ClipExport, ClipSuggestion, Platform
 from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, overlay as overlay_service
-from app.services import transcriber as transcriber_service
+from app.services import transcriber as transcriber_service, typo_fixer
 from app.services.storage import r2_download_if_missing, r2_upload
 from app.worker import run_in_thread, run_transcription_in_thread
 
@@ -331,6 +331,7 @@ async def run_pipeline(job_id: str, source: str):
             await run_in_thread(
                 cropper.crop_to_vertical, raw_path, cropped_path
             )
+            r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
 
             # Burn captions (skip if disabled)
             captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
@@ -356,6 +357,8 @@ async def run_pipeline(job_id: str, source: str):
                 clip_words = transcript.get_words_in_range(
                     suggestion.start_time, suggestion.end_time
                 )
+                # Fix typos in transcript using LLM
+                clip_words = await typo_fixer.fix_transcript_typos(clip_words)
                 await run_in_thread(
                     captioner.burn_captions, cropped_path, clip_words, captioned_path,
                     caption_style,

@@ -39,6 +39,7 @@ export default function JobDetailPage() {
   const [allProjects, setAllProjects] = useState([]);
   const [showTranscript, setShowTranscript] = useState(false);
   const [showScenes, setShowScenes] = useState(false);
+  const [currentTime, setCurrentTime] = useState(Date.now());
   const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime } = useSSE(jobId, job);
 
   const fetchJob = useCallback(async () => {
@@ -67,6 +68,17 @@ export default function JobDetailPage() {
   }, [sseStatus, fetchJob]);
 
   const isRunning = job && !["complete", "failed", "cancelled"].includes(job.status);
+
+  // Update current time every second for running jobs
+  useEffect(() => {
+    if (!isRunning) return;
+
+    const interval = setInterval(() => {
+      setCurrentTime(Date.now());
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [isRunning]);
   const isComplete = job?.status === "complete";
   const isFailed = job?.status === "failed";
   const isCancelled = job?.status === "cancelled";
@@ -84,8 +96,8 @@ export default function JobDetailPage() {
     // Job is complete - use total duration from database
     elapsedMs = new Date(job.finished_at) - new Date(job.started_at);
   } else if (job?.started_at && isRunning) {
-    // Job is running - calculate live elapsed time
-    elapsedMs = Date.now() - new Date(job.started_at).getTime();
+    // Job is running - calculate live elapsed time (updates every second)
+    elapsedMs = currentTime - new Date(job.started_at).getTime();
   }
 
   const handleAddTag = async (tagId) => { await addTagToJob(jobId, tagId); fetchJob(); };
@@ -168,7 +180,12 @@ export default function JobDetailPage() {
               </>
             )}
             {(isComplete || isFailed || isCancelled) && (
-              <button onClick={handleDelete} className="text-sm text-red-500 hover:text-red-600">Delete job</button>
+              <>
+                <button onClick={handleRetry} disabled={retrying} className="text-sm text-blue-600 hover:text-blue-700 disabled:opacity-50">
+                  {retrying ? "Retrying..." : "Retry"}
+                </button>
+                <button onClick={handleDelete} className="text-sm text-red-500 hover:text-red-600">Delete job</button>
+              </>
             )}
           </div>
         </div>

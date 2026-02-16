@@ -61,6 +61,7 @@ def _job_to_dict(job):
         "tags": [{"id": t.id, "name": t.name, "color": t.color} for t in job.tags],
         "clips": [
             {
+                "id": c.id,
                 "index": c.index,
                 "title": c.title,
                 "description": c.description,
@@ -299,13 +300,12 @@ async def retry_job_endpoint(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
-    # Allow retrying failed, cancelled, or stuck jobs (intermediate states that are not progressing)
-    retryable_statuses = ("failed", "cancelled", "downloading", "transcribing", "analyzing",
-                          "extracting", "cropping", "captioning", "exporting")
-    if job.status == "complete":
-        raise HTTPException(status_code=400, detail="Cannot retry completed jobs")
+    # Allow retrying any job except queued/running
     if job.status == "queued":
         raise HTTPException(status_code=400, detail="Job is already queued")
+
+    retryable_statuses = ("complete", "failed", "cancelled", "downloading", "transcribing", "analyzing",
+                          "extracting", "cropping", "captioning", "exporting")
     if job.status not in retryable_statuses:
         raise HTTPException(status_code=400, detail=f"Cannot retry job with status: {job.status}")
 

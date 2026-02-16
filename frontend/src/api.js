@@ -479,6 +479,19 @@ export async function editClipTranscript(clipId, words) {
   return res.json();
 }
 
+export async function fixClipTranscriptTypos(clipId, words) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/fix-typos`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ words }),
+  });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to fix typos: ${res.status}`);
+  }
+  return res.json();
+}
+
 export function getSourceVideoUrl(jobId) {
   return `${API_BASE}/jobs/${jobId}/source-video`;
 }
