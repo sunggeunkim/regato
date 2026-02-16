@@ -129,7 +129,8 @@ async def can_access_job(db: AsyncSession, job: JobRecord, user: User) -> bool:
         return True
     if user.role == "admin":
         return True
-    if job.shared_with_tenant and job.project_id:
+    # If job is in a tenant project, all tenant members can access it
+    if job.project_id:
         project = await db.get(Project, job.project_id)
         if project and project.tenant_id:
             role = await get_tenant_role(db, project.tenant_id, user.id)

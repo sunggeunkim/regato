@@ -47,6 +47,11 @@ export default function JobCard({ job }) {
               {job.status}
             </span>
             <span className="text-xs text-gray-400">{timeAgo(job.created_at)}</span>
+            {job.created_by && (
+              <span className="text-xs text-gray-400">
+                by {job.created_by.name}
+              </span>
+            )}
             {job.status === "complete" && (
               <span className="text-xs text-gray-400">
                 {job.clips.length} clip{job.clips.length !== 1 ? "s" : ""}

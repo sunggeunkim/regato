@@ -26,6 +26,11 @@ def _job_to_dict(job):
         "title": job.title,
         "status": job.status,
         "created_at": job.created_at.isoformat(),
+        "created_by": {
+            "id": job.user.id,
+            "name": job.user.name,
+            "email": job.user.email,
+        } if job.user else None,
         "source_type": job.source_type,
         "source_url": job.source_url,
         "source_filename": job.source_filename,

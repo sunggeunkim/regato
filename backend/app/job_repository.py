@@ -53,6 +53,7 @@ async def get_job(db: AsyncSession, job_id: str) -> JobRecord | None:
             selectinload(JobRecord.tags),
             selectinload(JobRecord.project),
             selectinload(JobRecord.prompt_version),
+            selectinload(JobRecord.user),  # Load creator info
         )
         .where(JobRecord.id == job_id)
     )
@@ -74,16 +75,14 @@ async def list_user_jobs(
         selectinload(JobRecord.tags),
         selectinload(JobRecord.project),
         selectinload(JobRecord.prompt_version),
+        selectinload(JobRecord.user),  # Load creator info
     ]
 
     # Scope jobs to the active tenant context
     if active_tenant_id:
         tenant_project_ids_q = select(Project.id).where(Project.tenant_id == active_tenant_id)
-        # Own jobs in this tenant's projects, OR shared jobs in this tenant's projects
-        base_filter = or_(
-            (JobRecord.user_id == user_id) & JobRecord.project_id.in_(tenant_project_ids_q),
-            (JobRecord.shared_with_tenant == True) & JobRecord.project_id.in_(tenant_project_ids_q),
-        )
+        # All jobs in this tenant's projects (visible to all tenant members)
+        base_filter = JobRecord.project_id.in_(tenant_project_ids_q)
     else:
         # Personal mode: own jobs in personal projects (no tenant) or with no project
         personal_project_ids_q = select(Project.id).where(
