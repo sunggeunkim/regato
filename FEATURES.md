@@ -1,173 +1,73 @@
-# Feature Brainstorm
+# Features
 
-## Current State
+## Core Pipeline
 
-The app takes long-form video (YouTube URL or file upload), transcribes with Whisper, identifies engaging segments via OpenAI or manual selection, then extracts/crops/captions/exports clips for Instagram Reels, YouTube Shorts, and TikTok. It has project organization, prompt versioning, tagging, real-time progress via SSE, and Google OAuth with admin approval.
+- **YouTube Download** — Paste a URL; video is downloaded via yt-dlp. Metadata preview (title, duration, resolution, thumbnail) available before job creation.
+- **File Upload** — Upload a video file directly (up to 2 GB configurable).
+- **Transcription** — Local audio transcription via faster-whisper with word-level timestamps. Configurable model size (tiny/base/small/medium/large-v3), device (cpu/cuda), and compute type.
+- **AI Segment Analysis** — OpenAI structured outputs identify the most engaging 15-60s segments. Configurable via custom system prompts with per-project prompt versioning.
+- **Manual Segment Selection** — Define clip boundaries manually as an alternative to AI analysis.
+- **Frame-Accurate Extraction** — ffmpeg extracts clips at exact timestamps.
+- **Vertical Crop with Face Detection** — OpenCV Haar cascade detects faces (sampled every 30th frame), centers the 9:16 crop on the median face position, falls back to center crop.
+- **Animated Captions** — ASS subtitles with word-level timing burned in via ffmpeg. Three animation styles: karaoke highlight (`\kf` tags), word-by-word pop (scale-in), or plain. Captions are fully customizable: font family (auto-detects CJK), size (small/medium/large), color (hex), outline style (none/outline/shadow/both), and vertical position (top/center/bottom). Can be disabled per job.
+- **Background Music Mixing** — Upload audio tracks per project. ffmpeg `amix` filter loops and trims the music to match clip duration with configurable volume, fade-in, and fade-out.
+- **Intro/Outro Overlays** — Upload image or video overlays per project. Images are converted to video segments; everything is stitched via ffmpeg concat.
+- **Platform-Specific Export** — Optimized encoding presets per platform:
+  - Instagram Reels: 1080x1920, 3.5 Mbps, AAC 128k
+  - YouTube Shorts: 1080x1920, 8 Mbps, AAC 192k
+  - TikTok: 1080x1920, 4 Mbps, AAC 128k
+- **Real-Time Progress** — Server-Sent Events stream pipeline progress to the browser via an in-process pub/sub event bus.
 
----
+## Organization & Workflow
 
-## High Priority - Core UX Gaps
+- **Projects** — CRUD with job counts and last-activity tracking. Scoped to tenants when a workspace is active. All jobs must belong to a project.
+- **Tagging** — Create tags with custom name and color. Assign/unassign tags to jobs. Filter by tag in job listing and clip library.
+- **Prompt Versioning** — Immutable, auto-incrementing prompt versions per project. Each stores: system prompt, min/max clip duration. Creating a job with a custom prompt auto-creates a new version. Includes a default system prompt fallback.
+- **Job Templates** — Save reusable combinations of platforms, mode, caption style, audio config, overlay config, prompt version, and duration constraints. Full CRUD.
+- **Clip Library** — Browse all generated clips across jobs. Search by title/description, filter by project, tag, platform, or date range. Sort by date, virality score, or duration. Paginated. Respects tenant scoping.
+- **Batch Download** — Download all clips from a job as a ZIP, with optional platform and clip index filters.
+- **Batch Job Creation** — Submit multiple YouTube URLs at once; each gets its own job and pipeline run.
+- **A/B Prompt Testing** — Run the same video through multiple prompt versions simultaneously. Compare results side by side in the frontend.
 
-### 1. Caption Styling
-Currently captions are hardcoded white text with a black outline. Users should be able to customize:
-- Font family (from a curated list)
-- Font size and color
-- Outline/shadow style
-- Position (top/center/bottom)
-- Animation style (current karaoke highlight, word-by-word pop, none)
+## Clip Editing
 
-This is per-project or per-job. Store as a "caption preset" alongside prompt versions.
+- **Edit Metadata** — Update clip title and description inline.
+- **Trim** — Adjust clip start/end times (updates database; does not re-encode video).
+- **Re-Caption** — Re-burn captions with a different style on an existing clip, then re-export for all platforms.
+- **AI Caption Suggestions** — Generate platform-specific social media captions with hashtags via OpenAI (Instagram, YouTube, TikTok each get tailored guidance).
 
-### 2. Clip Library / Search
-There's no way to browse clips across jobs. Add a `/clips` page that shows all generated clips with:
-- Search by title/description
-- Filter by project, tag, platform, date range
-- Sort by virality score, date, duration
-- Grid view with video thumbnails
+## Transcript
 
-### 3. Batch Download
-Currently users download one clip at a time. Add:
-- "Download All" button on job detail (zips all exports)
-- Per-platform "Download All Instagram" etc.
-- Checkbox selection for downloading specific clips
+- **View & Edit** — Read the full transcript; edit segments (start, end, text) and save back.
+- **Translation** — Translate transcript to any language via OpenAI. Preserves original timing, saves as a separate `transcript_{language}.json` file.
 
-### 4. Background Music / Audio Overlay
-Add optional background music track to clips:
-- Upload custom audio files per project
-- Volume control (music vs. original audio ratio)
-- Fade in/out at clip boundaries
-- Small curated library of royalty-free tracks
+## User Management & Multi-Tenancy
 
-### 5. Intro/Outro Overlays
-Allow users to add branding to clips:
-- Upload an image/short video as intro (1-3s)
-- Same for outro with optional call-to-action
-- Per-project setting so all clips get consistent branding
+- **Google OAuth** — Login via Authlib with session-based auth stored in the database.
+- **User Roles** — Three levels: `pending` (new signups), `approved` (can use the app), `admin` (can manage users). Admin auto-promotion via `ADMIN_EMAIL` env var.
+- **Admin Panel** — List/filter users, approve/reject pending users, change roles, delete users, view system stats.
+- **Tenants (Workspaces)** — Create tenants, invite members by email with roles (owner, admin, member, viewer). Switch active workspace context. Projects and jobs are scoped to tenants.
+- **Job Sharing** — Share individual jobs with your tenant so other members can view them.
 
----
+## Storage
 
-## Medium Priority - Workflow Improvements
+- **Local Filesystem** — Default. All files stored under `DATA_DIR`.
+- **Cloudflare R2 / S3** — Set `STORAGE_BACKEND=s3` to persist files to R2 or any S3-compatible storage. Pipeline uploads source videos, transcripts, final exports, and project assets after each stage. Routes serve files via presigned URL redirects with local-file fallback. R2 keys mirror local paths (no DB schema changes). All R2 helpers are no-ops when disabled.
 
-### 6. Job Templates / Presets
-Save a combination of settings as a reusable template:
-- Platform selection
-- Mode (AI/manual)
-- Prompt version reference
-- Caption style
-- Duration constraints
+## Additional Services
 
-One-click "Use template" when creating a new job.
-
-### 7. Clip Editing
-After clips are generated, allow light editing without re-running the full pipeline:
-- Trim start/end by a few seconds
-- Edit title and description inline
-- Re-generate captions with different styling
-- Re-export for additional platforms
-
-### 8. Completion Notifications
-Alert users when jobs finish (especially for long videos):
-- Email notification with clip count and link
-- Browser push notifications
-- Optional webhook URL for automation
-
-### 9. Transcript Viewer
-Show the full transcript alongside the video with:
-- Clickable timestamps that jump to that point
-- Highlight which segments were selected as clips
-- Manual segment selection by clicking/dragging on transcript text
-- Fix typos.
-
-### 10. Video Preview Before Submission
-Before creating a job, show:
-- Video duration and resolution (from yt-dlp metadata)
-- Estimated processing time
-- Thumbnail preview
-- For manual mode: visual timeline with segment markers
+- **Text-to-Speech** — Generate speech audio via OpenAI TTS (`tts-1` model) with 6 voice options. Standalone generation endpoint (not integrated into the clip pipeline).
+- **Watermark Service** — ffmpeg overlay filter with configurable position and opacity. Upload/manage watermark images per project. Service exists but is not yet wired into the pipeline.
+- **Scene Detection** — ffprobe-based scene change detection with configurable threshold. Utility function exists but is not yet wired into the pipeline or any route.
+- **Webhook Notifications** — Configure a per-project webhook URL (CRUD). HTTP POST notifier service exists but is not yet called from the pipeline.
 
 ---
 
-## Lower Priority - Scale & Polish
+## Not Yet Implemented
 
-### 11. Smart Face Tracking
-Current cropper samples face position every 30th frame and averages. Improve to:
-- Track the primary speaker throughout
-- Handle multiple people (focus on who's talking)
-- Smooth pan transitions instead of static crop
-
-### 12. Scene Detection
-Auto-detect visual scene changes and use them as clip boundary hints:
-- Feed scene boundaries to the AI alongside transcript
-- Avoid clips that cut mid-scene awkwardly
-- Show scene markers on the transcript timeline
-
-### 13. Multi-Language Caption Translation
-After transcription, offer to:
-- Translate captions to other languages
-- Generate dual-language subtitles (original + translation)
-- Use the detected language to auto-select appropriate fonts
-
-### 14. Analytics Dashboard
-Track and display:
-- Processing time per pipeline stage (identify bottlenecks)
-- Storage usage per project/user
-- API cost estimates (OpenAI tokens, compute time)
-- Job success/failure rates
-
-### 15. Watermark / Branding Overlay
-Add a semi-transparent logo or text to all clips:
-- Upload logo image per project
-- Position (corner selection)
-- Opacity control
-- Optional "created with" badge
-
-### 16. Team Collaboration
-Allow multiple users on a project:
-- Invite by email
-- Role-based access (viewer, editor, admin)
-- Activity log of who created/edited what
-
-### 17. Cloud Storage Integration ✅
-Offload clip files to Cloudflare R2 (S3-compatible) storage:
-- ~~S3 / Google Cloud Storage backend~~ Cloudflare R2 via boto3 with `S3_ENDPOINT_URL`
-- Pipeline uploads persistent files (source, transcripts, exports, project assets) after each stage
-- Presigned download URLs with time-based caching; routes redirect to presigned URLs
-- Local disk used as processing cache; R2 helpers are no-ops when `STORAGE_BACKEND=local`
-
-### 18. Scheduled / Queued Processing
-For users with many videos:
-- Queue multiple URLs at once (paste a list)
-- Priority ordering
-- Schedule processing for off-peak hours
-- Batch upload via CSV (URL, title, segments)
-
----
-
-## Exploratory / Future Ideas
-
-### 19. A/B Prompt Testing
-Run the same video through multiple prompt versions and compare results side by side. Track which prompts consistently produce higher virality scores.
-
-### 20. Social Media Analytics Integration
-Connect YouTube/Instagram/TikTok accounts to:
-- Pull view counts and engagement metrics for posted clips
-- Correlate virality scores with actual performance
-- Learn which clip characteristics perform best
-
-### 21. AI-Suggested Captions / Hashtags
-After clip generation, use AI to:
-- Generate platform-specific captions with hashtags
-- Suggest posting times based on audience data
-- Create A/B caption variants
-
-### 22. Montage / Compilation Mode
-Combine multiple clips into a single longer video:
-- Select clips from different jobs
-- Add transitions between clips
-- Export as a compilation reel
-
-### 23. Voice Cloning / TTS Narration
-Add AI-generated voiceover:
-- Summarize clip content as a hook intro
-- Text-to-speech with voice cloning
-- "What happens next" style narration overlays
+- **Social Media Posting** — Connect Instagram/YouTube/TikTok accounts and post clips directly. Routes exist as placeholders (returns "not_implemented").
+- **Clip Performance Tracking** — Pull engagement metrics from social platforms. DB models exist but nothing populates them.
+- **Email / Browser Push Notifications** — Only webhook is available (and not yet wired).
+- **Re-Export for Additional Platforms** — Endpoint exists as a stub.
+- **Scheduled Processing** — No time-based scheduling or priority queue. Batch jobs all fire simultaneously.
+- **Montage / Compilation Mode** — Combine clips from multiple jobs into a single video.
