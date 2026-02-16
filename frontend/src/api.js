@@ -391,6 +391,25 @@ export async function deleteTemplate(templateId) {
   return res.json();
 }
 
+// --- Scene Detection ---
+
+export async function getScenes(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/scenes`);
+  return res.json();
+}
+
+export async function detectScenes(jobId, { method = "adaptive", threshold, min_scene_len } = {}) {
+  const body = { method };
+  if (threshold != null) body.threshold = threshold;
+  if (min_scene_len != null) body.min_scene_len = min_scene_len;
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/detect-scenes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
 // --- Clip Editing ---
 
 export async function updateClip(clipId, data) {
