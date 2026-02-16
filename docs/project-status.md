@@ -11,10 +11,10 @@
 | 1 | Unified clip export | MERGED | frontend-engineer | `feature/unified-export-ui` | [PR #3](https://github.com/sunggeunkim/regato/pull/3) (merged) | 8 passing |
 | 2 | Clip cutting and editing | Implementation Assigned | backend-engineer + frontend-engineer | TBD | -- | None |
 | 3 | Clip merging | Design Only (blocked by #2) | TBD | -- | -- | None |
-| 4 | Scene detection + LLM | In Progress | backend-engineer + frontend-engineer | `feature/scene-detection` | -- | 27 passing |
+| 4 | Scene detection + LLM | Ready for PR | backend-engineer + frontend-engineer | `feature/scene-detection` | Pending creation | 3 scene + 284 total passing |
 | 5 | Custom LLM prompts | MERGED | backend-engineer + frontend-engineer | `feature/custom-llm-prompts` | [PR #2](https://github.com/sunggeunkim/regato/pull/2) (merged) | 34 passing |
 
-**Milestone: 2 of 5 features merged to production.** Feature 4 in active development. Features 2 and 3 queued.
+**Milestone: 2 of 5 features merged to production. Feature 4 rebased, tests passing, ready for PR.**
 
 ## Merged PRs
 
@@ -30,7 +30,7 @@
 
 ## Remaining Merge Order
 
-1. **Feature 4 PR** -- After frontend complete (backend committed, frontend in progress)
+1. **Feature 4 PR** -- Rebased on master, all 284 tests passing, needs force push + PR creation
 2. **Feature 2 PR** -- After implementation complete
 3. **Feature 3 PR** -- After Feature 2 merges
 
@@ -40,21 +40,24 @@
 Merged to master via PR #3. Universal platform preset (H.264, 1080x1920, 8Mbps, AAC 192k, 30fps) with unified download UI.
 
 ### Feature 2: Clip Cutting and Editing
-**Status:** Implementation assigned, starts after Feature 4
+**Status:** Implementation assigned, starts after Feature 4 PR
 - Backend: backend-engineer (trim re-extraction, split endpoint, preview, thumbnails)
 - Frontend: frontend-engineer (ClipEditor.jsx, Timeline.jsx)
-- Design lead: uiux-designer (regenerating design doc)
+- Design doc: `docs/design-clip-editing.md` (committed)
 
 ### Feature 3: Clip Merging
 **Status:** Design complete, blocked by Feature 2
+- Design doc: `docs/design-clip-merging.md` (committed)
 - Implementation starts after Feature 2 completes
 
 ### Feature 4: Scene Detection + LLM Scene Selection
-**Status:** In Progress
-**Branch:** `feature/scene-detection` (commit 3386005)
-- Backend committed: PySceneDetect integration, scene mode in jobs API, 27 tests
-- Frontend (Task #16): In progress by frontend-engineer
-- Still needs: Frontend UI completion, PR creation
+**Status:** Ready for PR
+**Branch:** `feature/scene-detection` (rebased on master, commit 3f1a1b4)
+- Backend: PySceneDetect integration, scene mode in jobs API, detect-scenes endpoint
+- Frontend: SceneViewer.jsx component
+- Tests: 3 scene-specific tests + 284 total suite passing
+- Design doc: `docs/design-scene-detection.md` (committed)
+- Needs: Force push to origin, PR creation
 
 ### Feature 5: Custom LLM Prompts -- COMPLETE
 Merged to master via PR #2. PromptPreset CRUD, user_prompt integration, 34 tests, frontend UI.
@@ -63,22 +66,22 @@ Merged to master via PR #2. PromptPreset CRUD, user_prompt integration, 34 tests
 
 | Task | Owner | Status | Notes |
 |------|-------|--------|-------|
-| #4 Scene detection backend | backend-engineer | Committed | Pivots to Feature 2 next |
-| #16 Scene detection frontend | frontend-engineer | In progress | Pivots to Feature 2 next |
-| #2 Clip editing | backend + frontend engineers | Assigned, waiting | After Feature 4 |
+| #4 Scene detection | backend-engineer | Ready for PR | Rebased, all tests pass |
+| #16 Scene detection frontend | frontend-engineer | Committed | SceneViewer.jsx in branch |
+| #18 Scene detection tests | qa-engineer | Committed | 3 tests in branch |
+| #2 Clip editing | backend + frontend | Assigned, waiting | After Feature 4 PR |
 | #3 Clip merging | TBD | Blocked by #2 | |
-| Design doc regeneration | uiux-designer | In progress | design-clip-editing.md |
 
 ## Team Assignments
 
 | Role | Current Work | Next Up |
 |------|-------------|---------|
-| frontend-engineer | Task #16 (scene detection frontend) | Feature 2 frontend |
+| frontend-engineer | Feature 4 frontend done | Feature 2 frontend |
 | backend-engineer | Feature 4 backend done | Feature 2 backend |
-| uiux-designer | Regenerating design-clip-editing.md | Feature 2 implementation guidance |
-| researcher | Complete | Available (PySceneDetect tuning, xfade research) |
-| qa-engineer | Task #17 complete (PRs merged) | Feature 4 tests, Feature 2 tests |
-| program-manager | Status tracking, git protocol enforcement | Feature 2 coordination |
+| uiux-designer | Design docs complete | Feature 2 implementation guidance |
+| researcher | Complete | Available |
+| qa-engineer | Feature 4 tests done | Feature 2 tests |
+| program-manager | Feature 4 PR coordination | Feature 2 kickoff |
 
 ## Git Protocol (MANDATORY)
 
@@ -86,10 +89,10 @@ Due to shared working directory constraint:
 1. **NO branch switching** without team-wide coordination
 2. **Commit ALL work immediately** -- no uncommitted changes ever
 3. **Announce** before any git operation that affects working directory
-4. **Current branch:** `feature/custom-llm-prompts` -- do not switch
+4. **Current branch:** `feature/scene-detection` -- do not switch without coordination
 
 ## Risks
 
 1. **Shared working directory** -- Strict protocol in effect. Any violation destroys uncommitted work.
-2. **Lost design docs** -- `design-clip-editing.md` being regenerated. Other lost docs (research, design for F3/F4) deferred.
-3. **Feature 3 blocked by Feature 2** -- Merging cannot start until editing completes.
+2. **Feature 3 blocked by Feature 2** -- Merging cannot start until editing completes.
+3. **Force push needed** -- `feature/scene-detection` diverged from origin after rebase. Needs `--force-with-lease`.
