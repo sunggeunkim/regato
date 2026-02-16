@@ -4,7 +4,7 @@ import re
 import zipfile
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.db_models import ClipExportRecord, User
 from app.job_repository import get_clip, get_job, update_clip
 from app.models import Word
 from app.services import captioner, exporter
+from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
 router = APIRouter()
@@ -97,6 +98,10 @@ async def batch_download_clips(
                     continue
 
                 file_path = clips_dir / export.filename
+                r2_download_if_missing(
+                    f"jobs/{job_id}/clips/{export.filename}",
+                    file_path,
+                )
                 if file_path.exists():
                     archive_name = f"{safe_title}_{export.platform}.mp4"
                     zf.write(file_path, archive_name)
@@ -227,6 +232,7 @@ async def re_caption_clip(
         captioner.burn_captions, cropped_path, clip_words, captioned_path,
         caption_style,
     )
+    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
 
     # Re-export for each platform
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
@@ -239,6 +245,7 @@ async def re_caption_clip(
             captioned_path, platform, export_path,
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
+        r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
 
         # Update existing export record or create new one
         existing = None
@@ -333,6 +340,11 @@ async def download_clip(
     job = await get_job(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
+
+    r2_key = f"jobs/{job_id}/clips/{filename}"
+    presigned = r2_presigned_url(r2_key)
+    if presigned:
+        return RedirectResponse(url=presigned)
 
     clip_path = settings.data_dir / "jobs" / job_id / "clips" / filename
     if not clip_path.exists():

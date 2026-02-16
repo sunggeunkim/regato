@@ -127,11 +127,12 @@ Allow multiple users on a project:
 - Role-based access (viewer, editor, admin)
 - Activity log of who created/edited what
 
-### 17. Cloud Storage Integration
-Offload clip files to external storage:
-- S3 / Google Cloud Storage backend
-- Auto-cleanup of local files after upload
-- Presigned download URLs
+### 17. Cloud Storage Integration ✅
+Offload clip files to Cloudflare R2 (S3-compatible) storage:
+- ~~S3 / Google Cloud Storage backend~~ Cloudflare R2 via boto3 with `S3_ENDPOINT_URL`
+- Pipeline uploads persistent files (source, transcripts, exports, project assets) after each stage
+- Presigned download URLs with time-based caching; routes redirect to presigned URLs
+- Local disk used as processing cache; R2 helpers are no-ops when `STORAGE_BACKEND=local`
 
 ### 18. Scheduled / Queued Processing
 For users with many videos:

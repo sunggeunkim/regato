@@ -13,6 +13,7 @@ from app.job_repository import add_clip, get_job, update_job
 from app.models import Clip, ClipExport, ClipSuggestion, Platform
 from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, overlay as overlay_service
 from app.services import transcriber as transcriber_service
+from app.services.storage import r2_download_if_missing, r2_upload
 from app.worker import run_in_thread
 
 # Cancellation registry: set of job IDs that should be cancelled
@@ -69,7 +70,12 @@ async def _resolve_audio_track(track_id: str) -> Path | None:
         )
         track = result.scalar_one_or_none()
         if track:
-            return settings.data_dir / "projects" / track.project_id / "audio" / track.filename
+            local_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
+            r2_download_if_missing(
+                f"projects/{track.project_id}/audio/{track.filename}",
+                local_path,
+            )
+            return local_path
     return None
 
 
@@ -84,6 +90,10 @@ async def _resolve_overlay(overlay_id: str | None, duration: float) -> tuple[Pat
         ov = result.scalar_one_or_none()
         if ov:
             path = settings.data_dir / "projects" / ov.project_id / "overlays" / ov.filename
+            r2_download_if_missing(
+                f"projects/{ov.project_id}/overlays/{ov.filename}",
+                path,
+            )
             return path, ov.media_type, ov.duration if ov.media_type == "video" else duration
     return None, None, duration
 
@@ -146,6 +156,8 @@ async def run_pipeline(job_id: str, source: str):
                         await update_job(db, job_id, title=video_title)
                         await db.commit()
 
+            r2_upload(video_path, f"jobs/{job_id}/source.mp4")
+
             _emit(job_id, "progress", {
                 "step": "download", "percent": 100,
                 "message": "Download complete",
@@ -161,9 +173,9 @@ async def run_pipeline(job_id: str, source: str):
         transcript = await run_in_thread(
             transcriber_service.transcribe, video_path, job_dir
         )
-        (job_dir / "transcript.json").write_text(
-            transcript.model_dump_json(indent=2)
-        )
+        transcript_path = job_dir / "transcript.json"
+        transcript_path.write_text(transcript.model_dump_json(indent=2))
+        r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
         _emit(job_id, "progress", {
             "step": "transcribe", "percent": 35,
             "message": f"Transcription complete ({len(transcript.segments)} segments)",
@@ -259,6 +271,8 @@ async def run_pipeline(job_id: str, source: str):
                     caption_style,
                 )
 
+            r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+
             # Mix background music (if configured)
             export_source = captioned_path
             if audio_config and audio_config.get("audio_track_id"):
@@ -323,6 +337,7 @@ async def run_pipeline(job_id: str, source: str):
                     export_source, platform, export_path,
                 )
                 file_size = export_path.stat().st_size if export_path.exists() else 0
+                r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
                 exports.append({
                     "platform": platform,
                     "filename": export_filename,

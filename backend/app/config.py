@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     s3_region: str = "us-east-1"
     s3_access_key: str = ""
     s3_secret_key: str = ""
+    s3_endpoint_url: str = ""  # Required for R2: https://<account_id>.r2.cloudflarestorage.com
 
     # TTS
     tts_provider: str = "openai"  # openai

@@ -15,6 +15,7 @@ from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.job_repository import clear_clips, create_job, get_job, list_user_jobs, update_job
 from app.services.pipeline import request_cancel
+from app.services.storage import r2_delete_prefix, r2_download_if_missing, r2_upload
 
 router = APIRouter()
 
@@ -210,6 +211,7 @@ async def create_job_endpoint(
         with open(video_path, "wb") as f:
             content = await file.read()
             f.write(content)
+        r2_upload(video_path, f"jobs/{job_id}/source.mp4")
         source = str(video_path)
 
     if not title and source_type == "upload":
@@ -293,11 +295,12 @@ async def retry_job_endpoint(
     )
     await db.commit()
 
-    # Clean up clip files on disk
+    # Clean up clip files on disk and R2
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
     if clips_dir.exists():
         shutil.rmtree(clips_dir)
         clips_dir.mkdir()
+    r2_delete_prefix(f"jobs/{job_id}/clips/")
 
     # Reconstruct source
     if job.source_type == "youtube":
@@ -370,10 +373,11 @@ async def delete_job_endpoint(
     await db.delete(job)
     await db.commit()
 
-    # Clean up files on disk
+    # Clean up files on disk and R2
     job_dir = settings.data_dir / "jobs" / job_id
     if job_dir.exists():
         shutil.rmtree(job_dir)
+    r2_delete_prefix(f"jobs/{job_id}/")
 
     return {"ok": True}
 
@@ -429,6 +433,7 @@ async def get_transcript(
         raise HTTPException(status_code=404, detail="Job not found")
 
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
     if not transcript_path.exists():
         raise HTTPException(status_code=404, detail="Transcript not available")
 
@@ -466,6 +471,7 @@ async def update_transcript(
     transcript_data = json.loads(transcript_path.read_text())
     transcript_data["segments"] = segments
     transcript_path.write_text(json.dumps(transcript_data, indent=2))
+    r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
 
     return {"ok": True, "segments": len(segments)}
 
@@ -517,6 +523,7 @@ async def translate_job(
     # Save translated transcript
     translated_path = settings.data_dir / "jobs" / job_id / f"transcript_{target_language.lower()}.json"
     translated_path.write_text(translated.model_dump_json(indent=2))
+    r2_upload(translated_path, f"jobs/{job_id}/transcript_{target_language.lower()}.json")
 
     return {"language": target_language, "segments": len(translated.segments)}
 

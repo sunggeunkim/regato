@@ -2,7 +2,7 @@ import subprocess
 import uuid
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import Overlay, User
+from app.services.storage import r2_delete, r2_presigned_url, r2_upload
 
 router = APIRouter()
 
@@ -67,6 +68,7 @@ async def upload_overlay(
 
     content = await file.read()
     file_path.write_bytes(content)
+    r2_upload(file_path, f"projects/{project_id}/overlays/{filename}")
 
     # For video files, detect actual duration
     actual_duration = duration
@@ -151,6 +153,7 @@ async def delete_overlay(
     file_path = settings.data_dir / "projects" / overlay.project_id / "overlays" / overlay.filename
     if file_path.exists():
         file_path.unlink()
+    r2_delete(f"projects/{overlay.project_id}/overlays/{overlay.filename}")
 
     await db.delete(overlay)
     await db.commit()
@@ -172,6 +175,11 @@ async def preview_overlay(
     project = await can_access_project(db, overlay.project_id, user)
     if not project:
         raise HTTPException(status_code=404, detail="Overlay not found")
+
+    r2_key = f"projects/{overlay.project_id}/overlays/{overlay.filename}"
+    presigned = r2_presigned_url(r2_key)
+    if presigned:
+        return RedirectResponse(url=presigned)
 
     file_path = settings.data_dir / "projects" / overlay.project_id / "overlays" / overlay.filename
     if not file_path.exists():
