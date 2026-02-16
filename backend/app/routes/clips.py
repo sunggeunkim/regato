@@ -1,7 +1,9 @@
+import asyncio
 import io
 import json
 import re
 import subprocess
+import uuid
 import zipfile
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -9,13 +11,13 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import can_access_job, require_approved
+from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import ClipExportRecord, ClipRecord, User
-from app.job_repository import add_clip, get_clip, get_job, update_clip
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
+from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
-from app.services import captioner, cropper, exporter, extractor
+from app.services import captioner, cropper, exporter, extractor, merger
 from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
@@ -117,6 +119,197 @@ async def batch_download_clips(
             "Content-Disposition": f'attachment; filename="{job_title}_{job_id[:8]}.zip"'
         },
     )
+
+
+@router.post("/clips/merge")
+async def merge_clips_endpoint(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    clip_ids = body.get("clip_ids", [])
+    if not isinstance(clip_ids, list) or len(clip_ids) < 2:
+        raise HTTPException(status_code=400, detail="At least 2 clip_ids are required")
+
+    title = body.get("title", "Merged clip")
+    transition = body.get("transition", "cut")
+    fade_duration = body.get("fade_duration", 0.5)
+    platforms = body.get("platforms", "instagram,youtube,tiktok")
+    project_id = body.get("project_id")
+
+    if transition not in ("cut", "crossfade"):
+        raise HTTPException(status_code=400, detail="transition must be 'cut' or 'crossfade'")
+
+    if not isinstance(fade_duration, (int, float)) or fade_duration < 0.1 or fade_duration > 2.0:
+        raise HTTPException(status_code=400, detail="fade_duration must be between 0.1 and 2.0")
+
+    # Validate and normalize platforms
+    valid_platforms = {"instagram", "youtube", "tiktok", "universal"}
+    if isinstance(platforms, list):
+        platforms = ",".join(platforms)
+    platform_list = [p.strip() for p in platforms.split(",") if p.strip()]
+    invalid = set(platform_list) - valid_platforms
+    if invalid:
+        raise HTTPException(status_code=400, detail=f"Invalid platforms: {', '.join(invalid)}")
+    if not platform_list:
+        raise HTTPException(status_code=400, detail="At least one platform is required")
+    platforms = ",".join(platform_list)
+
+    # Validate project access
+    if project_id:
+        if not await can_write_project(db, project_id, user):
+            raise HTTPException(status_code=400, detail="Project not found")
+
+    # Validate all clips exist and user has access, collect clip file paths
+    clip_records = []
+    for cid in clip_ids:
+        clip = await get_clip(db, cid)
+        if not clip:
+            raise HTTPException(status_code=400, detail=f"Clip not found: {cid}")
+        job = await get_job(db, clip.job_id)
+        if not job or not await can_access_job(db, job, user):
+            raise HTTPException(status_code=400, detail=f"Clip not found: {cid}")
+        clip_records.append(clip)
+
+    # Create a new job for the merge
+    job_id = str(uuid.uuid4())
+    job_dir = settings.data_dir / "jobs" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "clips").mkdir(exist_ok=True)
+
+    job = await create_job(
+        db,
+        job_id=job_id,
+        user_id=user.id,
+        source_type="merge",
+        project_id=project_id,
+        title=title,
+        platforms=platforms,
+        mode="merge",
+    )
+    await db.commit()
+
+    # Launch merge pipeline as background task
+    asyncio.create_task(
+        _run_merge_pipeline(
+            job_id=job_id,
+            clip_records=[(c.job_id, c.index) for c in clip_records],
+            transition=transition,
+            fade_duration=float(fade_duration),
+            platforms=platform_list,
+        )
+    )
+
+    return {"job_id": job_id, "status": "queued"}
+
+
+async def _run_merge_pipeline(
+    job_id: str,
+    clip_records: list[tuple[str, int]],
+    transition: str,
+    fade_duration: float,
+    platforms: list[str],
+):
+    """Background task that runs the merge pipeline."""
+    from app.database import AsyncSessionLocal
+    from app.event_bus import event_bus
+
+    try:
+        # Update job status
+        async with AsyncSessionLocal() as db:
+            await update_job(db, job_id, status="processing", progress_percent=10,
+                             progress_message="Collecting source clips...")
+            await db.commit()
+        event_bus.publish(job_id, "progress", {"percent": 10, "message": "Collecting source clips..."})
+
+        # Collect clip file paths (use the captioned version for best quality)
+        clip_paths = []
+        for source_job_id, clip_index in clip_records:
+            clip_name = f"clip_{clip_index + 1:03d}"
+            # Prefer captioned, fall back to cropped, fall back to raw clip
+            for suffix in ["_captioned.mp4", "_cropped.mp4", ".mp4"]:
+                candidate = settings.data_dir / "jobs" / source_job_id / "clips" / f"{clip_name}{suffix}"
+                r2_download_if_missing(
+                    f"jobs/{source_job_id}/clips/{clip_name}{suffix}",
+                    candidate,
+                )
+                if candidate.exists():
+                    clip_paths.append(candidate)
+                    break
+            else:
+                raise FileNotFoundError(f"No clip file found for job {source_job_id} clip index {clip_index}")
+
+        # Run merge
+        async with AsyncSessionLocal() as db:
+            await update_job(db, job_id, progress_percent=30,
+                             progress_message="Merging clips...")
+            await db.commit()
+        event_bus.publish(job_id, "progress", {"percent": 30, "message": "Merging clips..."})
+
+        job_dir = settings.data_dir / "jobs" / job_id
+        merged_path = job_dir / "clips" / "merged.mp4"
+        await run_in_thread(
+            merger.merge_clips, clip_paths, merged_path, transition, fade_duration
+        )
+        r2_upload(merged_path, f"jobs/{job_id}/clips/merged.mp4")
+
+        # Export for each platform
+        async with AsyncSessionLocal() as db:
+            await update_job(db, job_id, progress_percent=60,
+                             progress_message="Exporting for platforms...")
+            await db.commit()
+        event_bus.publish(job_id, "progress", {"percent": 60, "message": "Exporting for platforms..."})
+
+        exports_data = []
+        for platform in platforms:
+            export_filename = f"merged_{platform}.mp4"
+            export_path = job_dir / "clips" / export_filename
+            await run_in_thread(
+                exporter.export_for_platform, merged_path, platform, export_path
+            )
+            file_size = export_path.stat().st_size if export_path.exists() else 0
+            r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+            exports_data.append({
+                "platform": platform,
+                "filename": export_filename,
+                "file_size_bytes": file_size,
+                "download_url": f"/api/clips/{job_id}/{export_filename}",
+            })
+
+        # Calculate total duration from merged file
+        total_duration = 0
+        try:
+            total_duration = await run_in_thread(merger._get_duration, merged_path)
+        except Exception:
+            pass
+
+        # Create clip record
+        async with AsyncSessionLocal() as db:
+            await add_clip(db, job_id, {
+                "index": 0,
+                "title": "Merged clip",
+                "description": f"Merged from {len(clip_records)} clips",
+                "start_time": 0,
+                "end_time": total_duration,
+                "duration": total_duration,
+                "virality_score": 0,
+                "reasoning": "Merged clip",
+                "preview_url": "",
+                "exports": exports_data,
+            })
+            await update_job(db, job_id,
+                             status="complete",
+                             progress_percent=100,
+                             progress_message="Merge complete")
+            await db.commit()
+
+        event_bus.publish(job_id, "complete", {"percent": 100, "message": "Merge complete"})
+
+    except Exception as e:
+        async with AsyncSessionLocal() as db:
+            await update_job(db, job_id, status="failed", error=str(e))
+            await db.commit()
+        event_bus.publish(job_id, "error", {"message": str(e)})
 
 
 @router.patch("/clips/{clip_id}")
