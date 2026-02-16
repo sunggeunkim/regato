@@ -126,7 +126,7 @@ async def create_job_endpoint(
             )
 
     # Validate and normalize platforms
-    valid_platforms = {"instagram", "youtube", "tiktok"}
+    valid_platforms = {"instagram", "youtube", "tiktok", "universal"}
     if platforms:
         platform_list = [p.strip() for p in platforms.split(",") if p.strip()]
         invalid = set(platform_list) - valid_platforms
