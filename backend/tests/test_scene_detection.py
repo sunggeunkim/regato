@@ -409,3 +409,149 @@ async def test_detect_scenes_endpoint_not_found(user_client):
 async def test_get_scenes_endpoint_not_found(user_client):
     res = await user_client.get("/api/jobs/nonexistent-id/scenes")
     assert res.status_code == 404
+
+
+@patch("app.services.scene_detector.detect")
+def test_detect_scenes_content_custom_threshold(mock_detect, tmp_path):
+    """Content method with custom threshold passes it through."""
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"\x00")
+    mock_detect.return_value = []
+    detect_scenes(video, method="content", threshold=35.0)
+    call_args = mock_detect.call_args
+    detector = call_args[0][1]
+    assert type(detector).__name__ == "ContentDetector"
+    assert detector._threshold == 35.0
+
+
+@patch("app.services.scene_detector.detect")
+def test_detect_scenes_min_scene_len_passed(mock_detect, tmp_path):
+    """min_scene_len is passed to the detector."""
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"\x00")
+    mock_detect.return_value = []
+    detect_scenes(video, min_scene_len=30)
+    call_args = mock_detect.call_args
+    detector = call_args[0][1]
+    assert detector.min_scene_len == 30
+
+
+@patch("app.services.scene_detector.detect")
+def test_detect_scenes_many_scenes(mock_detect, tmp_path):
+    """Handle a larger number of detected scenes correctly."""
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"\x00")
+    mock_detect.return_value = [
+        (_make_mock_timecode(i * 5.0), _make_mock_timecode((i + 1) * 5.0))
+        for i in range(20)
+    ]
+    result = detect_scenes(video)
+    assert len(result) == 20
+    for i, scene in enumerate(result):
+        assert scene["index"] == i
+        assert scene["duration"] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_detect_scenes_endpoint_requires_auth(anon_client):
+    """Anonymous users cannot call detect-scenes endpoint."""
+    res = await anon_client.post("/api/jobs/some-id/detect-scenes", json={})
+    assert res.status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_get_scenes_endpoint_requires_auth(anon_client):
+    """Anonymous users cannot call get scenes endpoint."""
+    res = await anon_client.get("/api/jobs/some-id/scenes")
+    assert res.status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_scene_mode_default_params(user_client):
+    """Scene mode job without optional params uses defaults."""
+    res = await user_client.post("/api/projects", json={"name": "SceneDefaults"})
+    project_id = res.json()["id"]
+    res = await user_client.post("/api/jobs", data={
+        "youtube_url": "https://www.youtube.com/watch?v=defaults",
+        "project_id": project_id, "mode": "scene"})
+    assert res.status_code == 200
+    job_id = res.json()["job_id"]
+    res = await user_client.get(f"/api/jobs/{job_id}")
+    data = res.json()
+    assert data["mode"] == "scene"
+    assert data["user_prompt"] is None
+
+
+@patch("app.services.analyzer.OpenAI")
+def test_analyze_scenes_custom_durations(mock_openai_cls):
+    """Custom min/max durations are injected into the system prompt."""
+    from app.services.analyzer import analyze_scenes
+    mock_client = MagicMock()
+    mock_openai_cls.return_value = mock_client
+    mock_parsed = MagicMock()
+    mock_parsed.clips = []
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.parsed = mock_parsed
+    mock_client.beta.chat.completions.parse.return_value = mock_response
+    scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
+    analyze_scenes(scenes, min_clip_duration=20, max_clip_duration=90)
+    call_kwargs = mock_client.beta.chat.completions.parse.call_args
+    messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
+    system_msg = messages[0]["content"]
+    assert "20-90" in system_msg
+
+
+@patch("app.services.analyzer.OpenAI")
+def test_analyze_scenes_custom_system_prompt(mock_openai_cls):
+    """Custom system prompt overrides the default SCENE_SYSTEM_PROMPT."""
+    from app.services.analyzer import analyze_scenes
+    mock_client = MagicMock()
+    mock_openai_cls.return_value = mock_client
+    mock_parsed = MagicMock()
+    mock_parsed.clips = []
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.parsed = mock_parsed
+    mock_client.beta.chat.completions.parse.return_value = mock_response
+    scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
+    analyze_scenes(scenes, system_prompt="My custom prompt {min_duration}-{max_duration}")
+    call_kwargs = mock_client.beta.chat.completions.parse.call_args
+    messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
+    system_msg = messages[0]["content"]
+    assert "My custom prompt 15-60" in system_msg
+    assert "split into scenes" not in system_msg
+
+
+def test_get_transcript_for_range_exact_boundary():
+    """Segment exactly at boundary is included."""
+    from app.models import Transcript, TranscriptSegment, Word
+    from app.services.analyzer import _get_transcript_for_range
+    transcript = Transcript(
+        segments=[
+            TranscriptSegment(start=5.0, end=10.0, text="Boundary text",
+                words=[Word(start=5.0, end=10.0, text="Boundary text")]),
+        ],
+        language="en", duration=10.0,
+    )
+    result = _get_transcript_for_range(transcript, 5.0, 10.0)
+    assert "Boundary text" in result
+
+
+def test_get_transcript_for_range_multiple_segments():
+    """Multiple overlapping segments are joined with spaces."""
+    from app.models import Transcript, TranscriptSegment, Word
+    from app.services.analyzer import _get_transcript_for_range
+    transcript = Transcript(
+        segments=[
+            TranscriptSegment(start=0.0, end=3.0, text="First",
+                words=[Word(start=0.0, end=3.0, text="First")]),
+            TranscriptSegment(start=3.0, end=6.0, text="Second",
+                words=[Word(start=3.0, end=6.0, text="Second")]),
+            TranscriptSegment(start=6.0, end=9.0, text="Third",
+                words=[Word(start=6.0, end=9.0, text="Third")]),
+        ],
+        language="en", duration=9.0,
+    )
+    result = _get_transcript_for_range(transcript, 0.0, 9.0)
+    assert result == "First Second Third"
