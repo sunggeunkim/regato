@@ -75,19 +75,23 @@ async def test_retry_clears_old_clips(user_client, db):
 
 
 @pytest.mark.asyncio
-async def test_cannot_retry_running_job(user_client, db):
+async def test_can_retry_stuck_job_in_intermediate_state(user_client, db):
+    # Jobs in intermediate states can be retried (useful if server restarts)
     job = JobRecord(
-        id="running-job",
+        id="stuck-job",
         user_id="user-1",
         source_type="youtube",
         source_url="https://youtube.com/watch?v=test",
         status="transcribing",
+        progress_percent=25,
     )
     db.add(job)
     await db.commit()
 
-    res = await user_client.post("/api/jobs/running-job/retry")
-    assert res.status_code == 400
+    res = await user_client.post("/api/jobs/stuck-job/retry")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "queued"
 
 
 @pytest.mark.asyncio
@@ -103,6 +107,22 @@ async def test_cannot_retry_complete_job(user_client, db):
     await db.commit()
 
     res = await user_client.post("/api/jobs/complete-job/retry")
+    assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_cannot_retry_queued_job(user_client, db):
+    job = JobRecord(
+        id="queued-job",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/watch?v=test",
+        status="queued",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post("/api/jobs/queued-job/retry")
     assert res.status_code == 400
 
 

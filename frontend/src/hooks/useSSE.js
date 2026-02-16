@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { subscribeToJob } from "../api";
 
-export function useSSE(jobId) {
+export function useSSE(jobId, job = null) {
   const [progress, setProgress] = useState(null);
   const [clips, setClips] = useState([]);
   const [status, setStatus] = useState("idle");
@@ -12,6 +12,20 @@ export function useSSE(jobId) {
 
   useEffect(() => {
     if (!jobId) return;
+
+    // Skip SSE for finished jobs
+    const isFinished = job && ["complete", "failed", "cancelled"].includes(job.status);
+    if (isFinished) {
+      setStatus("idle");
+      setProgress(null);
+      setClips([]);
+      setError(null);
+      setStepTimes({});
+      setJobStartTime(null);
+      lastStepRef.current = null;
+      return;
+    }
+
     setStatus("running");
     setProgress(null);
     setClips([]);
@@ -73,7 +87,7 @@ export function useSSE(jobId) {
     });
 
     return () => es.close();
-  }, [jobId]);
+  }, [jobId, job?.status]);
 
   return { progress, clips, status, error, stepTimes, jobStartTime };
 }

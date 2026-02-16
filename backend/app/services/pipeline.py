@@ -1,6 +1,7 @@
 import json
 import subprocess
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -105,6 +106,9 @@ async def run_pipeline(job_id: str, source: str):
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        # Set pipeline start timestamp
+        await _save(job_id, started_at=datetime.now(timezone.utc))
+
         # Read job record including mode, prompt, and platform settings
         async with AsyncSessionLocal() as db:
             job_record = await get_job(db, job_id)
@@ -386,7 +390,13 @@ async def run_pipeline(job_id: str, source: str):
                     export_source = overlaid_path
 
             # Export for each platform
-            await _save(job_id, status="exporting")
+            await _save(job_id, status="exporting", progress_percent=int(base_progress + 10),
+                       progress_message=f"Starting export for clip {clip_num}...")
+            _emit(job_id, "progress", {
+                "step": "export",
+                "percent": int(base_progress + 10),
+                "message": f"Starting export for clip {clip_num}...",
+            })
             exports = []
             for platform in target_platforms:
                 _emit(job_id, "progress", {
@@ -433,14 +443,17 @@ async def run_pipeline(job_id: str, source: str):
 
         # Done
         await _save(job_id, status="complete", progress_percent=100,
-                     progress_message="All clips generated successfully")
+                     progress_message="All clips generated successfully",
+                     finished_at=datetime.now(timezone.utc))
         _emit(job_id, "complete", {"total_clips": total_clips})
 
     except JobCancelledError:
-        await _save(job_id, status="cancelled", error="Cancelled by user")
+        await _save(job_id, status="cancelled", error="Cancelled by user",
+                     finished_at=datetime.now(timezone.utc))
         _emit(job_id, "error", {"message": "Job cancelled by user"})
     except Exception as e:
-        await _save(job_id, status="failed", error=str(e))
+        await _save(job_id, status="failed", error=str(e),
+                     finished_at=datetime.now(timezone.utc))
         _emit(job_id, "error", {
             "message": str(e),
             "traceback": traceback.format_exc(),

@@ -26,6 +26,8 @@ def _job_to_dict(job):
         "title": job.title,
         "status": job.status,
         "created_at": job.created_at.isoformat(),
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
         "created_by": {
             "id": job.user.id,
             "name": job.user.name,
@@ -296,19 +298,29 @@ async def retry_job_endpoint(
     job = await get_job(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
-    if job.status not in ("failed", "cancelled"):
-        raise HTTPException(status_code=400, detail="Only failed or cancelled jobs can be retried")
+
+    # Allow retrying failed, cancelled, or stuck jobs (intermediate states that are not progressing)
+    retryable_statuses = ("failed", "cancelled", "downloading", "transcribing", "analyzing",
+                          "extracting", "cropping", "captioning", "exporting")
+    if job.status == "complete":
+        raise HTTPException(status_code=400, detail="Cannot retry completed jobs")
+    if job.status == "queued":
+        raise HTTPException(status_code=400, detail="Job is already queued")
+    if job.status not in retryable_statuses:
+        raise HTTPException(status_code=400, detail=f"Cannot retry job with status: {job.status}")
 
     # Clear old clips from DB
     await clear_clips(db, job_id)
 
-    # Reset job state
+    # Reset job state and timestamps
     await update_job(
         db, job_id,
         status="queued",
         error=None,
         progress_percent=0,
         progress_message="",
+        started_at=None,
+        finished_at=None,
     )
     await db.commit()
 

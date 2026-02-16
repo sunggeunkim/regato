@@ -8,6 +8,7 @@ os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
 os.environ["SESSION_SECRET_KEY"] = "test-secret-key"
 os.environ["ADMIN_EMAIL"] = "admin@test.com"
 os.environ["OPENAI_API_KEY"] = "test-key"
+os.environ["STORAGE_BACKEND"] = "local"  # Force local storage for tests
 
 import pytest
 import pytest_asyncio

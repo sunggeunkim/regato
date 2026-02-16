@@ -29,7 +29,7 @@ function LiveTimer({ startTime }) {
   return <span>{formatDuration(elapsed)}</span>;
 }
 
-export default function JobProgress({ progress, stepTimes = {}, jobStartTime = null }) {
+export default function JobProgress({ progress, stepTimes = {}, jobStartTime = null, elapsedMs = null }) {
   const currentStep = progress?.step || "download";
   const percent = progress?.percent || 0;
   const message = progress?.message || "Starting...";
@@ -39,9 +39,9 @@ export default function JobProgress({ progress, stepTimes = {}, jobStartTime = n
   return (
     <div className="mt-8 bg-white border border-gray-200 rounded-lg p-6">
       {/* Total elapsed time */}
-      {jobStartTime && (
+      {(elapsedMs !== null || jobStartTime) && (
         <div className="text-right text-xs text-gray-400 mb-2">
-          Elapsed: <LiveTimer startTime={jobStartTime} />
+          Elapsed: {elapsedMs !== null ? formatDuration(elapsedMs) : <LiveTimer startTime={jobStartTime} />}
         </div>
       )}
 

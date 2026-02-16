@@ -39,7 +39,7 @@ export default function JobDetailPage() {
   const [allProjects, setAllProjects] = useState([]);
   const [showTranscript, setShowTranscript] = useState(false);
   const [showScenes, setShowScenes] = useState(false);
-  const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime } = useSSE(jobId);
+  const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime } = useSSE(jobId, job);
 
   const fetchJob = useCallback(async () => {
     const data = await getJob(jobId);
@@ -74,6 +74,16 @@ export default function JobDetailPage() {
   const effectiveProgress = progress || (isRunning && STATUS_TO_STEP[job.status]
     ? { step: STATUS_TO_STEP[job.status], percent: job.progress_percent || 0, message: job.progress_message || `${job.status.charAt(0).toUpperCase() + job.status.slice(1)}...` }
     : null);
+
+  // Calculate elapsed time from database timestamps
+  let elapsedMs = null;
+  if (job?.started_at && job?.finished_at) {
+    // Job is complete - use total duration from database
+    elapsedMs = new Date(job.finished_at) - new Date(job.started_at);
+  } else if (job?.started_at && isRunning) {
+    // Job is running - calculate live elapsed time
+    elapsedMs = Date.now() - new Date(job.started_at).getTime();
+  }
 
   const handleAddTag = async (tagId) => { await addTagToJob(jobId, tagId); fetchJob(); };
   const handleRemoveTag = async (tagId) => { await removeTagFromJob(jobId, tagId); fetchJob(); };
@@ -164,8 +174,13 @@ export default function JobDetailPage() {
           </div>
         )}
 
-        {(isRunning || sseStatus === "running") && (
-          <JobProgress progress={effectiveProgress} stepTimes={stepTimes} jobStartTime={jobStartTime} />
+        {isRunning && sseStatus === "running" && (
+          <JobProgress
+            progress={effectiveProgress}
+            stepTimes={stepTimes}
+            jobStartTime={jobStartTime}
+            elapsedMs={elapsedMs}
+          />
         )}
 
         {isCancelled && (
