@@ -184,6 +184,14 @@ export default function JobDetailPage() {
                   </span>
                 </>
               )}
+              {job.user_prompt && (
+                <>
+                  <span>&middot;</span>
+                  <span className="text-xs text-indigo-600" title={job.user_prompt}>
+                    Custom instructions
+                  </span>
+                </>
+              )}
               <span>&middot;</span>
               <select
                 value={job.project?.id || ""}
@@ -231,6 +239,14 @@ export default function JobDetailPage() {
             onCreate={handleCreateTag}
           />
         </div>
+
+        {/* Custom instructions */}
+        {job.user_prompt && (
+          <div className="mb-6 p-3 bg-indigo-50 border border-indigo-100 rounded-lg">
+            <p className="text-xs font-medium text-indigo-700 mb-1">Custom instructions</p>
+            <p className="text-sm text-indigo-900">{job.user_prompt}</p>
+          </div>
+        )}
 
         {/* Progress */}
         {(isRunning || sseStatus === "running") && (
