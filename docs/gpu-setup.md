@@ -27,7 +27,25 @@ sudo apt update
 sudo apt install cuda-toolkit-12-6
 ```
 
-Verify:
+### Configure PATH
+
+After installation, add CUDA to your shell's PATH. Add these lines to `~/.bashrc`:
+
+```bash
+# CUDA Toolkit 12.6
+export PATH="/usr/local/cuda/bin:$PATH"
+export LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+```
+
+Apply the changes:
+
+```bash
+source ~/.bashrc
+```
+
+Or open a new terminal.
+
+### Verify Installation
 
 ```bash
 nvcc --version

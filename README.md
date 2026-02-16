@@ -102,6 +102,39 @@ All settings are in `backend/.env` (see [.env.example](.env.example)):
 
 Larger Whisper models are more accurate but slower. `base` is a good default; use `small` or `medium` for better results if you have the hardware.
 
+### GPU Acceleration (Optional)
+
+To enable NVIDIA GPU acceleration for faster transcription with larger Whisper models:
+
+1. **Install CUDA Toolkit 12.6** (on WSL2/Linux):
+   ```bash
+   wget https://developer.download.nvidia.com/compute/cuda/repos/wsl-ubuntu/x86_64/cuda-keyring_1.1-1_all.deb
+   sudo dpkg -i cuda-keyring_1.1-1_all.deb
+   sudo apt update
+   sudo apt install cuda-toolkit-12-6
+   ```
+
+2. **Configure PATH** — Add to `~/.bashrc`:
+   ```bash
+   export PATH="/usr/local/cuda/bin:$PATH"
+   export LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+   ```
+   Then run `source ~/.bashrc` or open a new terminal.
+
+3. **Install cuDNN**:
+   ```bash
+   sudo apt install nvidia-cudnn
+   ```
+
+4. **Update backend/.env**:
+   ```env
+   WHISPER_DEVICE=cuda
+   WHISPER_COMPUTE_TYPE=float16
+   WHISPER_MODEL_SIZE=medium  # or large-v3 for best quality
+   ```
+
+For detailed instructions and troubleshooting, see [docs/gpu-setup.md](docs/gpu-setup.md).
+
 ### Cloud Storage (Cloudflare R2)
 
 By default, all files are stored on the local filesystem under `DATA_DIR`. For production deployments, set `STORAGE_BACKEND=s3` to persist files to Cloudflare R2 (or any S3-compatible storage). Local disk is still used as a processing cache since ffmpeg requires local file paths — files are uploaded to R2 after each pipeline stage and downloaded on-demand when needed. When `STORAGE_BACKEND=local`, all R2 operations are no-ops with zero overhead.
