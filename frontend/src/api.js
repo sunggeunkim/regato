@@ -448,6 +448,24 @@ export async function reExportClip(clipId, platforms) {
   return res.json();
 }
 
+export async function splitClip(clipId, splitTime) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/split`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ split_time: splitTime }),
+  });
+  return res.json();
+}
+
+export function getSourceVideoUrl(jobId) {
+  return `${API_BASE}/jobs/${jobId}/source-video`;
+}
+
+export function getThumbnailStripUrl(jobId, start, end, count = 10) {
+  const params = new URLSearchParams({ start, end, count });
+  return `${API_BASE}/jobs/${jobId}/thumbnail-strip?${params}`;
+}
+
 export async function mergeClips(options) {
   const res = await fetch(`${API_BASE}/clips/merge`, {
     method: "POST",
@@ -456,7 +474,6 @@ export async function mergeClips(options) {
   });
   return res.json();
 }
-
 // --- Notifications / Webhooks ---
 
 export async function getWebhook(projectId) {
