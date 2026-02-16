@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,6 +9,7 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import User, Watermark
+from app.services.storage import r2_delete, r2_presigned_url, r2_upload
 
 router = APIRouter()
 
@@ -50,6 +51,7 @@ async def upload_watermark(
 
     content = await file.read()
     file_path.write_bytes(content)
+    r2_upload(file_path, f"projects/{project_id}/watermarks/{filename}")
 
     # Remove any existing watermark for this project
     result = await db.execute(
@@ -60,6 +62,7 @@ async def upload_watermark(
         old_path = settings.data_dir / "projects" / project_id / "watermarks" / existing.filename
         if old_path.exists():
             old_path.unlink()
+        r2_delete(f"projects/{project_id}/watermarks/{existing.filename}")
         await db.delete(existing)
         await db.flush()
 
@@ -136,6 +139,7 @@ async def delete_watermark(
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
     if file_path.exists():
         file_path.unlink()
+    r2_delete(f"projects/{watermark.project_id}/watermarks/{watermark.filename}")
 
     await db.delete(watermark)
     await db.commit()
@@ -157,6 +161,11 @@ async def preview_watermark(
     project = await can_access_project(db, watermark.project_id, user)
     if not project:
         raise HTTPException(status_code=404, detail="Watermark not found")
+
+    r2_key = f"projects/{watermark.project_id}/watermarks/{watermark.filename}"
+    presigned = r2_presigned_url(r2_key)
+    if presigned:
+        return RedirectResponse(url=presigned)
 
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
     if not file_path.exists():

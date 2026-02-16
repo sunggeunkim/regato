@@ -2,7 +2,7 @@ import subprocess
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import AudioTrack, User
+from app.services.storage import r2_delete, r2_presigned_url, r2_upload
 
 router = APIRouter()
 
@@ -53,6 +54,7 @@ async def upload_audio(
 
     content = await file.read()
     file_path.write_bytes(content)
+    r2_upload(file_path, f"projects/{project_id}/audio/{filename}")
 
     duration = _probe_duration(file_path)
 
@@ -126,6 +128,7 @@ async def delete_audio(
     file_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
     if file_path.exists():
         file_path.unlink()
+    r2_delete(f"projects/{track.project_id}/audio/{track.filename}")
 
     await db.delete(track)
     await db.commit()
@@ -147,6 +150,11 @@ async def preview_audio(
     project = await can_access_project(db, track.project_id, user)
     if not project:
         raise HTTPException(status_code=404, detail="Audio track not found")
+
+    r2_key = f"projects/{track.project_id}/audio/{track.filename}"
+    presigned = r2_presigned_url(r2_key)
+    if presigned:
+        return RedirectResponse(url=presigned)
 
     file_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
     if not file_path.exists():

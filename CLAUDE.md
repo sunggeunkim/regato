@@ -26,20 +26,47 @@ npm run build                              # production build to dist/
 ### System requirement
 `ffmpeg` must be installed system-wide (`sudo apt install ffmpeg`).
 
+## Testing
+
+Always run tests after implementing features or fixing bugs. If any tests fail, fix them before considering the work complete.
+
+```bash
+cd backend
+uv run pytest tests/ -v                              # run all backend tests
+uv run pytest tests/test_auth.py -v                   # single test file
+uv run pytest tests/test_auth.py::test_me_authenticated -v  # single test function
+```
+
+Tests use **SQLite in-memory** (not PostgreSQL) via `aiosqlite`. The `conftest.py` overrides `DATABASE_URL` and FastAPI's `get_db` dependency. Key fixtures in `backend/tests/conftest.py`:
+- `setup_db` (autouse) — creates/drops all tables around each test for full isolation
+- `db` — yields a live `AsyncSession`
+- `admin_user`, `approved_user`, `pending_user` — pre-seeded User ORM instances
+- `admin_client`, `user_client`, `pending_client`, `anon_client` — pre-authenticated `httpx.AsyncClient` instances using `ASGITransport(app=app)` with session cookies
+
+All async tests require `@pytest.mark.asyncio`.
+
 ## Architecture
 
-**Backend** (`backend/app/`): FastAPI application. All commands run from `backend/` directory.
+### Backend (`backend/app/`)
 
-- `main.py` — App entrypoint, CORS, router registration
+FastAPI application. All commands run from `backend/` directory.
+
+**Core modules:**
+- `main.py` — App entrypoint, CORS, SessionMiddleware, router registration, startup schema migration
 - `config.py` — `pydantic-settings` loading from `.env` (singleton `settings`)
-- `models.py` — All Pydantic models (Job, Transcript, Word, ClipSuggestion, Clip) + `JobStore` (JSON-file persistence in `data/jobs/{id}/job.json`)
-- `event_bus.py` — In-process asyncio pub/sub for SSE progress events (singleton `event_bus`)
+- `database.py` — Async SQLAlchemy engine, `AsyncSessionLocal`, `Base`, `get_db` dependency
+- `db_models.py` — All ORM models: `Tenant`, `TenantMembership`, `User`, `Session`, `Project`, `JobRecord`, `ClipRecord`, `Tag`, and more
+- `models.py` — Pydantic request/response models
+- `job_repository.py` — Async query functions for job CRUD (replaces old `JobStore`)
+- `auth.py` — Google OAuth via Authlib, session-based auth, dependency functions (`get_current_user`, `require_approved`, `require_admin`)
+- `seed.py` — On startup, promotes `ADMIN_EMAIL` user to admin role
+- `event_bus.py` — In-process asyncio pub/sub for SSE progress events
 - `worker.py` — `ThreadPoolExecutor` wrapper (`run_in_thread`) for CPU-bound work
 
-**Routes** (`backend/app/routes/`): `POST /api/jobs` (create), `GET /api/jobs/{id}` (status), `GET /api/jobs/{id}/events` (SSE stream), `GET /api/clips/{job_id}/{filename}` (download).
+**Routes** (`backend/app/routes/`): All under `/api`. Major routers: `auth`, `admin`, `jobs`, `clips`, `clip_library`, `projects`, `prompts`, `tags`, `tenants`, `templates`, `audio`, `overlays`, `watermarks`, `social`, `tts`, `notifications`, `health`.
 
 **Services** (`backend/app/services/`): Stateless functions, each wrapping one pipeline stage:
-- `pipeline.py` — Orchestrator: chains all stages, emits progress via `event_bus`, saves job state via `JobStore`. Entry point is `run_pipeline(job_id, source)`, launched as `asyncio.create_task` from the jobs route.
+- `pipeline.py` — Orchestrator: chains all stages, emits progress via `event_bus`, saves state via `job_repository`. Entry point is `run_pipeline(job_id, source)`, launched as `asyncio.create_task`.
 - `downloader.py` — `yt-dlp` Python API
 - `transcriber.py` — `ffmpeg` audio extraction → `faster-whisper` with word-level timestamps (model is a cached singleton)
 - `analyzer.py` — OpenAI structured outputs (`beta.chat.completions.parse`) with `AnalysisResponse` Pydantic model
@@ -47,34 +74,50 @@ npm run build                              # production build to dist/
 - `cropper.py` — OpenCV Haar cascade face detection (sampled every 30th frame) → `ffmpeg` crop+scale to 1080x1920
 - `captioner.py` — Generates ASS subtitle file with `\kf` karaoke tags → `ffmpeg` burn-in
 - `exporter.py` — Platform-specific ffmpeg encoding presets (bitrate/audio/fps differ per platform)
+- `storage.py` — Pluggable local/S3 storage with Cloudflare R2 support. Module-level helpers (`r2_upload`, `r2_download_if_missing`, `r2_delete`, `r2_delete_prefix`, `r2_presigned_url`) are no-ops when `STORAGE_BACKEND=local`. Uses a lazy-initialized singleton `S3Storage` with presigned URL caching.
+- Additional: `queue_manager.py`, `audio_mixer.py`, `tts.py`, `overlay.py`, `watermark.py`, `translator.py`, `scene_detector.py`, `caption_generator.py`, `notifier.py`
 
-**Frontend** (`frontend/src/`): React 19 + Vite + Tailwind v4. Single-page app.
+### Frontend (`frontend/src/`)
+
+React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
+
+- `contexts/AuthContext.jsx` — Global auth state, wraps app
 - `api.js` — Fetch wrappers + `EventSource` subscription
 - `hooks/useSSE.js` — React hook managing SSE connection state
-- Components: `UploadForm` → `JobProgress` (during processing) → `ClipList`/`ClipCard`/`VideoPreview` (results)
+
+**Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`
+
+No lint, format, or test scripts are configured for the frontend.
 
 ## Key Patterns
 
-- **No database**: Jobs persist as JSON files in `data/jobs/{job_id}/job.json`. The `JobStore` class handles read/write.
-- **No Celery**: Pipeline runs as `asyncio.create_task`. CPU-bound work (ffmpeg, whisper) runs in `ThreadPoolExecutor` via `run_in_thread()` to avoid blocking the event loop.
-- **SSE for progress**: `event_bus.py` is an in-process pub/sub. The pipeline publishes events; the `/api/jobs/{id}/events` SSE endpoint subscribes and streams them to the browser.
+- **PostgreSQL via async SQLAlchemy**: Database is the primary data store. `database.py` provides the async engine; `db_models.py` defines ORM models. Tests substitute SQLite in-memory.
+- **Schema migration via raw SQL**: `main.py` runs `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` on startup instead of Alembic migrations.
+- **Google OAuth + session auth**: `auth.py` handles login via Authlib. Sessions stored in the `sessions` DB table, delivered as `session_id` cookies. Three levels: `get_current_user`, `require_approved`, `require_admin`.
+- **Multi-tenancy**: Users belong to tenants with roles (`owner`, `admin`, `member`, `viewer`). `User.active_tenant_id` tracks workspace context. Projects/jobs are scoped to tenants.
+- **User roles**: `pending` → `approved` → `admin`. New users start as `pending` until an admin approves them.
+- **No Celery**: Pipeline runs as `asyncio.create_task`. CPU-bound work (ffmpeg, whisper) runs in `ThreadPoolExecutor` via `run_in_thread()`.
+- **SSE for progress**: `event_bus.py` is an in-process pub/sub. The pipeline publishes events; the `/api/jobs/{id}/events` SSE endpoint streams them to the browser.
 - **All video processing uses ffmpeg subprocess calls** (not MoviePy). Each service constructs and runs an ffmpeg command.
 - **Whisper model is a module-level singleton** in `transcriber.py` — loaded once on first use.
-
-## Testing
-
-Always run tests after implementing features or fixing bugs. If any tests fail, fix them before considering the work complete.
-
-```bash
-cd backend
-uv run pytest tests/ -v                   # run all backend tests
-```
+- **Pluggable storage with R2**: `services/storage.py` supports `local` and `s3` backends, configured via `STORAGE_BACKEND`. When `s3` is enabled, the pipeline uploads persistent files (source videos, transcripts, final exports, project assets) to R2 after each stage. Routes serve files via presigned URL redirects with local-file fallback. R2 keys mirror the local `data_dir` path structure (e.g., `jobs/{job_id}/source.mp4`), so no extra DB columns are needed.
 
 ## Environment Variables
 
-Configured via `.env` file in `backend/` directory (see `.env.example` at project root). Key vars:
-- `OPENAI_API_KEY` (required)
-- `OPENAI_MODEL` (default: `gpt-4o-mini`)
-- `WHISPER_MODEL_SIZE` (default: `base`)
-- `WHISPER_DEVICE` (default: `cpu`, or `cuda`)
-- `DATA_DIR` (default: `./data`)
+Configured via `.env` file in `backend/` directory (see `.env.example` at project root).
+
+**Required:**
+- `OPENAI_API_KEY`
+- `DATABASE_URL` (e.g., `postgresql+asyncpg://user:pass@localhost/regato`)
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — for OAuth
+- `SESSION_SECRET_KEY` — for Starlette SessionMiddleware
+- `ADMIN_EMAIL` — user with this email is auto-promoted to admin
+
+**Optional (with defaults):**
+- `OPENAI_MODEL` (`gpt-4o-mini`)
+- `WHISPER_MODEL_SIZE` (`base`), `WHISPER_DEVICE` (`cpu`), `WHISPER_COMPUTE_TYPE` (`int8`)
+- `DATA_DIR` (`./data`), `UPLOAD_MAX_SIZE_MB` (`2048`)
+- `HOST` (`0.0.0.0`), `PORT` (`8000`)
+- `SESSION_MAX_AGE_DAYS` (`7`)
+- `STORAGE_BACKEND` (`local` or `s3`), `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT_URL` (required for R2)
+- `TTS_PROVIDER` (`openai`)

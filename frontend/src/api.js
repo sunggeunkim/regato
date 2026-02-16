@@ -23,6 +23,7 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   if (options.mode) form.append("mode", options.mode);
   if (options.manual_segments) form.append("manual_segments", JSON.stringify(options.manual_segments));
   if (options.system_prompt) form.append("system_prompt", options.system_prompt);
+  if (options.user_prompt) form.append("user_prompt", options.user_prompt);
   if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
   if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
   if (options.caption_style) form.append("caption_style", options.caption_style);
@@ -41,6 +42,7 @@ export async function createJobFromFile(file, projectId = null, title = null, pl
   if (options.mode) form.append("mode", options.mode);
   if (options.manual_segments) form.append("manual_segments", JSON.stringify(options.manual_segments));
   if (options.system_prompt) form.append("system_prompt", options.system_prompt);
+  if (options.user_prompt) form.append("user_prompt", options.user_prompt);
   if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
   if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
   if (options.caption_style) form.append("caption_style", options.caption_style);
@@ -178,6 +180,36 @@ export async function getLatestPrompt(projectId) {
 
 export async function getPromptVersion(projectId, version) {
   const res = await fetch(`${API_BASE}/projects/${projectId}/prompts/${version}`);
+  return res.json();
+}
+
+// --- Prompt Presets ---
+
+export async function listPromptPresets() {
+  const res = await fetch(`${API_BASE}/prompt-presets`);
+  return res.json();
+}
+
+export async function createPromptPreset(name, description, userPrompt) {
+  const res = await fetch(`${API_BASE}/prompt-presets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description, user_prompt: userPrompt }),
+  });
+  return res.json();
+}
+
+export async function updatePromptPreset(presetId, data) {
+  const res = await fetch(`${API_BASE}/prompt-presets/${presetId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function deletePromptPreset(presetId) {
+  const res = await fetch(`${API_BASE}/prompt-presets/${presetId}`, { method: "DELETE" });
   return res.json();
 }
 
