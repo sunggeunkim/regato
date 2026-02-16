@@ -547,16 +547,34 @@ async def detect_scenes_endpoint(
         detect_scenes, video_path, method, threshold, min_scene_len
     )
 
-    # Generate thumbnails for each scene
+    # Load transcript if available to add descriptions
+    from app.models import Transcript
+    transcript = None
+    if job.transcript_json:
+        transcript = Transcript.model_validate_json(job.transcript_json)
+
+    # Generate thumbnails and add descriptions for each scene
     scenes_dir = settings.data_dir / "jobs" / job_id / "scenes"
     scenes_dir.mkdir(parents=True, exist_ok=True)
     for i, scene in enumerate(scenes):
+        # Add transcript excerpt as description
+        if transcript:
+            excerpt = ""
+            for seg in transcript.segments:
+                if seg.end > scene["start_time"] and seg.start < scene["end_time"]:
+                    excerpt += seg.text.strip() + " "
+            scene["description"] = excerpt.strip()[:200]  # Limit to 200 chars
+        else:
+            scene["description"] = ""
+
+        # Generate thumbnail
         thumb_path = scenes_dir / f"scene_{i:03d}.jpg"
         mid_time = (scene["start_time"] + scene["end_time"]) / 2
         try:
             await run_in_thread(
                 extract_scene_thumbnail, video_path, mid_time, thumb_path
             )
+            r2_upload(thumb_path, f"jobs/{job_id}/scenes/scene_{i:03d}.jpg")
         except Exception:
             pass  # Thumbnail generation is best-effort
 

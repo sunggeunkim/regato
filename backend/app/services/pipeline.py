@@ -196,7 +196,7 @@ async def run_pipeline(job_id: str, source: str):
             suggestions = _manual_segments_to_suggestions(manual_segments_raw)
         elif job_mode == "scene":
             # Scene mode: detect scenes, then use LLM to select best ones
-            from app.services.scene_detector import detect_scenes as run_scene_detection
+            from app.services.scene_detector import detect_scenes as run_scene_detection, extract_scene_thumbnail
 
             _emit(job_id, "progress", {
                 "step": "scene_detection", "percent": 36,
@@ -205,6 +205,29 @@ async def run_pipeline(job_id: str, source: str):
             scenes = await run_in_thread(
                 run_scene_detection, video_path, "adaptive"
             )
+
+            # Generate thumbnails and add descriptions for each scene
+            scenes_dir = job_dir / "scenes"
+            scenes_dir.mkdir(parents=True, exist_ok=True)
+            for i, scene in enumerate(scenes):
+                # Add transcript excerpt as description
+                excerpt = ""
+                for seg in transcript.segments:
+                    if seg.end > scene["start_time"] and seg.start < scene["end_time"]:
+                        excerpt += seg.text.strip() + " "
+                scene["description"] = excerpt.strip()[:200]  # Limit to 200 chars
+
+                # Generate thumbnail
+                thumb_path = scenes_dir / f"scene_{i:03d}.jpg"
+                mid_time = (scene["start_time"] + scene["end_time"]) / 2
+                try:
+                    await run_in_thread(
+                        extract_scene_thumbnail, video_path, mid_time, thumb_path
+                    )
+                    r2_upload(thumb_path, f"jobs/{job_id}/scenes/scene_{i:03d}.jpg")
+                except Exception:
+                    pass  # Thumbnail generation is best-effort
+
             # Save scene data to job
             async with AsyncSessionLocal() as db:
                 await update_job(db, job_id, scene_data=json.dumps(scenes))

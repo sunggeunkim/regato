@@ -42,6 +42,20 @@ sudo -u postgres psql -c "ALTER USER shorts PASSWORD 'shorts';"
 sudo -u postgres createdb -O shorts shorts_creator
 ```
 
+### Korean/CJK Font Support (Optional)
+
+For proper rendering of Korean, Chinese, or Japanese characters in captions, install CJK fonts:
+
+```bash
+sudo apt install -y fonts-noto-cjk fonts-nanum
+```
+
+Without these fonts, non-Latin characters may appear as squares (□□□). The app automatically detects and uses available Korean fonts. To verify installation:
+
+```bash
+fc-list :lang=ko -f "%{family}\n"
+```
+
 ## Quick Start
 
 ```bash

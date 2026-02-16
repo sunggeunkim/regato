@@ -28,7 +28,7 @@ export default function MergeBuilder({ initialClips = [], projectId, onClose }) 
   );
   const [transition, setTransition] = useState("none");
   const [transitionDuration, setTransitionDuration] = useState(0.5);
-  const [platforms, setPlatforms] = useState(["instagram", "youtube", "tiktok"]);
+  const [platforms, setPlatforms] = useState(["universal"]);
   const [showPicker, setShowPicker] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
   const [error, setError] = useState(null);
