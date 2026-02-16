@@ -147,48 +147,70 @@ async def run_pipeline(job_id: str, source: str):
         video_path = job_dir / "source.mp4"
 
         if source.startswith("http"):
-            _check_cancelled(job_id)
-            await _save(job_id, status="downloading")
-            _emit(job_id, "progress", {
-                "step": "download", "percent": 0,
-                "message": "Downloading video...",
-            })
-            _, video_title = await run_in_thread(
-                downloader.download_video, source, video_path, job_id
-            )
+            # Skip download if source video already exists (retry optimization)
+            r2_download_if_missing(f"jobs/{job_id}/source.mp4", video_path)
 
-            # Auto-fill title from YouTube if not set by user
-            if video_title:
-                async with AsyncSessionLocal() as db:
-                    job_record = await get_job(db, job_id)
-                    if job_record and not job_record.title:
-                        await update_job(db, job_id, title=video_title)
-                        await db.commit()
+            if video_path.exists():
+                _emit(job_id, "progress", {
+                    "step": "download", "percent": 100,
+                    "message": "Using existing source video (skipped download)",
+                })
+            else:
+                _check_cancelled(job_id)
+                await _save(job_id, status="downloading")
+                _emit(job_id, "progress", {
+                    "step": "download", "percent": 0,
+                    "message": "Downloading video...",
+                })
+                _, video_title = await run_in_thread(
+                    downloader.download_video, source, video_path, job_id
+                )
 
-            r2_upload(video_path, f"jobs/{job_id}/source.mp4")
+                # Auto-fill title from YouTube if not set by user
+                if video_title:
+                    async with AsyncSessionLocal() as db:
+                        job_record = await get_job(db, job_id)
+                        if job_record and not job_record.title:
+                            await update_job(db, job_id, title=video_title)
+                            await db.commit()
 
-            _emit(job_id, "progress", {
-                "step": "download", "percent": 100,
-                "message": "Download complete",
-            })
+                r2_upload(video_path, f"jobs/{job_id}/source.mp4")
+
+                _emit(job_id, "progress", {
+                    "step": "download", "percent": 100,
+                    "message": "Download complete",
+                })
 
         # Step 2: Transcribe (needed for captions in both modes)
         _check_cancelled(job_id)
-        await _save(job_id, status="transcribing")
-        _emit(job_id, "progress", {
-            "step": "transcribe", "percent": 15,
-            "message": "Transcribing audio (this may take a while)...",
-        })
-        transcript = await run_transcription_in_thread(
-            transcriber_service.transcribe, video_path, job_dir
-        )
         transcript_path = job_dir / "transcript.json"
-        transcript_path.write_text(transcript.model_dump_json(indent=2))
-        r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
-        _emit(job_id, "progress", {
-            "step": "transcribe", "percent": 35,
-            "message": f"Transcription complete ({len(transcript.segments)} segments)",
-        })
+
+        # Skip transcription if transcript already exists (retry optimization)
+        r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+
+        if transcript_path.exists():
+            # Load existing transcript
+            from app.models import Transcript
+            transcript = Transcript.model_validate_json(transcript_path.read_text())
+            _emit(job_id, "progress", {
+                "step": "transcribe", "percent": 35,
+                "message": f"Using existing transcript (skipped transcription) - {len(transcript.segments)} segments",
+            })
+        else:
+            await _save(job_id, status="transcribing")
+            _emit(job_id, "progress", {
+                "step": "transcribe", "percent": 15,
+                "message": "Transcribing audio (this may take a while)...",
+            })
+            transcript = await run_transcription_in_thread(
+                transcriber_service.transcribe, video_path, job_dir
+            )
+            transcript_path.write_text(transcript.model_dump_json(indent=2))
+            r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
+            _emit(job_id, "progress", {
+                "step": "transcribe", "percent": 35,
+                "message": f"Transcription complete ({len(transcript.segments)} segments)",
+            })
 
         # Step 3: Analyze or use manual/scene segments
         _check_cancelled(job_id)
