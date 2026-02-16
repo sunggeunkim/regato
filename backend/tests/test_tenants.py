@@ -466,15 +466,15 @@ async def test_share_job_with_tenant(user_client, second_user, second_client, db
     db.add(job)
     await db.commit()
 
-    # Member cannot see private job
+    # With new behavior, member can see all jobs in tenant projects automatically
     res = await second_client.get("/api/jobs/job-share-test")
-    assert res.status_code == 404
+    assert res.status_code == 200
 
-    # Owner shares the job
+    # Owner can still call share endpoint (now a no-op since everything is auto-shared)
     res = await user_client.post("/api/jobs/job-share-test/share")
     assert res.status_code == 200
 
-    # Now member can see it
+    # Member can still see it (no change)
     res = await second_client.get("/api/jobs/job-share-test")
     assert res.status_code == 200
     assert res.json()["shared_with_tenant"] is True
@@ -505,17 +505,17 @@ async def test_unshare_job(user_client, second_user, second_client, db):
     db.add(job)
     await db.commit()
 
-    # Member can see shared job
+    # Member can see job (all tenant jobs are auto-visible)
     res = await second_client.get("/api/jobs/job-unshare")
     assert res.status_code == 200
 
-    # Owner unshares
+    # Owner can call unshare endpoint
     res = await user_client.post("/api/jobs/job-unshare/unshare")
     assert res.status_code == 200
 
-    # Member can no longer see it
+    # With new behavior, member can still see it (all tenant jobs remain visible)
     res = await second_client.get("/api/jobs/job-unshare")
-    assert res.status_code == 404
+    assert res.status_code == 200
 
 
 @pytest.mark.asyncio
