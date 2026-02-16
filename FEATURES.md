@@ -16,13 +16,16 @@
   - Instagram Reels: 1080x1920, 3.5 Mbps, AAC 128k
   - YouTube Shorts: 1080x1920, 8 Mbps, AAC 192k
   - TikTok: 1080x1920, 4 Mbps, AAC 128k
+- **Universal Export** — Single export format compatible with all platforms. Uses the highest quality settings (8 Mbps, AAC 192k, 30 fps) so one file can be uploaded to Instagram, YouTube, and TikTok without re-encoding. Selectable in the upload form as a one-click alternative to per-platform exports.
 - **Real-Time Progress** — Server-Sent Events stream pipeline progress to the browser via an in-process pub/sub event bus.
 
 ## Organization & Workflow
 
 - **Projects** — CRUD with job counts and last-activity tracking. Scoped to tenants when a workspace is active. All jobs must belong to a project.
 - **Tagging** — Create tags with custom name and color. Assign/unassign tags to jobs. Filter by tag in job listing and clip library.
-- **Prompt Versioning** — Immutable, auto-incrementing prompt versions per project. Each stores: system prompt, min/max clip duration. Creating a job with a custom prompt auto-creates a new version. Includes a default system prompt fallback.
+- **Prompt Versioning** — Immutable, auto-incrementing prompt versions per project. Each stores: system prompt, optional user prompt, min/max clip duration. Creating a job with a custom prompt auto-creates a new version. Includes a default system prompt fallback.
+- **Custom User Prompts** — Users can provide additional instructions (up to 2000 chars) when creating jobs to guide clip selection (e.g., "focus on funny moments", "avoid sponsorship segments"). User prompts are appended to the transcript sent to the LLM. Preserved on both the job record and prompt version for reproducibility.
+- **Prompt Presets** — Reusable prompt templates with name, description, and user prompt text. Users can create personal presets; admins can create global presets visible to all users. Full CRUD with ownership isolation.
 - **Job Templates** — Save reusable combinations of platforms, mode, caption style, audio config, overlay config, prompt version, and duration constraints. Full CRUD.
 - **Clip Library** — Browse all generated clips across jobs. Search by title/description, filter by project, tag, platform, or date range. Sort by date, virality score, or duration. Paginated. Respects tenant scoping.
 - **Batch Download** — Download all clips from a job as a ZIP, with optional platform and clip index filters.

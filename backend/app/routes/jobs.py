@@ -41,6 +41,8 @@ def _job_to_dict(job):
             "max_clip_duration": job.prompt_version.max_clip_duration,
         } if getattr(job, "prompt_version", None) else None,
         "manual_segments": json.loads(job.manual_segments) if getattr(job, "manual_segments", None) else None,
+        "user_prompt": getattr(job, "user_prompt", None),
+        "scene_data": json.loads(job.scene_data) if getattr(job, "scene_data", None) else None,
         "caption_style": json.loads(job.caption_style) if getattr(job, "caption_style", None) else None,
         "audio_config": json.loads(job.audio_config) if getattr(job, "audio_config", None) else None,
         "overlay_config": json.loads(job.overlay_config) if getattr(job, "overlay_config", None) else None,
@@ -86,6 +88,7 @@ async def create_job_endpoint(
     mode: str = Form(default="ai"),
     manual_segments: str | None = Form(default=None),
     system_prompt: str | None = Form(default=None),
+    user_prompt: str | None = Form(default=None),
     min_clip_duration: int | None = Form(default=None),
     max_clip_duration: int | None = Form(default=None),
     caption_style: str | None = Form(default=None),
@@ -100,8 +103,8 @@ async def create_job_endpoint(
         raise HTTPException(status_code=400, detail="project_id is required")
 
     # Validate mode
-    if mode not in ("ai", "manual"):
-        raise HTTPException(status_code=400, detail="mode must be 'ai' or 'manual'")
+    if mode not in ("ai", "manual", "scene"):
+        raise HTTPException(status_code=400, detail="mode must be 'ai', 'manual', or 'scene'")
 
     # Validate manual mode
     if mode == "manual":
@@ -125,8 +128,15 @@ async def create_job_endpoint(
                 detail="manual_segments must be a JSON array of {start, end} objects with end > start",
             )
 
+    # Validate user_prompt length
+    if user_prompt and len(user_prompt) > 2000:
+        raise HTTPException(
+            status_code=400,
+            detail="user_prompt must be 2000 characters or fewer",
+        )
+
     # Validate and normalize platforms
-    valid_platforms = {"instagram", "youtube", "tiktok"}
+    valid_platforms = {"instagram", "youtube", "tiktok", "universal"}
     if platforms:
         platform_list = [p.strip() for p in platforms.split(",") if p.strip()]
         invalid = set(platform_list) - valid_platforms
@@ -186,6 +196,7 @@ async def create_job_endpoint(
             user_id=user.id,
             version=current_max + 1,
             system_prompt=system_prompt,
+            user_prompt=user_prompt,
             min_clip_duration=min_dur,
             max_clip_duration=max_dur,
         )
@@ -230,6 +241,7 @@ async def create_job_endpoint(
         mode=mode,
         prompt_version_id=prompt_version_id,
         manual_segments=manual_segments if mode == "manual" else None,
+        user_prompt=user_prompt if mode == "ai" else None,
         caption_style=caption_style,
         audio_config=audio_config,
         overlay_config=overlay_config,
@@ -474,6 +486,84 @@ async def update_transcript(
     r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
 
     return {"ok": True, "segments": len(segments)}
+
+
+@router.get("/jobs/{job_id}/scenes")
+async def get_scenes(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Get detected scenes for a job."""
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if not job.scene_data:
+        raise HTTPException(status_code=404, detail="Scene data not available")
+
+    scenes = json.loads(job.scene_data)
+    thumbnail_urls = []
+    for i, scene in enumerate(scenes):
+        thumb_path = settings.data_dir / "jobs" / job_id / "scenes" / f"scene_{i:03d}.jpg"
+        if thumb_path.exists():
+            scene["thumbnail_url"] = f"/api/clips/{job_id}/scenes/scene_{i:03d}.jpg"
+        else:
+            scene["thumbnail_url"] = None
+        thumbnail_urls.append(scene)
+
+    return {"scenes": thumbnail_urls}
+
+
+@router.post("/jobs/{job_id}/detect-scenes")
+async def detect_scenes_endpoint(
+    job_id: str,
+    body: dict = Body(default={}),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Run scene detection on a job's source video."""
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    video_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/source.mp4", video_path)
+    if not video_path.exists():
+        raise HTTPException(status_code=400, detail="Source video not found")
+
+    method = body.get("method", "adaptive")
+    if method not in ("adaptive", "content"):
+        raise HTTPException(status_code=400, detail="method must be 'adaptive' or 'content'")
+
+    threshold = body.get("threshold")
+    min_scene_len = body.get("min_scene_len", 15)
+
+    from app.services.scene_detector import detect_scenes, extract_scene_thumbnail
+    from app.worker import run_in_thread
+
+    scenes = await run_in_thread(
+        detect_scenes, video_path, method, threshold, min_scene_len
+    )
+
+    # Generate thumbnails for each scene
+    scenes_dir = settings.data_dir / "jobs" / job_id / "scenes"
+    scenes_dir.mkdir(parents=True, exist_ok=True)
+    for i, scene in enumerate(scenes):
+        thumb_path = scenes_dir / f"scene_{i:03d}.jpg"
+        mid_time = (scene["start_time"] + scene["end_time"]) / 2
+        try:
+            await run_in_thread(
+                extract_scene_thumbnail, video_path, mid_time, thumb_path
+            )
+        except Exception:
+            pass  # Thumbnail generation is best-effort
+
+    # Store scene data on the job
+    await update_job(db, job_id, scene_data=json.dumps(scenes))
+    await db.commit()
+
+    return {"scenes": scenes, "total": len(scenes)}
 
 
 @router.post("/video-preview")

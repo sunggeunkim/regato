@@ -139,6 +139,7 @@ class PromptVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    user_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
     max_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -169,6 +170,8 @@ class JobRecord(Base):
         String, ForeignKey("prompt_versions.id", ondelete="SET NULL"), nullable=True
     )
     manual_segments: Mapped[str | None] = mapped_column(Text, nullable=True)
+    user_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scene_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     caption_style: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_config: Mapped[str | None] = mapped_column(Text, nullable=True)
     overlay_config: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -376,6 +379,22 @@ class SocialAccount(Base):
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     user: Mapped["User"] = relationship()
+
+
+class PromptPreset(Base):
+    __tablename__ = "prompt_presets"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    user_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    is_global: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    user: Mapped["User | None"] = relationship()
 
 
 class ClipPerformance(Base):

@@ -112,6 +112,7 @@ async def run_pipeline(job_id: str, source: str):
             job_mode = getattr(job_record, "mode", None) or "ai"
             manual_segments_raw = getattr(job_record, "manual_segments", None)
             prompt_version_id = getattr(job_record, "prompt_version_id", None)
+            job_user_prompt = getattr(job_record, "user_prompt", None)
             caption_style_raw = getattr(job_record, "caption_style", None)
             caption_style = json.loads(caption_style_raw) if caption_style_raw else None
             audio_config_raw = getattr(job_record, "audio_config", None)
@@ -119,11 +120,12 @@ async def run_pipeline(job_id: str, source: str):
             overlay_config_raw = getattr(job_record, "overlay_config", None)
             overlay_config = json.loads(overlay_config_raw) if overlay_config_raw else None
 
-        # Load prompt version if AI mode with custom prompt
+        # Load prompt version if AI or scene mode with custom prompt
         custom_system_prompt = None
+        custom_user_prompt = job_user_prompt
         min_clip_duration = 15
         max_clip_duration = 60
-        if job_mode == "ai" and prompt_version_id:
+        if job_mode in ("ai", "scene") and prompt_version_id:
             async with AsyncSessionLocal() as db:
                 result = await db.execute(
                     select(PromptVersion).where(PromptVersion.id == prompt_version_id)
@@ -133,6 +135,9 @@ async def run_pipeline(job_id: str, source: str):
                     custom_system_prompt = pv.system_prompt
                     min_clip_duration = pv.min_clip_duration
                     max_clip_duration = pv.max_clip_duration
+                    # Use job-level user_prompt if set, otherwise fall back to prompt version's user_prompt
+                    if not custom_user_prompt and pv.user_prompt:
+                        custom_user_prompt = pv.user_prompt
 
         # Step 1: Download (if YouTube URL)
         video_path = job_dir / "source.mp4"
@@ -181,7 +186,7 @@ async def run_pipeline(job_id: str, source: str):
             "message": f"Transcription complete ({len(transcript.segments)} segments)",
         })
 
-        # Step 3: Analyze or use manual segments
+        # Step 3: Analyze or use manual/scene segments
         _check_cancelled(job_id)
         if job_mode == "manual" and manual_segments_raw:
             _emit(job_id, "progress", {
@@ -189,6 +194,41 @@ async def run_pipeline(job_id: str, source: str):
                 "message": "Using manually defined clip segments...",
             })
             suggestions = _manual_segments_to_suggestions(manual_segments_raw)
+        elif job_mode == "scene":
+            # Scene mode: detect scenes, then use LLM to select best ones
+            from app.services.scene_detector import detect_scenes as run_scene_detection
+
+            _emit(job_id, "progress", {
+                "step": "scene_detection", "percent": 36,
+                "message": "Detecting scenes in video...",
+            })
+            scenes = await run_in_thread(
+                run_scene_detection, video_path, "adaptive"
+            )
+            # Save scene data to job
+            async with AsyncSessionLocal() as db:
+                await update_job(db, job_id, scene_data=json.dumps(scenes))
+                await db.commit()
+
+            _emit(job_id, "progress", {
+                "step": "scene_detection", "percent": 42,
+                "message": f"Detected {len(scenes)} scenes, analyzing with AI...",
+            })
+
+            await _save(job_id, status="analyzing")
+            suggestions = await run_in_thread(
+                analyzer.analyze_scenes,
+                scenes,
+                transcript,
+                custom_system_prompt,
+                min_clip_duration,
+                max_clip_duration,
+                custom_user_prompt,
+            )
+            _emit(job_id, "progress", {
+                "step": "analyze", "percent": 50,
+                "message": f"Selected {len(suggestions)} clips from {len(scenes)} scenes",
+            })
         else:
             await _save(job_id, status="analyzing")
             _emit(job_id, "progress", {
@@ -201,6 +241,7 @@ async def run_pipeline(job_id: str, source: str):
                 custom_system_prompt,
                 min_clip_duration,
                 max_clip_duration,
+                custom_user_prompt,
             )
             _emit(job_id, "progress", {
                 "step": "analyze", "percent": 50,
