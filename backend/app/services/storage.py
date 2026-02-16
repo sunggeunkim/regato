@@ -145,8 +145,16 @@ def r2_download_if_missing(key: str, local_path: Path) -> None:
         return
     if local_path.exists():
         return
+
+    s3 = _get_s3()
+
+    # Check if file exists in R2 before attempting download
+    if not s3.exists(Path(key)):
+        logger.debug("R2 key %s does not exist, skipping download", key)
+        return
+
     try:
-        _get_s3().download_file(key, local_path)
+        s3.download_file(key, local_path)
         logger.debug("Downloaded R2 key %s to %s", key, local_path)
     except Exception:
         logger.exception("Failed to download R2 key %s to %s", key, local_path)
