@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Navbar from "../components/Navbar";
 import ClipCard from "../components/ClipCard";
+import MergeBuilder from "../components/MergeBuilder";
 import { searchClips, listProjects, listTags } from "../api";
 
 export default function ClipLibraryPage() {
@@ -20,6 +21,11 @@ export default function ClipLibraryPage() {
   // Filter options
   const [projects, setProjects] = useState([]);
   const [tags, setTags] = useState([]);
+
+  // Merge selection mode
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [showMerge, setShowMerge] = useState(false);
 
   useEffect(() => {
     listProjects({ scope: "all" }).then((d) => setProjects(d.projects || []));
@@ -52,11 +58,65 @@ export default function ClipLibraryPage() {
 
   const totalPages = Math.ceil(total / perPage);
 
+  const toggleSelectClip = (clipId) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(clipId)) next.delete(clipId);
+      else next.add(clipId);
+      return next;
+    });
+  };
+
+  const toggleSelectMode = () => {
+    if (selectMode) {
+      setSelectedIds(new Set());
+      setShowMerge(false);
+    }
+    setSelectMode(!selectMode);
+  };
+
+  const selectedClips = clips.filter((c) => selectedIds.has(c.id));
+
   return (
     <div className="min-h-screen bg-gray-50">
       <Navbar />
       <div className="max-w-6xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">Clip Library</h1>
+        <div className="flex items-center justify-between mb-6">
+          <h1 className="text-2xl font-bold text-gray-900">Clip Library</h1>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSelectMode}
+              className={`text-sm px-3 py-1.5 rounded transition-colors ${
+                selectMode
+                  ? "bg-purple-600 text-white"
+                  : "bg-gray-100 hover:bg-gray-200 text-gray-700"
+              }`}
+            >
+              {selectMode ? "Exit merge mode" : "Select clips to merge"}
+            </button>
+            {selectMode && selectedIds.size >= 2 && (
+              <button
+                type="button"
+                onClick={() => setShowMerge(true)}
+                className="bg-purple-600 hover:bg-purple-700 text-white text-sm px-3 py-1.5 rounded transition-colors"
+              >
+                Merge ({selectedIds.size})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Merge Builder */}
+        {showMerge && (
+          <div className="mb-6">
+            <MergeBuilder
+              initialClips={selectedClips}
+              projectId={projectId || undefined}
+              onClose={() => setShowMerge(false)}
+            />
+          </div>
+        )}
 
         {/* Filter Bar */}
         <div className="bg-white border border-gray-200 rounded-lg p-4 mb-6 space-y-3">
@@ -128,10 +188,37 @@ export default function ClipLibraryPage() {
           </div>
         </div>
 
+        {/* Selection info bar */}
+        {selectMode && (
+          <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 mb-4 flex items-center justify-between">
+            <span className="text-sm text-purple-700">
+              {selectedIds.size === 0
+                ? "Click clips to select them for merging"
+                : `${selectedIds.size} clip${selectedIds.size !== 1 ? "s" : ""} selected`}
+            </span>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="text-sm text-purple-600 hover:text-purple-700"
+              >
+                Clear selection
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Results */}
         <div className="space-y-6">
           {clips.map((clip) => (
-            <ClipCard key={clip.id} clip={clip} jobId={clip.job_id} />
+            <ClipCard
+              key={clip.id}
+              clip={clip}
+              jobId={clip.job_id}
+              selectable={selectMode}
+              selected={selectedIds.has(clip.id)}
+              onToggleSelect={() => toggleSelectClip(clip.id)}
+            />
           ))}
           {clips.length === 0 && (
             <p className="text-center text-gray-400 py-12">
