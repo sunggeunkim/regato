@@ -16,11 +16,14 @@ export default function CaptionEditor({ clipId, onClose, onSaved }) {
     setLoading(true);
     setError(null);
     try {
+      console.log('Loading transcript for clip:', clipId);
       const data = await getClipTranscript(clipId);
+      console.log('Transcript loaded:', data);
       setWords(data.words || []);
     } catch (err) {
-      setError("Failed to load transcript");
-      console.error(err);
+      const errorMsg = err.message || "Failed to load transcript";
+      setError(errorMsg);
+      console.error('Failed to load transcript:', err);
     } finally {
       setLoading(false);
     }

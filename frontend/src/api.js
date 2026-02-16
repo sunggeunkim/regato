@@ -459,6 +459,10 @@ export async function splitClip(clipId, splitTime) {
 
 export async function getClipTranscript(clipId) {
   const res = await fetch(`${API_BASE}/clips/${clipId}/transcript`);
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to load transcript: ${res.status}`);
+  }
   return res.json();
 }
 
@@ -468,6 +472,10 @@ export async function editClipTranscript(clipId, words) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ words }),
   });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to save transcript: ${res.status}`);
+  }
   return res.json();
 }
 
