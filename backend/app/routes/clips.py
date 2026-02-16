@@ -132,13 +132,18 @@ async def merge_clips_endpoint(
         raise HTTPException(status_code=400, detail="At least 2 clip_ids are required")
 
     title = body.get("title", "Merged clip")
-    transition = body.get("transition", "cut")
-    fade_duration = body.get("fade_duration", 0.5)
+    transition = body.get("transition", "none")
+    transition_duration = body.get("transition_duration", 0.5)
     platforms = body.get("platforms", "instagram,youtube,tiktok")
     project_id = body.get("project_id")
 
-    if transition not in ("cut", "crossfade"):
-        raise HTTPException(status_code=400, detail="transition must be 'cut' or 'crossfade'")
+    # Map API transition names to merger service names
+    if transition not in ("none", "fade", "dissolve"):
+        raise HTTPException(status_code=400, detail="transition must be 'none', 'fade', or 'dissolve'")
+
+    # Map to merger service: none->cut, fade/dissolve->crossfade
+    merger_transition = "cut" if transition == "none" else "crossfade"
+    fade_duration = transition_duration if transition in ("fade", "dissolve") else 0.5
 
     if not isinstance(fade_duration, (int, float)) or fade_duration < 0.1 or fade_duration > 2.0:
         raise HTTPException(status_code=400, detail="fade_duration must be between 0.1 and 2.0")
@@ -194,7 +199,7 @@ async def merge_clips_endpoint(
         _run_merge_pipeline(
             job_id=job_id,
             clip_records=[(c.job_id, c.index) for c in clip_records],
-            transition=transition,
+            transition=merger_transition,
             fade_duration=float(fade_duration),
             platforms=platform_list,
         )
