@@ -540,3 +540,298 @@ async def test_get_frame_requires_auth(anon_client):
 async def test_get_frame_job_not_found(user_client):
     res = await user_client.get("/api/jobs/nonexistent/frame?t=5")
     assert res.status_code == 404
+
+
+# ==================== ACCESS CONTROL TESTS ====================
+
+@pytest.mark.asyncio
+async def test_update_clip_other_user(user_client, db):
+    """User cannot update clips on another user's job."""
+    project = Project(id="ac-proj-1", user_id="other-user", name="Other")
+    db.add(project)
+    await db.flush()
+    job = JobRecord(id="ac-job-1", user_id="other-user", project_id="ac-proj-1",
+                    source_type="youtube", status="complete")
+    db.add(job)
+    await db.flush()
+    clip = ClipRecord(id="ac-clip-1", job_id="ac-job-1", index=0, title="Other Clip",
+                      start_time=0, end_time=30, duration=30, virality_score=5)
+    db.add(clip)
+    await db.commit()
+
+    res = await user_client.patch("/api/clips/ac-clip-1", json={"title": "Hijacked"})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_trim_clip_other_user(user_client, db):
+    """User cannot trim clips on another user's job."""
+    project = Project(id="ac-proj-2", user_id="other-user", name="Other")
+    db.add(project)
+    await db.flush()
+    job = JobRecord(id="ac-job-2", user_id="other-user", project_id="ac-proj-2",
+                    source_type="youtube", status="complete")
+    db.add(job)
+    await db.flush()
+    clip = ClipRecord(id="ac-clip-2", job_id="ac-job-2", index=0, title="Other Clip",
+                      start_time=0, end_time=30, duration=30, virality_score=5)
+    db.add(clip)
+    await db.commit()
+
+    res = await user_client.post("/api/clips/ac-clip-2/trim", json={"start_time": 5, "end_time": 25})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_split_clip_other_user(user_client, db):
+    """User cannot split clips on another user's job."""
+    project = Project(id="ac-proj-3", user_id="other-user", name="Other")
+    db.add(project)
+    await db.flush()
+    job = JobRecord(id="ac-job-3", user_id="other-user", project_id="ac-proj-3",
+                    source_type="youtube", status="complete")
+    db.add(job)
+    await db.flush()
+    clip = ClipRecord(id="ac-clip-3", job_id="ac-job-3", index=0, title="Other Clip",
+                      start_time=0, end_time=30, duration=30, virality_score=5)
+    db.add(clip)
+    await db.commit()
+
+    res = await user_client.post("/api/clips/ac-clip-3/split", json={"split_time": 15})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_source_video_other_user(user_client, db):
+    """User cannot access source video from another user's job."""
+    project = Project(id="ac-proj-4", user_id="other-user", name="Other")
+    db.add(project)
+    await db.flush()
+    job = JobRecord(id="ac-job-4", user_id="other-user", project_id="ac-proj-4",
+                    source_type="youtube", status="complete")
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.get("/api/jobs/ac-job-4/source-video")
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_frame_other_user(user_client, db):
+    """User cannot extract frames from another user's job."""
+    project = Project(id="ac-proj-5", user_id="other-user", name="Other")
+    db.add(project)
+    await db.flush()
+    job = JobRecord(id="ac-job-5", user_id="other-user", project_id="ac-proj-5",
+                    source_type="youtube", status="complete")
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.get("/api/jobs/ac-job-5/frame?t=5")
+    assert res.status_code == 404
+
+
+# ==================== RE-CAPTION TESTS ====================
+
+@pytest.mark.asyncio
+async def test_re_caption_not_found(user_client):
+    res = await user_client.post("/api/clips/nonexistent/re-caption", json={})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_re_caption_requires_auth(anon_client):
+    res = await anon_client.post("/api/clips/any/re-caption", json={})
+    assert res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_re_caption_other_user(user_client, db):
+    """User cannot re-caption another user's clip."""
+    project = Project(id="rc-proj-1", user_id="other-user", name="Other")
+    db.add(project)
+    await db.flush()
+    job = JobRecord(id="rc-job-1", user_id="other-user", project_id="rc-proj-1",
+                    source_type="youtube", status="complete")
+    db.add(job)
+    await db.flush()
+    clip = ClipRecord(id="rc-clip-1", job_id="rc-job-1", index=0, title="Other Clip",
+                      start_time=0, end_time=30, duration=30, virality_score=5)
+    db.add(clip)
+    await db.commit()
+
+    res = await user_client.post("/api/clips/rc-clip-1/re-caption", json={})
+    assert res.status_code == 404
+
+
+# ==================== RE-EXPORT TESTS ====================
+
+@pytest.mark.asyncio
+async def test_re_export_requires_platforms(user_client, db):
+    """Re-export requires a platforms list."""
+    await _setup_job_with_clip(db, project_id="rex-proj-1", job_id="rex-job-1", clip_id="rex-clip-1")
+    res = await user_client.post("/api/clips/rex-clip-1/re-export", json={})
+    assert res.status_code == 400
+    assert "platforms" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_re_export_empty_platforms(user_client, db):
+    """Re-export with empty platforms list should fail."""
+    await _setup_job_with_clip(db, project_id="rex-proj-2", job_id="rex-job-2", clip_id="rex-clip-2")
+    res = await user_client.post("/api/clips/rex-clip-2/re-export", json={"platforms": []})
+    assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_re_export_returns_queued(user_client, db):
+    """Re-export returns a queued status."""
+    await _setup_job_with_clip(db, project_id="rex-proj-3", job_id="rex-job-3", clip_id="rex-clip-3")
+    res = await user_client.post(
+        "/api/clips/rex-clip-3/re-export",
+        json={"platforms": ["youtube", "tiktok"]},
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "re-export queued"
+
+
+@pytest.mark.asyncio
+async def test_re_export_not_found(user_client):
+    res = await user_client.post("/api/clips/nonexistent/re-export", json={"platforms": ["youtube"]})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_re_export_requires_auth(anon_client):
+    res = await anon_client.post("/api/clips/any/re-export", json={"platforms": ["youtube"]})
+    assert res.status_code == 401
+
+
+# ==================== METADATA UPDATE EDGE CASES ====================
+
+@pytest.mark.asyncio
+async def test_update_clip_only_allowed_fields(user_client, db):
+    """Only title and description can be updated; other fields are ignored."""
+    await _setup_job_with_clip(db, project_id="uf-proj-1", job_id="uf-job-1", clip_id="uf-clip-1")
+    res = await user_client.patch(
+        "/api/clips/uf-clip-1",
+        json={"title": "New", "virality_score": 99, "start_time": 999},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["title"] == "New"
+    assert data["virality_score"] == 7  # unchanged from original
+    assert data["start_time"] == 10.0  # unchanged from original
+
+
+@pytest.mark.asyncio
+async def test_update_clip_empty_body(user_client, db):
+    """PATCH with no recognized fields should succeed as no-op."""
+    await _setup_job_with_clip(db, project_id="uf-proj-2", job_id="uf-job-2", clip_id="uf-clip-2")
+    res = await user_client.patch("/api/clips/uf-clip-2", json={})
+    assert res.status_code == 200
+    assert res.json()["title"] == "Test Clip"
+
+
+# ==================== SUGGEST CAPTION TESTS ====================
+
+@pytest.mark.asyncio
+async def test_suggest_caption_not_found(user_client):
+    res = await user_client.post("/api/clips/nonexistent/suggest-caption", json={"platform": "instagram"})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_suggest_caption_requires_auth(anon_client):
+    res = await anon_client.post("/api/clips/any/suggest-caption", json={"platform": "instagram"})
+    assert res.status_code == 401
+
+
+# ==================== TRIM WITH TRANSCRIPT VERIFICATION ====================
+
+@pytest.mark.asyncio
+async def test_trim_only_includes_words_in_range(user_client, db):
+    """Verify that trim only passes transcript words within the new time range to captioner."""
+    await _setup_job_with_clip(
+        db, project_id="tw-proj-1", job_id="tw-job-1", clip_id="tw-clip-1",
+        clip_start=0.0, clip_end=60.0,
+    )
+    _make_source_video("tw-job-1")
+    _make_transcript("tw-job-1")
+
+    captured_words = []
+
+    original_patches = dict(_service_patches)
+    # Override burn_captions to capture words
+    def capture_burn_captions(video_path, words, output_path, caption_style=None):
+        captured_words.extend(words)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"captioned-clip-data")
+        return output_path
+
+    with patch("app.routes.clips.extractor.extract_clip", side_effect=_mock_extract_clip), \
+         patch("app.routes.clips.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
+         patch("app.routes.clips.captioner.burn_captions", side_effect=capture_burn_captions), \
+         patch("app.routes.clips.exporter.export_for_platform", side_effect=_mock_export_for_platform), \
+         patch("app.routes.clips.r2_upload"), \
+         patch("app.routes.clips.r2_download_if_missing"):
+
+        res = await user_client.post(
+            "/api/clips/tw-clip-1/trim",
+            json={"start_time": 14.0, "end_time": 28.0},
+        )
+
+    assert res.status_code == 200
+    # Words in transcript with start >= 14 AND end <= 28:
+    # "this" (15-16), "is" (16-17), "a" (25-26), "test" (26-27)
+    word_texts = [w.text for w in captured_words]
+    assert "this" in word_texts
+    assert "is" in word_texts
+    assert "a" in word_texts
+    assert "test" in word_texts
+    # "Hello" (5-6) and "world" (6-7) should NOT be included (start < 14)
+    assert "Hello" not in word_texts
+    assert "world" not in word_texts
+    # "More" (30-31) should NOT be included (start > 28)
+    assert "More" not in word_texts
+
+
+# ==================== SPLIT EDGE CASES ====================
+
+@pytest.mark.asyncio
+async def test_split_new_clip_title_has_part_2(user_client, db):
+    """New clip from split should have ' (part 2)' appended to title."""
+    await _setup_job_with_clip(
+        db, project_id="st-proj-1", job_id="st-job-1", clip_id="st-clip-1",
+        clip_start=0.0, clip_end=30.0,
+    )
+    _make_source_video("st-job-1")
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/st-clip-1/split",
+            json={"split_time": 15.0},
+        )
+        assert res.status_code == 200
+        # Verify the new clip was created in DB with correct title
+        from app.job_repository import get_job as get_job_fn
+        job = await get_job_fn(db, "st-job-1")
+        clip_titles = [c.title for c in job.clips]
+        assert "Test Clip (part 2)" in clip_titles
+    finally:
+        _stop_patches(patchers)
+
+
+@pytest.mark.asyncio
+async def test_split_outside_clip_range(user_client, db):
+    """Split time outside clip range should fail."""
+    await _setup_job_with_clip(
+        db, project_id="st-proj-2", job_id="st-job-2", clip_id="st-clip-2",
+        clip_start=10.0, clip_end=40.0,
+    )
+    # split_time before clip start
+    res = await user_client.post(
+        "/api/clips/st-clip-2/split",
+        json={"split_time": 5.0},
+    )
+    assert res.status_code == 400
