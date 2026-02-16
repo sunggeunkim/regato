@@ -70,7 +70,9 @@ export default function JobDetailPage() {
   const isComplete = job?.status === "complete";
   const isFailed = job?.status === "failed";
   const isCancelled = job?.status === "cancelled";
-  const isStuckInIntermediate = job && ["downloading", "transcribing", "analyzing", "extracting", "cropping", "captioning", "exporting"].includes(job.status) && sseStatus !== "running";
+  // Show retry option for jobs in intermediate states (they can retry if stuck)
+  const intermediateStates = ["downloading", "transcribing", "analyzing", "extracting", "cropping", "captioning", "exporting"];
+  const canRetryIntermediate = job && intermediateStates.includes(job.status);
 
   const effectiveProgress = progress || (isRunning && STATUS_TO_STEP[job.status]
     ? { step: STATUS_TO_STEP[job.status], percent: job.progress_percent || 0, message: job.progress_message || `${job.status.charAt(0).toUpperCase() + job.status.slice(1)}...` }
@@ -154,9 +156,16 @@ export default function JobDetailPage() {
           </div>
           <div className="flex items-center gap-3">
             {isRunning && (
-              <button onClick={handleCancel} disabled={cancelling} className="text-sm text-yellow-600 hover:text-yellow-700 disabled:opacity-50">
-                {cancelling ? "Cancelling..." : "Cancel job"}
-              </button>
+              <>
+                <button onClick={handleCancel} disabled={cancelling} className="text-sm text-yellow-600 hover:text-yellow-700 disabled:opacity-50">
+                  {cancelling ? "Cancelling..." : "Cancel job"}
+                </button>
+                {canRetryIntermediate && (
+                  <button onClick={handleRetry} disabled={retrying} className="text-sm text-orange-600 hover:text-orange-700 disabled:opacity-50" title="Retry if job is stuck">
+                    {retrying ? "Retrying..." : "Retry"}
+                  </button>
+                )}
+              </>
             )}
             {(isComplete || isFailed || isCancelled) && (
               <button onClick={handleDelete} className="text-sm text-red-500 hover:text-red-600">Delete job</button>
@@ -190,16 +199,6 @@ export default function JobDetailPage() {
             <p className="text-sm mt-1">This job was cancelled.</p>
             <button onClick={handleRetry} disabled={retrying} className="mt-3 px-4 py-2 bg-yellow-600 hover:bg-yellow-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
               {retrying ? "Retrying..." : "Retry"}
-            </button>
-          </div>
-        )}
-
-        {isStuckInIntermediate && (
-          <div className="mt-6 p-4 bg-orange-50 border border-orange-200 rounded-lg text-orange-800">
-            <p className="font-semibold">Job appears stuck</p>
-            <p className="text-sm mt-1">This job is in "{job.status}" state but not making progress. This can happen if the server restarted.</p>
-            <button onClick={handleRetry} disabled={retrying} className="mt-3 px-4 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
-              {retrying ? "Retry" : "Retry job"}
             </button>
           </div>
         )}
