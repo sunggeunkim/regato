@@ -37,6 +37,7 @@ async def get_clips(
     return {
         "clips": [
             {
+                "id": c.id,
                 "index": c.index,
                 "title": c.title,
                 "description": c.description,
