@@ -188,7 +188,10 @@ export default function JobDetailPage() {
           </div>
         )}
 
-        {isComplete && job.clips.length > 0 && <ClipList clips={job.clips} jobId={jobId} />}
+        {/* Clips */}
+        {isComplete && job.clips.length > 0 && (
+          <ClipList clips={job.clips} jobId={jobId} onClipUpdated={fetchJob} />
+        )}
 
         {/* Scene Detection */}
         {isComplete && (
