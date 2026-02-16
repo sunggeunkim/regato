@@ -13,6 +13,7 @@ const PLATFORM_LABELS = {
   instagram: "Instagram",
   youtube: "YouTube",
   tiktok: "TikTok",
+  universal: "Universal",
 };
 
 const PLATFORM_POST_STYLES = {
@@ -125,24 +126,44 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
 
           {/* Download & Post buttons */}
           <div className="flex flex-wrap gap-2 mt-4">
-            {clip.exports.map((exp) => (
-              <div key={exp.platform} className="flex items-center gap-1">
-                <a
-                  href={exp.download_url}
-                  download
-                  className="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm px-3 py-1.5 rounded transition-colors"
-                >
-                  {PLATFORM_LABELS[exp.platform] || exp.platform}
-                </a>
-                <button
-                  type="button"
-                  onClick={() => handlePost(exp.platform)}
-                  className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[exp.platform] || "bg-blue-600 hover:bg-blue-700 text-white"}`}
-                >
-                  {copiedPlatform === exp.platform ? "Copied!" : "Post"}
-                </button>
-              </div>
-            ))}
+            {clip.exports.map((exp) => {
+              const isUniversal = exp.platform === "universal";
+              return (
+                <div key={exp.platform} className="flex items-center gap-1">
+                  <a
+                    href={exp.download_url}
+                    download
+                    className={`text-sm px-3 py-1.5 rounded transition-colors ${
+                      isUniversal
+                        ? "bg-green-100 hover:bg-green-200 text-green-800 font-medium"
+                        : "bg-gray-100 hover:bg-gray-200 text-gray-700"
+                    }`}
+                  >
+                    {isUniversal ? "Download" : (PLATFORM_LABELS[exp.platform] || exp.platform)}
+                  </a>
+                  {isUniversal ? (
+                    Object.entries(PLATFORM_UPLOAD_URLS).map(([platform]) => (
+                      <button
+                        key={platform}
+                        type="button"
+                        onClick={() => handlePost(platform)}
+                        className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[platform]}`}
+                      >
+                        {copiedPlatform === platform ? "Copied!" : PLATFORM_LABELS[platform]}
+                      </button>
+                    ))
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handlePost(exp.platform)}
+                      className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[exp.platform] || "bg-blue-600 hover:bg-blue-700 text-white"}`}
+                    >
+                      {copiedPlatform === exp.platform ? "Copied!" : "Post"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {/* Re-caption & Caption suggestion */}

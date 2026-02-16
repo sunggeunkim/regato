@@ -23,12 +23,18 @@ export default function ClipList({ clips, jobId }) {
   };
 
   const allPlatforms = [...new Set(clips.flatMap((c) => c.exports.map((e) => e.platform)))];
+  const isUniversalOnly = allPlatforms.length === 1 && allPlatforms[0] === "universal";
 
   return (
     <div className="mt-8">
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-2xl font-bold text-gray-900">
           Generated Clips ({clips.length})
+          {isUniversalOnly && (
+            <span className="ml-2 text-sm font-normal text-green-600 bg-green-50 px-2 py-0.5 rounded">
+              Universal export
+            </span>
+          )}
         </h2>
         {clips.length > 0 && (
           <div className="flex items-center gap-2">
@@ -38,7 +44,7 @@ export default function ClipList({ clips, jobId }) {
             >
               Download All
             </a>
-            {allPlatforms.map((p) => (
+            {!isUniversalOnly && allPlatforms.map((p) => (
               <a
                 key={p}
                 href={getBatchDownloadUrl(jobId, { platforms: [p] })}

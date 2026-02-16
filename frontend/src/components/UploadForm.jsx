@@ -4,6 +4,9 @@ import {
   createJobFromFile,
   getLatestPrompt,
   listPromptVersions,
+  listPromptPresets,
+  createPromptPreset,
+  deletePromptPreset,
   listAudio,
   listOverlays,
   listTemplates,
@@ -18,10 +21,13 @@ const ALL_PLATFORMS = [
   { key: "tiktok", label: "TikTok" },
 ];
 
+const INDIVIDUAL_PLATFORMS = ALL_PLATFORMS.map((p) => p.key);
+
 export default function UploadForm({ onJobCreated, disabled, projectId = null }) {
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
   const [platforms, setPlatforms] = useState(["instagram", "youtube", "tiktok"]);
+  const [useUniversalExport, setUseUniversalExport] = useState(false);
   const [loading, setLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef(null);
@@ -31,10 +37,16 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
 
   // AI mode state
   const [systemPrompt, setSystemPrompt] = useState("");
+  const [userPrompt, setUserPrompt] = useState("");
   const [minDuration, setMinDuration] = useState(15);
   const [maxDuration, setMaxDuration] = useState(60);
   const [promptVersions, setPromptVersions] = useState([]);
   const [showPromptEditor, setShowPromptEditor] = useState(false);
+
+  // Prompt presets
+  const [promptPresets, setPromptPresets] = useState([]);
+  const [showPresets, setShowPresets] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
 
   // Manual mode state
   const [segments, setSegments] = useState([{ start: "", end: "", title: "" }]);
@@ -68,11 +80,19 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateSaved, setTemplateSaved] = useState(false);
 
+  // Load prompt presets (not project-specific)
+  useEffect(() => {
+    listPromptPresets().then((data) => {
+      setPromptPresets(data.presets || []);
+    });
+  }, []);
+
   // Load latest prompt, version history, audio tracks, and overlays when projectId changes
   useEffect(() => {
     if (!projectId) return;
     getLatestPrompt(projectId).then((data) => {
       setSystemPrompt(data.system_prompt);
+      setUserPrompt(data.user_prompt || "");
       setMinDuration(data.min_clip_duration);
       setMaxDuration(data.max_clip_duration);
     });
@@ -91,6 +111,17 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     setPlatforms((prev) =>
       prev.includes(key) ? prev.filter((p) => p !== key) : [...prev, key]
     );
+  };
+
+  const toggleUniversalExport = () => {
+    setUseUniversalExport((prev) => {
+      if (!prev) {
+        setPlatforms(["universal"]);
+      } else {
+        setPlatforms(INDIVIDUAL_PLATFORMS);
+      }
+      return !prev;
+    });
   };
 
   const platformsStr = platforms.join(",");
@@ -118,6 +149,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
         }));
     } else {
       options.system_prompt = systemPrompt;
+      if (userPrompt.trim()) options.user_prompt = userPrompt.trim();
       options.min_clip_duration = minDuration;
       options.max_clip_duration = maxDuration;
     }
@@ -218,13 +250,17 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     const pv = promptVersions.find((p) => p.version === ver);
     if (pv) {
       setSystemPrompt(pv.system_prompt);
+      setUserPrompt(pv.user_prompt || "");
       setMinDuration(pv.min_clip_duration);
       setMaxDuration(pv.max_clip_duration);
     }
   };
 
   const handleLoadTemplate = (template) => {
-    if (template.platforms) setPlatforms(template.platforms);
+    if (template.platforms) {
+      setPlatforms(template.platforms);
+      setUseUniversalExport(template.platforms.includes("universal"));
+    }
     if (template.mode) setMode(template.mode);
     if (template.min_clip_duration) setMinDuration(template.min_clip_duration);
     if (template.max_clip_duration) setMaxDuration(template.max_clip_duration);
@@ -510,29 +546,119 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
                 </p>
               </div>
             )}
+
+            {/* Custom user prompt */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-gray-500">Custom instructions:</span>
+                {promptPresets.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPresets(!showPresets)}
+                    className="text-xs text-blue-600 hover:text-blue-700"
+                  >
+                    {showPresets ? "Hide presets" : "Use preset"}
+                  </button>
+                )}
+              </div>
+              {showPresets && promptPresets.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {promptPresets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setUserPrompt(preset.user_prompt);
+                        setShowPresets(false);
+                      }}
+                      className="text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 px-2 py-1 rounded transition-colors"
+                      title={preset.description || preset.user_prompt}
+                    >
+                      {preset.name}
+                      {preset.is_global && (
+                        <span className="ml-1 text-blue-400">(global)</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <textarea
+                value={userPrompt}
+                onChange={(e) => setUserPrompt(e.target.value)}
+                rows={3}
+                maxLength={2000}
+                disabled={loading || disabled}
+                className="w-full text-sm bg-white border border-gray-300 rounded-lg px-3 py-2 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50 resize-y"
+                placeholder='e.g., "Focus on funny moments" or "Avoid sponsorship segments"'
+              />
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-gray-400">
+                  Additional instructions for AI clip selection ({userPrompt.length}/2000)
+                </p>
+                {userPrompt.trim() && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const name = prompt("Save as preset - enter a name:");
+                      if (!name || !name.trim()) return;
+                      setSavingPreset(true);
+                      await createPromptPreset(name.trim(), "", userPrompt.trim());
+                      const data = await listPromptPresets();
+                      setPromptPresets(data.presets || []);
+                      setSavingPreset(false);
+                    }}
+                    disabled={savingPreset}
+                    className="text-xs text-gray-500 hover:text-blue-600 disabled:opacity-50"
+                  >
+                    {savingPreset ? "Saving..." : "Save as preset"}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
-        {/* Platform checkboxes */}
-        <div className="flex items-center gap-4">
-          <span className="text-sm text-gray-500">Export for:</span>
-          {ALL_PLATFORMS.map(({ key, label }) => (
+        {/* Platform selection */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-4">
+            <span className="text-sm text-gray-500">Export for:</span>
             <label
-              key={key}
               className={`flex items-center gap-1.5 text-sm cursor-pointer ${
                 disabled || loading ? "opacity-50 pointer-events-none" : ""
               }`}
             >
               <input
                 type="checkbox"
-                checked={platforms.includes(key)}
-                onChange={() => togglePlatform(key)}
+                checked={useUniversalExport}
+                onChange={toggleUniversalExport}
                 disabled={loading || disabled}
-                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                className="rounded border-gray-300 text-green-600 focus:ring-green-500"
               />
-              {label}
+              <span className="font-medium">Universal</span>
+              <span className="text-xs text-gray-400">(works on all platforms)</span>
             </label>
-          ))}
+          </div>
+          {!useUniversalExport && (
+            <div className="flex items-center gap-4 ml-16">
+              {ALL_PLATFORMS.map(({ key, label }) => (
+                <label
+                  key={key}
+                  className={`flex items-center gap-1.5 text-sm cursor-pointer ${
+                    disabled || loading ? "opacity-50 pointer-events-none" : ""
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={platforms.includes(key)}
+                    onChange={() => togglePlatform(key)}
+                    disabled={loading || disabled}
+                    className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Caption Mode Selector */}

@@ -23,6 +23,13 @@ PLATFORM_PRESETS = {
         "max_duration": 60,
         "fps": 30,
     },
+    "universal": {
+        "video_bitrate": "8000k",
+        "audio_bitrate": "192k",
+        "audio_sample_rate": "48000",
+        "max_duration": 60,
+        "fps": 30,
+    },
 }
 
 
