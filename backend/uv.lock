@@ -1338,7 +1338,7 @@ wheels = [
 ]
 
 [[package]]
-name = "regato"
+name = "regamoment"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
