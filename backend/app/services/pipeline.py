@@ -14,7 +14,7 @@ from app.models import Clip, ClipExport, ClipSuggestion, Platform
 from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, overlay as overlay_service
 from app.services import transcriber as transcriber_service
 from app.services.storage import r2_download_if_missing, r2_upload
-from app.worker import run_in_thread
+from app.worker import run_in_thread, run_transcription_in_thread
 
 # Cancellation registry: set of job IDs that should be cancelled
 _cancelled_jobs: set[str] = set()
@@ -175,7 +175,7 @@ async def run_pipeline(job_id: str, source: str):
             "step": "transcribe", "percent": 15,
             "message": "Transcribing audio (this may take a while)...",
         })
-        transcript = await run_in_thread(
+        transcript = await run_transcription_in_thread(
             transcriber_service.transcribe, video_path, job_dir
         )
         transcript_path = job_dir / "transcript.json"
