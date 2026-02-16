@@ -1,9 +1,11 @@
 import { useState } from "react";
 import ClipCard from "./ClipCard";
+import MergeBuilder from "./MergeBuilder";
 import { getBatchDownloadUrl } from "../api";
 
-export default function ClipList({ clips, jobId }) {
+export default function ClipList({ clips, jobId, onClipUpdated }) {
   const [selectedIndices, setSelectedIndices] = useState(new Set());
+  const [showMerge, setShowMerge] = useState(false);
 
   const toggleSelect = (index) => {
     setSelectedIndices((prev) => {
@@ -24,6 +26,16 @@ export default function ClipList({ clips, jobId }) {
 
   const allPlatforms = [...new Set(clips.flatMap((c) => c.exports.map((e) => e.platform)))];
   const isUniversalOnly = allPlatforms.length === 1 && allPlatforms[0] === "universal";
+
+  const selectedClips = clips.filter((c) => selectedIndices.has(c.index));
+
+  const handleOpenMerge = () => {
+    setShowMerge(true);
+  };
+
+  const handleCloseMerge = () => {
+    setShowMerge(false);
+  };
 
   return (
     <div className="mt-8">
@@ -74,6 +86,25 @@ export default function ClipList({ clips, jobId }) {
               Download Selected ({selectedIndices.size})
             </a>
           )}
+          {selectedIndices.size >= 2 && (
+            <button
+              type="button"
+              onClick={handleOpenMerge}
+              className="bg-purple-600 hover:bg-purple-700 text-white text-sm px-3 py-1.5 rounded transition-colors"
+            >
+              Merge Selected ({selectedIndices.size})
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Merge Builder */}
+      {showMerge && (
+        <div className="mb-6">
+          <MergeBuilder
+            initialClips={selectedClips}
+            onClose={handleCloseMerge}
+          />
         </div>
       )}
 
@@ -86,6 +117,7 @@ export default function ClipList({ clips, jobId }) {
             selectable={clips.length > 1}
             selected={selectedIndices.has(clip.index)}
             onToggleSelect={() => toggleSelect(clip.index)}
+            onClipUpdated={onClipUpdated}
           />
         ))}
       </div>

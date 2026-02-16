@@ -448,6 +448,15 @@ export async function reExportClip(clipId, platforms) {
   return res.json();
 }
 
+export async function mergeClips(options) {
+  const res = await fetch(`${API_BASE}/clips/merge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options),
+  });
+  return res.json();
+}
+
 // --- Notifications / Webhooks ---
 
 export async function getWebhook(projectId) {
