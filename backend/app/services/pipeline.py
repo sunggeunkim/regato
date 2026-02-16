@@ -89,7 +89,7 @@ async def _resolve_overlay(overlay_id: str | None, duration: float) -> tuple[Pat
 
 
 async def run_pipeline(job_id: str, source: str):
-    """Run the full video-to-shorts pipeline."""
+    """Run the full video-to-clips pipeline."""
     job_dir = settings.data_dir / "jobs" / job_id
     clips_dir = job_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)

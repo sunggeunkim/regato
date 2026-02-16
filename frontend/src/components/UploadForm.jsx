@@ -358,7 +358,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
             disabled={!url.trim() || !canSubmit}
             className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium px-6 py-3 rounded-lg transition-colors"
           >
-            {loading ? "Processing..." : "Create Shorts"}
+            {loading ? "Processing..." : "Create Clips"}
           </button>
         </div>
         <input

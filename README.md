@@ -1,4 +1,4 @@
-# Shorts Creator
+# Regato
 
 Turn long-form videos into viral short-form clips for Instagram Reels, YouTube Shorts, and TikTok — powered by AI.
 
@@ -22,7 +22,7 @@ Paste a YouTube URL (or upload a video file), and the app automatically:
 
 ```bash
 # 1. Clone and configure
-git clone <repo-url> && cd shorts-creator
+git clone <repo-url> && cd regato
 cp .env.example backend/.env
 # Edit backend/.env and set OPENAI_API_KEY
 
