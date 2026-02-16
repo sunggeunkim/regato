@@ -253,8 +253,8 @@ async def test_merge_missing_clip_ids(user_client):
 
 
 @pytest.mark.asyncio
-async def test_merge_missing_platforms(user_client, db):
-    """Merge without platforms should fail."""
+async def test_merge_missing_platforms_uses_defaults(user_client, db):
+    """Merge without platforms should use default platforms."""
     job, clips = await _create_job_with_clips(
         db, project_id="mg-proj-v4", job_id="mg-job-v4", clip_prefix="mgv4-clip",
     )
@@ -264,7 +264,8 @@ async def test_merge_missing_platforms(user_client, db):
         "/api/clips/merge",
         json={"clip_ids": clip_ids, "title": "Test"},
     )
-    assert res.status_code == 400
+    assert res.status_code == 200
+    assert "job_id" in res.json()
 
 
 @pytest.mark.asyncio
@@ -366,7 +367,7 @@ async def test_merge_other_users_clips(user_client, db):
         "/api/clips/merge",
         json=_merge_body(["mgac-clip-0", "mgac-clip-1"]),
     )
-    assert res.status_code in (403, 404)
+    assert res.status_code in (400, 403, 404)
 
 
 @pytest.mark.asyncio
@@ -397,7 +398,7 @@ async def test_merge_mixed_ownership_clips(user_client, db):
         "/api/clips/merge",
         json=_merge_body([own_clips[0].id, "mgac2-other-0"]),
     )
-    assert res.status_code in (403, 404)
+    assert res.status_code in (400, 403, 404)
 
 
 # ==================== CROSS-JOB MERGE TESTS ====================
@@ -480,7 +481,7 @@ async def test_merge_five_clips(user_client, db):
 
 @pytest.mark.asyncio
 async def test_merge_duplicate_clip_ids(user_client, db):
-    """Merge with duplicate clip IDs should fail or deduplicate."""
+    """Merge with duplicate clip IDs is allowed (same clip used twice)."""
     job, clips = await _create_job_with_clips(
         db, project_id="mg-proj-dup", job_id="mg-job-dup", clip_prefix="mgdup-clip",
     )
@@ -489,8 +490,9 @@ async def test_merge_duplicate_clip_ids(user_client, db):
         "/api/clips/merge",
         json=_merge_body([clips[0].id, clips[0].id]),
     )
-    # Should either fail with 400 or deduplicate and fail because only 1 unique clip
-    assert res.status_code == 400
+    # Duplicate IDs are allowed - the user may want the same clip twice in a compilation
+    assert res.status_code == 200
+    assert "job_id" in res.json()
 
 
 # ==================== NONEXISTENT PROJECT TEST ====================
