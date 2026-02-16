@@ -74,16 +74,22 @@ async def list_user_jobs(
         selectinload(JobRecord.prompt_version),
     ]
 
-    # Own jobs OR shared jobs from tenant projects the user can access
-    ownership_conditions = [JobRecord.user_id == user_id]
+    # Scope jobs to the active tenant context
     if active_tenant_id:
-        # Shared jobs in projects belonging to the active tenant
         tenant_project_ids_q = select(Project.id).where(Project.tenant_id == active_tenant_id)
-        ownership_conditions.append(
-            (JobRecord.shared_with_tenant == True) & JobRecord.project_id.in_(tenant_project_ids_q)
+        # Own jobs in this tenant's projects, OR shared jobs in this tenant's projects
+        base_filter = or_(
+            (JobRecord.user_id == user_id) & JobRecord.project_id.in_(tenant_project_ids_q),
+            (JobRecord.shared_with_tenant == True) & JobRecord.project_id.in_(tenant_project_ids_q),
         )
-
-    base_filter = or_(*ownership_conditions)
+    else:
+        # Personal mode: own jobs in personal projects (no tenant) or with no project
+        personal_project_ids_q = select(Project.id).where(
+            Project.user_id == user_id, Project.tenant_id.is_(None)
+        )
+        base_filter = (JobRecord.user_id == user_id) & (
+            JobRecord.project_id.is_(None) | JobRecord.project_id.in_(personal_project_ids_q)
+        )
 
     query = select(JobRecord).options(*eager).where(base_filter)
     count_query = select(func.count(JobRecord.id)).where(base_filter)

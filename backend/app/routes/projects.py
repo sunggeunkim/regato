@@ -20,13 +20,14 @@ class ProjectUpdate(BaseModel):
     description: str | None = None
 
 
-def _project_dict(p, job_count=0):
+def _project_dict(p, job_count=0, last_activity=None):
     return {
         "id": p.id,
         "name": p.name,
         "description": p.description,
         "tenant_id": p.tenant_id,
         "job_count": job_count,
+        "last_activity": last_activity.isoformat() if last_activity else None,
         "created_at": p.created_at.isoformat(),
     }
 
@@ -74,16 +75,26 @@ async def list_projects(
 
     project_ids = [p.id for p in projects]
     counts = {}
+    last_activities = {}
     if project_ids:
-        count_result = await db.execute(
-            select(JobRecord.project_id, func.count(JobRecord.id))
+        stats_result = await db.execute(
+            select(
+                JobRecord.project_id,
+                func.count(JobRecord.id),
+                func.max(JobRecord.created_at),
+            )
             .where(JobRecord.project_id.in_(project_ids))
             .group_by(JobRecord.project_id)
         )
-        counts = dict(count_result.all())
+        for pid, cnt, last_at in stats_result.all():
+            counts[pid] = cnt
+            last_activities[pid] = last_at
 
     return {
-        "projects": [_project_dict(p, counts.get(p.id, 0)) for p in projects]
+        "projects": [
+            _project_dict(p, counts.get(p.id, 0), last_activities.get(p.id))
+            for p in projects
+        ]
     }
 
 

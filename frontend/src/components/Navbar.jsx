@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 
 function TenantSwitcher() {
   const { user, switchTenant, clearTenant } = useAuth();
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
@@ -41,7 +42,7 @@ function TenantSwitcher() {
       {open && (
         <div className="absolute right-0 top-full mt-1 w-56 bg-white border border-gray-200 rounded-md shadow-lg z-50">
           <button
-            onClick={() => { clearTenant(); setOpen(false); }}
+            onClick={async () => { await clearTenant(); setOpen(false); navigate("/"); }}
             className={`block w-full text-left px-4 py-2 text-sm hover:bg-gray-50 ${!user.active_tenant_id ? "font-semibold text-blue-600" : "text-gray-700"}`}
           >
             Personal
@@ -50,7 +51,7 @@ function TenantSwitcher() {
           {user.tenants.map((t) => (
             <button
               key={t.id}
-              onClick={() => { switchTenant(t.id); setOpen(false); }}
+              onClick={async () => { await switchTenant(t.id); setOpen(false); navigate("/"); }}
               className={`block w-full text-left px-4 py-2 text-sm hover:bg-gray-50 ${user.active_tenant_id === t.id ? "font-semibold text-blue-600" : "text-gray-700"}`}
             >
               {t.name}
