@@ -1,6 +1,7 @@
 import { useState } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
+import ClipEditor from "./ClipEditor";
 import { updateClip, reCaptionClip } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
@@ -23,12 +24,13 @@ const PLATFORM_POST_STYLES = {
   tiktok: "bg-gray-900 hover:bg-black text-white",
 };
 
-export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect }) {
+export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect, onClipUpdated }) {
   const [copiedPlatform, setCopiedPlatform] = useState(null);
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(clip.title);
   const [editDesc, setEditDesc] = useState(clip.description);
   const [showCaption, setShowCaption] = useState(false);
+  const [showEditor, setShowEditor] = useState(false);
   const [reCaptioning, setReCaptioning] = useState(false);
   const [reCaptioned, setReCaptioned] = useState(false);
 
@@ -57,6 +59,11 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
     clip.title = editTitle;
     clip.description = editDesc;
     setEditing(false);
+  };
+
+  const handleEditorSave = () => {
+    setShowEditor(false);
+    if (onClipUpdated) onClipUpdated();
   };
 
   return (
@@ -166,8 +173,14 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             })}
           </div>
 
-          {/* Re-caption & Caption suggestion */}
+          {/* Re-caption, Edit clip & Caption suggestion */}
           <div className="mt-3 flex items-center gap-3">
+            <button
+              onClick={() => setShowEditor(!showEditor)}
+              className="text-xs text-blue-600 hover:text-blue-700"
+            >
+              {showEditor ? "Close editor" : "Edit clip"}
+            </button>
             <button
               onClick={async () => {
                 setReCaptioning(true);
@@ -197,6 +210,17 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           {showCaption && <CaptionSuggestion clipId={clip.id} />}
         </div>
       </div>
+
+      {/* Clip Editor (expanded below card) */}
+      {showEditor && (
+        <div className="px-4 pb-4">
+          <ClipEditor
+            clip={{ ...clip, job_id: jobId }}
+            onSave={handleEditorSave}
+            onClose={() => setShowEditor(false)}
+          />
+        </div>
+      )}
     </div>
   );
 }
