@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Project Does
 
-Regato takes long-form video (YouTube URL or file upload) and uses AI to generate short-form clips for Instagram Reels, YouTube Shorts, and TikTok. It transcribes audio locally with Whisper, uses OpenAI to identify engaging segments, then extracts/crops/captions/exports clips.
+RegaMoment takes long-form video (YouTube URL or file upload) and uses AI to generate short-form clips for Instagram Reels, YouTube Shorts, and TikTok. It transcribes audio locally with Whisper, uses OpenAI to identify engaging segments, then extracts/crops/captions/exports clips.
 
 ## Development Commands
 

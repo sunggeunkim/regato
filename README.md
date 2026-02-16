@@ -1,4 +1,4 @@
-# Regato
+# RegaMoment
 
 Turn long-form videos into viral short-form clips for Instagram Reels, YouTube Shorts, and TikTok — powered by AI.
 
@@ -60,7 +60,7 @@ fc-list :lang=ko -f "%{family}\n"
 
 ```bash
 # 1. Clone and configure
-git clone <repo-url> && cd regato
+git clone <repo-url> && cd regamoment
 cp .env.example backend/.env
 # Edit backend/.env and set OPENAI_API_KEY
 

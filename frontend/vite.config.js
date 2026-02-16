@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     host: "0.0.0.0",
-    allowedHosts: [".ngrok-free.app", ".ngrok.io", ".trycloudflare.com"],
+    allowedHosts: ["regamoment.com"],
     proxy: {
       "/api": "http://localhost:8000",
     },

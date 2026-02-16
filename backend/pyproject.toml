@@ -1,7 +1,7 @@
 [project]
-name = "regato"
+name = "regamoment"
 version = "0.1.0"
-description = "Turn long videos into viral short-form clips with AI"
+description = "RegaMoment - Turn long videos into viral short-form clips with AI"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
