@@ -173,7 +173,7 @@ async def create_job_endpoint(
 
     # Handle prompt version (only for AI mode)
     prompt_version_id = None
-    if mode == "ai" and system_prompt is not None:
+    if mode in ("ai", "scene") and system_prompt is not None:
         min_dur = min_clip_duration or 15
         max_dur = max_clip_duration or 60
         if min_dur >= max_dur:
@@ -241,7 +241,7 @@ async def create_job_endpoint(
         mode=mode,
         prompt_version_id=prompt_version_id,
         manual_segments=manual_segments if mode == "manual" else None,
-        user_prompt=user_prompt if mode == "ai" else None,
+        user_prompt=user_prompt if mode in ("ai", "scene") else None,
         caption_style=caption_style,
         audio_config=audio_config,
         overlay_config=overlay_config,
@@ -527,14 +527,15 @@ async def detect_scenes_endpoint(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
+    method = body.get("method", "adaptive")
+    if method not in ("adaptive", "content"):
+        raise HTTPException(status_code=400, detail="method must be 'adaptive' or 'content'")
+
     video_path = settings.data_dir / "jobs" / job_id / "source.mp4"
     r2_download_if_missing(f"jobs/{job_id}/source.mp4", video_path)
     if not video_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
-    method = body.get("method", "adaptive")
-    if method not in ("adaptive", "content"):
-        raise HTTPException(status_code=400, detail="method must be 'adaptive' or 'content'")
 
     threshold = body.get("threshold")
     min_scene_len = body.get("min_scene_len", 15)
