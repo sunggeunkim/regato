@@ -68,7 +68,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Shorts Creator", lifespan=lifespan)
+app = FastAPI(title="Regato", lifespan=lifespan)
 
 app.add_middleware(SessionMiddleware, secret_key=settings.session_secret_key)
 app.add_middleware(

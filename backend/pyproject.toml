@@ -1,5 +1,5 @@
 [project]
-name = "shorts-creator"
+name = "regato"
 version = "0.1.0"
 description = "Turn long videos into viral short-form clips with AI"
 requires-python = ">=3.11"

@@ -1293,7 +1293,7 @@ wheels = [
 ]
 
 [[package]]
-name = "shorts-creator"
+name = "regato"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

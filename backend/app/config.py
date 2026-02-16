@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     port: int = 8000
 
     # Database
-    database_url: str = "postgresql+asyncpg://localhost:5432/shorts_creator"
+    database_url: str = "postgresql+asyncpg://localhost:5432/regato"
 
     # Google OAuth
     google_client_id: str = ""
