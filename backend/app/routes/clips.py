@@ -508,7 +508,8 @@ def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float,
     clip_words = []
     for seg in transcript_data.get("segments", []):
         for w in seg.get("words", []):
-            if w["start"] >= start_time and w["end"] <= end_time:
+            # Include word if it overlaps with the clip's time range
+            if w["end"] > start_time and w["start"] < end_time:
                 clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
 
     return clip_words
