@@ -1,0 +1,146 @@
+import { useState, useEffect, useRef } from "react";
+
+export default function WordEditorSidebar({
+  words,
+  selectedWordIndex,
+  editedWordIndices,
+  onSelectWord,
+  onEditWord,
+  loadingWords,
+  allWords,
+}) {
+  const [editingText, setEditingText] = useState("");
+  const selectedRef = useRef(null);
+
+  // Update editing text when selection changes
+  useEffect(() => {
+    if (selectedWordIndex !== null && words[selectedWordIndex]) {
+      setEditingText(words[selectedWordIndex].text);
+    }
+  }, [selectedWordIndex, words]);
+
+  // Auto-scroll to selected word
+  useEffect(() => {
+    if (selectedRef.current) {
+      selectedRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [selectedWordIndex]);
+
+  const handleSaveWord = () => {
+    if (selectedWordIndex !== null && editingText.trim()) {
+      onEditWord(selectedWordIndex, editingText.trim());
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSaveWord();
+    }
+  };
+
+  if (loadingWords) {
+    return (
+      <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4">
+        <h5 className="text-sm font-medium text-gray-700 mb-3">Word Editor</h5>
+        <div className="space-y-2">
+          {[1, 2, 3, 4, 5].map(i => (
+            <div key={i} className="h-10 bg-gray-100 rounded animate-pulse"></div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (words.length === 0) {
+    return (
+      <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4">
+        <h5 className="text-sm font-medium text-gray-700 mb-3">Word Editor</h5>
+        <p className="text-sm text-gray-500">No words in clip range. Adjust boundaries to include words.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4 flex flex-col max-h-[600px]">
+      <h5 className="text-sm font-medium text-gray-700 mb-3">
+        Word Editor ({words.length} word{words.length !== 1 ? 's' : ''})
+      </h5>
+
+      {/* Selected word editor */}
+      {selectedWordIndex !== null && words[selectedWordIndex] && (
+        <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded">
+          <div className="text-xs text-gray-500 mb-1">
+            Editing: {words[selectedWordIndex].start.toFixed(2)}s - {words[selectedWordIndex].end.toFixed(2)}s
+          </div>
+          <input
+            type="text"
+            value={editingText}
+            onChange={(e) => setEditingText(e.target.value)}
+            onKeyDown={handleKeyDown}
+            className="w-full px-2 py-1.5 text-sm border border-blue-300 rounded focus:outline-none focus:border-blue-500 mb-2"
+            placeholder="Edit word..."
+          />
+          <button
+            onClick={handleSaveWord}
+            disabled={!editingText.trim()}
+            className="w-full px-3 py-1.5 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            Save Word
+          </button>
+        </div>
+      )}
+
+      {/* Word list */}
+      <div className="flex-1 overflow-y-auto space-y-1">
+        {words.map((word, idx) => {
+          const isSelected = idx === selectedWordIndex;
+
+          // Check if this word is edited by finding it in allWords and checking editedWordIndices
+          const isEdited = allWords && Array.from(editedWordIndices).some(editedIdx => {
+            const editedWord = allWords[editedIdx];
+            return editedWord &&
+                   editedWord.start === word.start &&
+                   editedWord.end === word.end;
+          });
+
+          return (
+            <div
+              key={`${word.start}-${word.end}-${idx}`}
+              ref={isSelected ? selectedRef : null}
+              onClick={() => onSelectWord(idx)}
+              className={`p-2 rounded cursor-pointer transition-colors ${
+                isSelected
+                  ? 'bg-blue-100 border border-blue-300'
+                  : 'bg-gray-50 hover:bg-gray-100 border border-transparent'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm text-gray-900 truncate">
+                    {word.text}
+                    {isEdited && (
+                      <span className="ml-1 text-xs text-blue-600">●</span>
+                    )}
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    {word.start.toFixed(2)}s - {word.end.toFixed(2)}s
+                  </div>
+                </div>
+                <div className="text-xs text-gray-400 flex-shrink-0">
+                  #{idx + 1}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Instructions */}
+      <div className="mt-3 pt-3 border-t border-gray-200 text-xs text-gray-500">
+        <p>Click a word to select and edit it.</p>
+        <p className="mt-1">Press Enter to save changes.</p>
+      </div>
+    </div>
+  );
+}

@@ -1,11 +1,10 @@
 import { useState, useEffect } from "react";
-import { getClipTranscript, editClipTranscript, fixClipTranscriptTypos } from "../api";
+import { getClipTranscript, editClipTranscript } from "../api";
 
 export default function CaptionEditor({ clipId, onClose, onSaved }) {
   const [words, setWords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [fixing, setFixing] = useState(false);
   const [error, setError] = useState(null);
   const [editMode, setEditMode] = useState("text"); // "text" or "words"
 
@@ -42,20 +41,6 @@ export default function CaptionEditor({ clipId, onClose, onSaved }) {
       console.error(err);
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleFixTypos = async () => {
-    setFixing(true);
-    setError(null);
-    try {
-      const result = await fixClipTranscriptTypos(clipId, words);
-      setWords(result.words);
-    } catch (err) {
-      setError("Failed to fix typos");
-      console.error(err);
-    } finally {
-      setFixing(false);
     }
   };
 
@@ -225,14 +210,6 @@ export default function CaptionEditor({ clipId, onClose, onSaved }) {
               className="px-4 py-2 text-gray-600 hover:text-gray-800 transition-colors"
             >
               Cancel
-            </button>
-            <button
-              onClick={handleFixTypos}
-              disabled={fixing || words.length === 0}
-              className="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              title="Use AI to fix typos and transcription errors"
-            >
-              {fixing ? "Fixing..." : "Fix Typos"}
             </button>
             <button
               onClick={handleSave}

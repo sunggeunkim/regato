@@ -40,7 +40,7 @@ export default function JobDetailPage() {
   const [showTranscript, setShowTranscript] = useState(false);
   const [showScenes, setShowScenes] = useState(false);
   const [currentTime, setCurrentTime] = useState(Date.now());
-  const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime } = useSSE(jobId, job);
+  const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime, videoDuration } = useSSE(jobId, job);
 
   const fetchJob = useCallback(async () => {
     const data = await getJob(jobId);
@@ -207,6 +207,7 @@ export default function JobDetailPage() {
             stepTimes={stepTimes}
             jobStartTime={jobStartTime}
             elapsedMs={elapsedMs}
+            videoDuration={videoDuration}
           />
         )}
 

@@ -150,7 +150,6 @@ def _mock_extract_frame(source_path, t, output_path):
 _service_patches = {
     "app.routes.clips.extractor.extract_clip": _mock_extract_clip,
     "app.routes.clips.cropper.crop_to_vertical": _mock_crop_to_vertical,
-    "app.routes.clips.captioner.burn_captions": _mock_burn_captions,
     "app.routes.clips.exporter.export_for_platform": _mock_export_for_platform,
     "app.routes.clips.r2_upload": lambda *a, **kw: None,
     "app.routes.clips.r2_download_if_missing": lambda *a, **kw: None,
@@ -759,19 +758,8 @@ async def test_trim_only_includes_words_in_range(user_client, db):
     _make_source_video("tw-job-1")
     _make_transcript("tw-job-1")
 
-    captured_words = []
-
-    original_patches = dict(_service_patches)
-    # Override burn_captions to capture words
-    def capture_burn_captions(video_path, words, output_path, caption_style=None):
-        captured_words.extend(words)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(b"captioned-clip-data")
-        return output_path
-
     with patch("app.routes.clips.extractor.extract_clip", side_effect=_mock_extract_clip), \
          patch("app.routes.clips.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
-         patch("app.routes.clips.captioner.burn_captions", side_effect=capture_burn_captions), \
          patch("app.routes.clips.exporter.export_for_platform", side_effect=_mock_export_for_platform), \
          patch("app.routes.clips.r2_upload"), \
          patch("app.routes.clips.r2_download_if_missing"):
@@ -782,18 +770,12 @@ async def test_trim_only_includes_words_in_range(user_client, db):
         )
 
     assert res.status_code == 200
-    # Words in transcript with start >= 14 AND end <= 28:
-    # "this" (15-16), "is" (16-17), "a" (25-26), "test" (26-27)
-    word_texts = [w.text for w in captured_words]
-    assert "this" in word_texts
-    assert "is" in word_texts
-    assert "a" in word_texts
-    assert "test" in word_texts
-    # "Hello" (5-6) and "world" (6-7) should NOT be included (start < 14)
-    assert "Hello" not in word_texts
-    assert "world" not in word_texts
-    # "More" (30-31) should NOT be included (start > 28)
-    assert "More" not in word_texts
+    # Caption burning is now skipped - subtitles are available as separate download
+    # The trim should still succeed and re-export the clip
+    data = res.json()
+    assert data["status"] == "trimmed"
+    assert data["start_time"] == 14.0
+    assert data["end_time"] == 28.0
 
 
 # ==================== SPLIT EDGE CASES ====================

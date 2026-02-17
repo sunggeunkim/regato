@@ -1,9 +1,8 @@
 import { useState } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
-import ClipEditor from "./ClipEditor";
-import CaptionEditor from "./CaptionEditor";
-import { updateClip, reCaptionClip } from "../api";
+import UnifiedClipEditor from "./UnifiedClipEditor";
+import { updateClip } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -31,10 +30,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [editTitle, setEditTitle] = useState(clip.title);
   const [editDesc, setEditDesc] = useState(clip.description);
   const [showCaption, setShowCaption] = useState(false);
-  const [showEditor, setShowEditor] = useState(false);
-  const [showCaptionEditor, setShowCaptionEditor] = useState(false);
-  const [reCaptioning, setReCaptioning] = useState(false);
-  const [reCaptioned, setReCaptioned] = useState(false);
+  const [showUnifiedEditor, setShowUnifiedEditor] = useState(false);
 
   const formatTime = (seconds) => {
     const m = Math.floor(seconds / 60);
@@ -64,7 +60,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   };
 
   const handleEditorSave = () => {
-    setShowEditor(false);
+    setShowUnifiedEditor(false);
     if (onClipUpdated) onClipUpdated();
   };
 
@@ -173,40 +169,33 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                 </div>
               );
             })}
+            {/* Captioned video download button */}
+            <a
+              href={`/api/clips/${jobId}/clip_${String(clip.index + 1).padStart(3, '0')}_captioned.mp4`}
+              download
+              className="bg-purple-50 hover:bg-purple-100 text-purple-700 text-sm px-3 py-1.5 rounded transition-colors border border-purple-200"
+              title="Download video with burned-in captions"
+            >
+              🎬 With Captions
+            </a>
+            {/* Subtitle download button */}
+            <a
+              href={`/api/clips/${clip.id}/subtitle?format=srt`}
+              download
+              className="bg-yellow-50 hover:bg-yellow-100 text-yellow-700 text-sm px-3 py-1.5 rounded transition-colors border border-yellow-200"
+              title="Download subtitle file (SRT)"
+            >
+              📝 Subtitle File
+            </a>
           </div>
 
-          {/* Re-caption, Edit clip & Caption suggestion */}
+          {/* Edit clip & Caption tools */}
           <div className="mt-3 flex items-center gap-3 flex-wrap">
             <button
-              onClick={() => setShowEditor(!showEditor)}
-              className="text-xs text-blue-600 hover:text-blue-700"
+              onClick={() => setShowUnifiedEditor(!showUnifiedEditor)}
+              className="text-xs text-blue-600 hover:text-blue-700 font-medium"
             >
-              {showEditor ? "Close editor" : "Edit clip"}
-            </button>
-            <button
-              onClick={() => setShowCaptionEditor(true)}
-              className="text-xs text-green-600 hover:text-green-700"
-            >
-              Edit captions
-            </button>
-            <button
-              onClick={async () => {
-                setReCaptioning(true);
-                setReCaptioned(false);
-                try {
-                  await reCaptionClip(clip.id, {});
-                  setReCaptioned(true);
-                  setTimeout(() => setReCaptioned(false), 3000);
-                } catch (err) {
-                  console.error("Re-caption failed:", err);
-                } finally {
-                  setReCaptioning(false);
-                }
-              }}
-              disabled={reCaptioning}
-              className="text-xs text-purple-600 hover:text-purple-700 disabled:opacity-50"
-            >
-              {reCaptioning ? "Re-captioning..." : reCaptioned ? "Re-captioned!" : "Re-caption"}
+              {showUnifiedEditor ? "Close editor" : "Edit Clip"}
             </button>
             <button
               onClick={() => setShowCaption(!showCaption)}
@@ -219,26 +208,15 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
         </div>
       </div>
 
-      {/* Clip Editor (expanded below card) */}
-      {showEditor && (
+      {/* Unified Clip Editor (expanded below card) */}
+      {showUnifiedEditor && (
         <div className="px-4 pb-4">
-          <ClipEditor
+          <UnifiedClipEditor
             clip={{ ...clip, job_id: jobId }}
             onSave={handleEditorSave}
-            onClose={() => setShowEditor(false)}
+            onClose={() => setShowUnifiedEditor(false)}
           />
         </div>
-      )}
-
-      {/* Caption Editor Modal */}
-      {showCaptionEditor && (
-        <CaptionEditor
-          clipId={clip.id}
-          onClose={() => setShowCaptionEditor(false)}
-          onSaved={() => {
-            if (onClipUpdated) onClipUpdated();
-          }}
-        />
       )}
     </div>
   );

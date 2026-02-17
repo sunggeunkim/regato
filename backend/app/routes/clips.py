@@ -17,7 +17,7 @@ from app.database import get_db
 from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
-from app.services import captioner, cropper, exporter, extractor, merger, typo_fixer
+from app.services import cropper, exporter, extractor, merger, subtitle_generator
 from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
@@ -401,36 +401,16 @@ async def trim_clip_endpoint(
     await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
     r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
 
-    # Re-caption with transcript words in new time range
-    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+    # Skip caption burning - subtitles available as separate download
 
-    clip_words = []
-    if transcript_path.exists():
-        transcript_data = json.loads(transcript_path.read_text())
-        for seg in transcript_data.get("segments", []):
-            for w in seg.get("words", []):
-                if w["start"] >= start_time and w["end"] <= end_time:
-                    clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
-
-    caption_style = None
-    if job.caption_style:
-        caption_style = json.loads(job.caption_style)
-
-    captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-    await run_in_thread(
-        captioner.burn_captions, cropped_path, clip_words, captioned_path, caption_style
-    )
-    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
-
-    # Re-export for each platform
+    # Re-export for each platform (without burning captions)
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
     exports = []
     for platform in target_platforms:
         export_filename = f"{clip_name}_{platform}.mp4"
         export_path = clips_dir / export_filename
         await run_in_thread(
-            exporter.export_for_platform, captioned_path, platform, export_path
+            exporter.export_for_platform, cropped_path, platform, export_path
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
         r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
@@ -538,37 +518,6 @@ async def get_clip_transcript(
     }
 
 
-@router.post("/clips/{clip_id}/fix-typos")
-async def fix_clip_transcript_typos(
-    clip_id: str,
-    body: dict = Body(...),
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_approved),
-):
-    """Fix typos in the provided transcript words using LLM."""
-    clip = await get_clip(db, clip_id)
-    if not clip:
-        raise HTTPException(status_code=404, detail="Clip not found")
-
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
-        raise HTTPException(status_code=404, detail="Clip not found")
-
-    words = body.get("words", [])
-    if not isinstance(words, list):
-        raise HTTPException(status_code=400, detail="words must be an array")
-
-    # Convert to Word objects
-    word_objects = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
-
-    # Fix typos using LLM
-    corrected_words = await typo_fixer.fix_transcript_typos(word_objects)
-
-    return {
-        "words": [{"text": w.text, "start": w.start, "end": w.end} for w in corrected_words]
-    }
-
-
 @router.post("/clips/{clip_id}/edit-transcript")
 async def edit_clip_transcript(
     clip_id: str,
@@ -618,29 +567,17 @@ async def edit_clip_transcript(
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video file not found")
 
-    # Convert to Word objects
-    clip_words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
+    # Skip caption burning - subtitles available as separate download
+    # The edited transcript is saved and will be used for subtitle file generation
 
-    # Determine caption style
-    caption_style = body.get("caption_style")
-    if caption_style is None and job.caption_style:
-        caption_style = json.loads(job.caption_style)
-
-    # Re-burn captions with edited transcript
-    captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-    await run_in_thread(
-        captioner.burn_captions, cropped_path, clip_words, captioned_path, caption_style
-    )
-    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
-
-    # Re-export for each platform
+    # Re-export for each platform (without burning captions)
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
     exports = []
     for platform in target_platforms:
         export_filename = f"{clip_name}_{platform}.mp4"
         export_path = clips_dir / export_filename
         await run_in_thread(
-            exporter.export_for_platform, captioned_path, platform, export_path
+            exporter.export_for_platform, cropped_path, platform, export_path
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
         r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
@@ -707,23 +644,8 @@ async def re_caption_clip(
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video file not found")
 
-    # Load transcript words (checks for clip-specific override first)
-    clip_words = _load_clip_transcript_words(job_id, clip.index, clip.start_time, clip.end_time)
-    if not clip_words:
-        raise HTTPException(status_code=400, detail="Transcript not available")
-
-    # Determine caption style (use override from body or job's original)
-    caption_style = body.get("caption_style")
-    if caption_style is None and job.caption_style:
-        caption_style = json.loads(job.caption_style)
-
-    # Re-burn captions
-    captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-    await run_in_thread(
-        captioner.burn_captions, cropped_path, clip_words, captioned_path,
-        caption_style,
-    )
-    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+    # Skip caption burning - subtitles available as separate download
+    # Note: This endpoint now just re-exports the clip without burning captions
 
     # Re-export for each platform
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
@@ -733,7 +655,7 @@ async def re_caption_clip(
         export_path = clips_dir / export_filename
         await run_in_thread(
             exporter.export_for_platform,
-            captioned_path, platform, export_path,
+            cropped_path, platform, export_path,
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
         r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
@@ -905,19 +827,7 @@ async def split_clip_endpoint(
         await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
         r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
 
-        # Caption
-        clip_words = []
-        if transcript_data:
-            for seg in transcript_data.get("segments", []):
-                for w in seg.get("words", []):
-                    if w["start"] >= h_start and w["end"] <= h_end:
-                        clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
-
-        captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-        await run_in_thread(
-            captioner.burn_captions, cropped_path, clip_words, captioned_path, caption_style
-        )
-        r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+        # Skip caption burning - subtitles available as separate download
 
         # Export
         exports_data = []
@@ -925,7 +835,7 @@ async def split_clip_endpoint(
             export_filename = f"{clip_name}_{platform}.mp4"
             export_path = clips_dir / export_filename
             await run_in_thread(
-                exporter.export_for_platform, captioned_path, platform, export_path
+                exporter.export_for_platform, cropped_path, platform, export_path
             )
             file_size = export_path.stat().st_size if export_path.exists() else 0
             r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
@@ -1082,6 +992,83 @@ def _extract_frame(source_path, t, output_path):
         ],
         check=True,
         capture_output=True,
+    )
+
+
+@router.get("/clips/{clip_id}/subtitle")
+async def download_clip_subtitle(
+    clip_id: str,
+    format: str = "srt",
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Download subtitle file for a clip in SRT or VTT format."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    # Validate format
+    format = format.lower()
+    if format not in ["srt", "vtt"]:
+        raise HTTPException(status_code=400, detail="Format must be 'srt' or 'vtt'")
+
+    # Load transcript words for this clip
+    clip_name = f"clip_{clip.index + 1:03d}"
+    job_id = clip.job_id
+
+    # Try clip-specific transcript first
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
+
+    if clip_transcript_path.exists():
+        # Use clip-specific edited transcript
+        clip_transcript_data = json.loads(clip_transcript_path.read_text())
+        words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in clip_transcript_data.get("words", [])]
+    else:
+        # Fall back to original transcript
+        transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+        r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+
+        if not transcript_path.exists():
+            raise HTTPException(status_code=404, detail="Transcript not found")
+
+        transcript_data = json.loads(transcript_path.read_text())
+        all_words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in transcript_data.get("words", [])]
+
+        # Filter words within clip time range
+        words = [w for w in all_words if clip.start_time <= w.start <= clip.end_time]
+
+        # Adjust timestamps to be relative to clip start
+        words = [
+            Word(text=w.text, start=w.start - clip.start_time, end=w.end - clip.start_time)
+            for w in words
+        ]
+
+    if not words:
+        raise HTTPException(status_code=404, detail="No transcript available for this clip")
+
+    # Generate subtitle content
+    if format == "srt":
+        content = subtitle_generator.generate_srt(words)
+        media_type = "application/x-subrip"
+        extension = "srt"
+    else:  # vtt
+        content = subtitle_generator.generate_vtt(words)
+        media_type = "text/vtt"
+        extension = "vtt"
+
+    # Create filename
+    filename = f"{clip.title or clip_name}.{extension}".replace(" ", "_")
+
+    # Return as downloadable file
+    return StreamingResponse(
+        io.BytesIO(content.encode("utf-8")),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
 
 

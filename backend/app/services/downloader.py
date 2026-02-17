@@ -5,24 +5,47 @@ import yt_dlp
 from app.event_bus import event_bus
 
 
-def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str | None]:
-    """Download a YouTube video using yt-dlp. Returns (path, video_title)."""
+def _format_bytes(bytes_val: int) -> str:
+    """Format bytes as human-readable size string."""
+    if bytes_val >= 1_073_741_824:  # 1 GB
+        return f"{bytes_val / 1_073_741_824:.1f} GB"
+    elif bytes_val >= 1_048_576:  # 1 MB
+        return f"{bytes_val / 1_048_576:.1f} MB"
+    else:
+        return f"{bytes_val / 1024:.1f} KB"
+
+
+def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str | None, int]:
+    """Download a YouTube video using yt-dlp. Returns (path, video_title, file_size_bytes)."""
 
     def progress_hook(d):
         if d["status"] == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
             downloaded = d.get("downloaded_bytes", 0)
+
+            # Enforce 1 GB size limit
+            MAX_BYTES = 1_073_741_824  # 1 GB
+            if total > MAX_BYTES:
+                raise ValueError(f"Video file size ({_format_bytes(total)}) exceeds 1 GB limit")
+            if downloaded > MAX_BYTES:
+                raise ValueError(f"Downloaded size ({_format_bytes(downloaded)}) exceeds 1 GB limit")
+
             if total > 0:
                 pct = int(downloaded / total * 100)
-                event_bus.publish(
-                    job_id,
-                    "progress",
-                    {
-                        "step": "download",
-                        "percent": pct,
-                        "message": f"Downloading... {pct}%",
-                    },
-                )
+                msg = f"Downloading... {pct}% ({_format_bytes(downloaded)} / {_format_bytes(total)})"
+            else:
+                msg = f"Downloading... ({_format_bytes(downloaded)})"
+                pct = 0
+
+            event_bus.publish(
+                job_id,
+                "progress",
+                {
+                    "step": "download",
+                    "percent": pct,
+                    "message": msg,
+                },
+            )
 
     opts = {
         "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
@@ -39,7 +62,8 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
         if info:
             video_title = info.get("title")
 
-    return output_path, video_title
+    file_size_bytes = output_path.stat().st_size if output_path.exists() else 0
+    return output_path, video_title, file_size_bytes
 
 
 def get_video_metadata(url: str) -> dict:

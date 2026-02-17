@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
     # Paths
     data_dir: Path = Path("data")
-    upload_max_size_mb: int = 2048
+    upload_max_size_mb: int = 1024  # 1 GB max for uploads and downloads
 
     # Server
     host: str = "0.0.0.0"

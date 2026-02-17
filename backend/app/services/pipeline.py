@@ -13,7 +13,7 @@ from app.event_bus import event_bus
 from app.job_repository import add_clip, get_job, update_job
 from app.models import Clip, ClipExport, ClipSuggestion, Platform
 from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, overlay as overlay_service
-from app.services import transcriber as transcriber_service, typo_fixer
+from app.services import transcriber as transcriber_service
 from app.services.storage import r2_download_if_missing, r2_upload
 from app.worker import run_in_thread, run_transcription_in_thread
 
@@ -39,6 +39,11 @@ def _check_cancelled(job_id: str):
 
 def _emit(job_id: str, event: str, data: dict):
     event_bus.publish(job_id, event, data)
+
+
+def _format_mb(bytes_val: int) -> str:
+    """Format bytes as MB string."""
+    return f"{bytes_val / (1024 * 1024):.1f} MB"
 
 
 async def _save(job_id: str, **kwargs):
@@ -151,9 +156,10 @@ async def run_pipeline(job_id: str, source: str):
             r2_download_if_missing(f"jobs/{job_id}/source.mp4", video_path)
 
             if video_path.exists():
+                file_size_bytes = video_path.stat().st_size
                 _emit(job_id, "progress", {
                     "step": "download", "percent": 100,
-                    "message": "Using existing source video (skipped download)",
+                    "message": f"Using existing source video ({_format_mb(file_size_bytes)}, skipped download)",
                 })
             else:
                 _check_cancelled(job_id)
@@ -162,7 +168,7 @@ async def run_pipeline(job_id: str, source: str):
                     "step": "download", "percent": 0,
                     "message": "Downloading video...",
                 })
-                _, video_title = await run_in_thread(
+                _, video_title, file_size_bytes = await run_in_thread(
                     downloader.download_video, source, video_path, job_id
                 )
 
@@ -178,7 +184,7 @@ async def run_pipeline(job_id: str, source: str):
 
                 _emit(job_id, "progress", {
                     "step": "download", "percent": 100,
-                    "message": "Download complete",
+                    "message": f"Download complete ({_format_mb(file_size_bytes)})",
                 })
 
         # Step 2: Transcribe (needed for captions in both modes)
@@ -195,6 +201,7 @@ async def run_pipeline(job_id: str, source: str):
             _emit(job_id, "progress", {
                 "step": "transcribe", "percent": 35,
                 "message": f"Using existing transcript (skipped transcription) - {len(transcript.segments)} segments",
+                "video_duration": transcript.duration,
             })
         else:
             await _save(job_id, status="transcribing")
@@ -210,6 +217,7 @@ async def run_pipeline(job_id: str, source: str):
             _emit(job_id, "progress", {
                 "step": "transcribe", "percent": 35,
                 "message": f"Transcription complete ({len(transcript.segments)} segments)",
+                "video_duration": transcript.duration,
             })
 
         # Step 3: Analyze or use manual/scene segments
@@ -333,41 +341,35 @@ async def run_pipeline(job_id: str, source: str):
             )
             r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
 
-            # Burn captions (skip if disabled)
+            # Generate captioned version (optional burn-in for download)
             captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-            captions_disabled = caption_style and caption_style.get("disabled")
-            if captions_disabled:
-                _emit(job_id, "progress", {
-                    "step": "caption",
-                    "percent": int(base_progress + 10),
-                    "message": f"Skipping captions for clip {clip_num} (disabled)...",
-                })
-                await run_in_thread(
-                    subprocess.run,
-                    ["ffmpeg", "-y", "-i", str(cropped_path), "-c", "copy", str(captioned_path)],
-                    check=True, capture_output=True,
-                )
-            else:
+            caption_enabled = not (caption_style and caption_style.get("disabled"))
+
+            if caption_enabled:
                 await _save(job_id, status="captioning")
                 _emit(job_id, "progress", {
                     "step": "caption",
                     "percent": int(base_progress + 10),
-                    "message": f"Adding captions to clip {clip_num}...",
+                    "message": f"Generating captioned version of clip {clip_num}...",
                 })
                 clip_words = transcript.get_words_in_range(
                     suggestion.start_time, suggestion.end_time
                 )
-                # Fix typos in transcript using LLM
-                clip_words = await typo_fixer.fix_transcript_typos(clip_words)
                 await run_in_thread(
                     captioner.burn_captions, cropped_path, clip_words, captioned_path,
                     caption_style,
                 )
-
-            r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+                r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+            else:
+                _emit(job_id, "progress", {
+                    "step": "caption",
+                    "percent": int(base_progress + 10),
+                    "message": f"Skipping caption burn-in for clip {clip_num} (disabled)...",
+                })
 
             # Mix background music (if configured)
-            export_source = captioned_path
+            # Note: We mix audio into the CLEAN version, not the captioned version
+            export_source = cropped_path
             if audio_config and audio_config.get("audio_track_id"):
                 audio_track_path = await _resolve_audio_track(audio_config["audio_track_id"])
                 if audio_track_path and audio_track_path.exists():
@@ -379,7 +381,7 @@ async def run_pipeline(job_id: str, source: str):
                     mixed_path = clips_dir / f"{clip_name}_mixed.mp4"
                     await run_in_thread(
                         audio_mixer.mix_audio,
-                        captioned_path,
+                        cropped_path,
                         audio_track_path,
                         mixed_path,
                         audio_config.get("volume", 0.15),

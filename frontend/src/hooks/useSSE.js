@@ -1,6 +1,16 @@
 import { useState, useEffect, useRef } from "react";
 import { subscribeToJob } from "../api";
 
+const STATUS_TO_STEP = {
+  downloading: "download",
+  transcribing: "transcribe",
+  analyzing: "analyze",
+  extracting: "extract",
+  cropping: "crop",
+  captioning: "caption",
+  exporting: "export",
+};
+
 export function useSSE(jobId, job = null) {
   const [progress, setProgress] = useState(null);
   const [clips, setClips] = useState([]);
@@ -8,6 +18,7 @@ export function useSSE(jobId, job = null) {
   const [error, setError] = useState(null);
   const [stepTimes, setStepTimes] = useState({});
   const [jobStartTime, setJobStartTime] = useState(null);
+  const [videoDuration, setVideoDuration] = useState(null);
   const lastStepRef = useRef(null);
 
   useEffect(() => {
@@ -22,6 +33,7 @@ export function useSSE(jobId, job = null) {
       setError(null);
       setStepTimes({});
       setJobStartTime(null);
+      setVideoDuration(null);
       lastStepRef.current = null;
       return;
     }
@@ -32,7 +44,19 @@ export function useSSE(jobId, job = null) {
     setError(null);
     setStepTimes({});
     setJobStartTime(null);
+    setVideoDuration(null);
     lastStepRef.current = null;
+
+    // Initialize stepTimes from job status if job is already running
+    if (job && !["complete", "failed", "cancelled"].includes(job.status)) {
+      const currentStep = STATUS_TO_STEP[job.status];
+      if (currentStep) {
+        const now = Date.now();
+        setStepTimes({ [currentStep]: { start: now, end: null } });
+        setJobStartTime(job.started_at ? new Date(job.started_at).getTime() : now);
+        lastStepRef.current = currentStep;
+      }
+    }
 
     const es = subscribeToJob(jobId, (event, data) => {
       switch (event) {
@@ -42,6 +66,11 @@ export function useSSE(jobId, job = null) {
 
           // Track job start time
           setJobStartTime((prev) => prev || now);
+
+          // Capture video duration if provided
+          if (data.video_duration) {
+            setVideoDuration(data.video_duration);
+          }
 
           // Track step transitions
           if (data.step && data.step !== lastStepRef.current) {
@@ -89,5 +118,5 @@ export function useSSE(jobId, job = null) {
     return () => es.close();
   }, [jobId, job?.status]);
 
-  return { progress, clips, status, error, stepTimes, jobStartTime };
+  return { progress, clips, status, error, stepTimes, jobStartTime, videoDuration };
 }

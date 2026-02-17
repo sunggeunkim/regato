@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 
 const STEPS = [
   { key: "download", label: "Download" },
@@ -9,6 +9,34 @@ const STEPS = [
   { key: "caption", label: "Caption" },
   { key: "export", label: "Export" },
 ];
+
+// Base estimates (in ms) when video duration is unknown
+const BASE_ESTIMATES = {
+  download: 30000,      // 30 seconds
+  transcribe: 120000,   // 2 minutes fallback
+  analyze: 20000,       // 20 seconds (OpenAI API)
+  extract: 15000,       // 15 seconds
+  crop: 20000,          // 20 seconds
+  caption: 15000,       // 15 seconds
+  export: 10000,        // 10 seconds
+};
+
+// Calculate estimates based on video duration (in seconds)
+function getStepEstimates(videoDurationSec) {
+  if (!videoDurationSec) return BASE_ESTIMATES;
+
+  const durationMs = videoDurationSec * 1000;
+
+  return {
+    download: Math.max(10000, durationMs * 0.05),  // ~5% of duration, min 10s
+    transcribe: durationMs * 0.3,                   // ~30% of duration (Whisper on CPU)
+    analyze: 20000,                                 // Fixed - API call
+    extract: durationMs * 0.1,                      // ~10% of duration
+    crop: durationMs * 0.15,                        // ~15% of duration (face detection)
+    caption: durationMs * 0.1,                      // ~10% of duration
+    export: durationMs * 0.05,                      // ~5% of duration
+  };
+}
 
 function formatDuration(ms) {
   const totalSec = Math.floor(ms / 1000);
@@ -29,12 +57,52 @@ function LiveTimer({ startTime }) {
   return <span>{formatDuration(elapsed)}</span>;
 }
 
-export default function JobProgress({ progress, stepTimes = {}, jobStartTime = null, elapsedMs = null }) {
+export default function JobProgress({ progress, stepTimes = {}, jobStartTime = null, elapsedMs = null, videoDuration = null }) {
   const currentStep = progress?.step || "download";
   const percent = progress?.percent || 0;
   const message = progress?.message || "Starting...";
 
   const currentIdx = STEPS.findIndex((s) => s.key === currentStep);
+
+  const [estimatedPercent, setEstimatedPercent] = useState(0);
+
+  // Calculate step estimates based on video duration
+  const stepEstimates = useMemo(() => {
+    return getStepEstimates(videoDuration);
+  }, [videoDuration]);
+
+  // Update estimated progress every 100ms
+  useEffect(() => {
+    if (!progress?.step) return;
+
+    const stepStart = stepTimes[progress.step]?.start;
+    if (!stepStart) return;
+
+    const estimatedDuration = stepEstimates[progress.step] || 30000;
+
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - stepStart;
+      const estimated = Math.min((elapsed / estimatedDuration) * 100, 95);
+      setEstimatedPercent(estimated);
+    }, 100); // Update every 100ms for smooth animation
+
+    return () => clearInterval(interval);
+  }, [progress?.step, stepTimes, stepEstimates]);
+
+  // Reset when step changes
+  useEffect(() => {
+    setEstimatedPercent(0);
+  }, [progress?.step]);
+
+  // Jump to 100% when backend confirms completion
+  useEffect(() => {
+    if (progress?.percent >= 100) {
+      setEstimatedPercent(100);
+    }
+  }, [progress?.percent]);
+
+  // Use the higher of backend percent or estimated percent
+  const displayPercent = Math.max(progress?.percent || 0, estimatedPercent);
 
   return (
     <div className="mt-8 bg-white border border-gray-200 rounded-lg p-6">
@@ -93,8 +161,8 @@ export default function JobProgress({ progress, stepTimes = {}, jobStartTime = n
       {/* Progress bar */}
       <div className="w-full bg-gray-200 rounded-full h-2 mb-3">
         <div
-          className="bg-blue-600 h-2 rounded-full transition-all duration-500"
-          style={{ width: `${percent}%` }}
+          className="bg-blue-600 h-2 rounded-full transition-all duration-300"
+          style={{ width: `${displayPercent}%` }}
         />
       </div>
 

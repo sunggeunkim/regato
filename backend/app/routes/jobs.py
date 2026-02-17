@@ -190,27 +190,43 @@ async def create_job_endpoint(
                 detail="min_clip_duration must be less than max_clip_duration",
             )
 
-        # Auto-create a new prompt version
-        from sqlalchemy import func as sa_func
-        result = await db.execute(
-            select(sa_func.coalesce(sa_func.max(PromptVersion.version), 0)).where(
-                PromptVersion.project_id == project_id
-            )
+        # Check if an identical prompt version already exists
+        existing_pv_result = await db.execute(
+            select(PromptVersion).where(
+                PromptVersion.project_id == project_id,
+                PromptVersion.system_prompt == system_prompt,
+                PromptVersion.user_prompt == (user_prompt or None),
+                PromptVersion.min_clip_duration == min_dur,
+                PromptVersion.max_clip_duration == max_dur,
+            ).order_by(PromptVersion.version.desc()).limit(1)
         )
-        current_max = result.scalar()
+        existing_pv = existing_pv_result.scalar_one_or_none()
 
-        pv = PromptVersion(
-            project_id=project_id,
-            user_id=user.id,
-            version=current_max + 1,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            min_clip_duration=min_dur,
-            max_clip_duration=max_dur,
-        )
-        db.add(pv)
-        await db.flush()
-        prompt_version_id = pv.id
+        if existing_pv:
+            # Reuse existing prompt version
+            prompt_version_id = existing_pv.id
+        else:
+            # Create a new prompt version only if it doesn't exist
+            from sqlalchemy import func as sa_func
+            result = await db.execute(
+                select(sa_func.coalesce(sa_func.max(PromptVersion.version), 0)).where(
+                    PromptVersion.project_id == project_id
+                )
+            )
+            current_max = result.scalar()
+
+            pv = PromptVersion(
+                project_id=project_id,
+                user_id=user.id,
+                version=current_max + 1,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                min_clip_duration=min_dur,
+                max_clip_duration=max_dur,
+            )
+            db.add(pv)
+            await db.flush()
+            prompt_version_id = pv.id
 
     job_id = str(uuid.uuid4())
     job_dir = settings.data_dir / "jobs" / job_id
@@ -227,9 +243,27 @@ async def create_job_endpoint(
         source_url = None
         source_filename = file.filename
         video_path = job_dir / "source.mp4"
+
+        # Stream file to disk while enforcing size limit
+        MAX_UPLOAD_BYTES = settings.upload_max_size_mb * 1024 * 1024
+        total_written = 0
+        CHUNK_SIZE = 1024 * 1024  # 1 MB chunks
+
         with open(video_path, "wb") as f:
-            content = await file.read()
-            f.write(content)
+            while True:
+                chunk = await file.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > MAX_UPLOAD_BYTES:
+                    # Clean up partial file
+                    video_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds {settings.upload_max_size_mb} MB limit"
+                    )
+                f.write(chunk)
+
         r2_upload(video_path, f"jobs/{job_id}/source.mp4")
         source = str(video_path)
 
