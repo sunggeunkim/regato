@@ -6,17 +6,63 @@ from app.models import Word
 
 def _pick_font() -> str:
     """Pick a font that supports CJK characters, falling back to Arial."""
+    # Priority list of Korean fonts (most common/reliable first)
+    korean_fonts = [
+        "Noto Sans KR",
+        "Noto Serif KR",
+        "Nanum Gothic",
+        "Nanum Myeongjo",
+        "Nanum Pen Script",
+        "Nanum Brush Script",
+        "Nanum Gothic Coding",
+        "Malgun Gothic",
+        "NanumGothic",
+        "Gulim",
+        "Dotum",
+        "Batang",
+        "Gungsuh",
+        "Black Han Sans",
+        "Do Hyeon",
+        "Jua",
+        "Gamja Flower",
+        "Cute Font",
+        "Dokdo",
+        "East Sea Dokdo",
+        "Gothic A1",
+        "Gugi",
+        "Hi Melody",
+        "Kirang Haerang",
+        "Poor Story",
+        "Single Day",
+        "Song Myung",
+        "Stylish",
+        "Sunflower",
+        "Yeon Sung",
+        "UnDotum",
+    ]
+
     try:
         result = subprocess.run(
             ["fc-list", ":lang=ko", "-f", "%{family}\n"],
             capture_output=True, text=True, timeout=5,
         )
+        available_fonts = set()
         for line in result.stdout.strip().splitlines():
             family = line.split(",")[0].strip()
             if family:
-                return family
+                available_fonts.add(family)
+
+        # Prefer our known Korean fonts in order
+        for font in korean_fonts:
+            if font in available_fonts:
+                return font
+
+        # Return first available Korean font
+        if available_fonts:
+            return next(iter(available_fonts))
     except (subprocess.SubprocessError, FileNotFoundError):
         pass
+
     return "Arial"
 
 
@@ -65,7 +111,27 @@ def _generate_ass_file(
     primary_color = _hex_to_ass_color(style.get("font_color", "#FFFFFF"))
     secondary_color = "&H0000FFFF"
     outline_color = "&H00000000"
-    back_color = "&H80000000"
+
+    # Background color with opacity
+    bg_hex = style.get("background_color", "#000000")
+    bg_opacity = style.get("background_opacity", 0.8)
+
+    # Convert background color to ASS format with opacity
+    # ASS opacity is inverted: 00 = opaque, FF = transparent
+    # So we need to convert opacity (0.0-1.0) to ASS alpha (FF-00)
+    if bg_hex == "#00000000" or bg_opacity == 0:
+        # Fully transparent
+        back_color = "&H00000000"
+    else:
+        # Convert hex color and apply opacity
+        bg_hex_clean = bg_hex.lstrip("#")
+        if len(bg_hex_clean) >= 6:
+            r, g, b = int(bg_hex_clean[0:2], 16), int(bg_hex_clean[2:4], 16), int(bg_hex_clean[4:6], 16)
+            # ASS alpha: 00 = opaque, FF = transparent
+            ass_alpha = int((1.0 - bg_opacity) * 255)
+            back_color = f"&H{ass_alpha:02X}{b:02X}{g:02X}{r:02X}"
+        else:
+            back_color = "&H80000000"  # Default semi-transparent black
 
     # Outline / Shadow
     outline_style_name = style.get("outline_style", "both")

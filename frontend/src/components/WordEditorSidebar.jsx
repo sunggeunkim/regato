@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from "react";
 export default function WordEditorSidebar({
   words,
   selectedWordIndex,
+  currentWordIndex,
   editedWordIndices,
   onSelectWord,
   onEditWord,
@@ -11,6 +12,16 @@ export default function WordEditorSidebar({
 }) {
   const [editingText, setEditingText] = useState("");
   const selectedRef = useRef(null);
+  const currentRef = useRef(null);
+
+  // Debug: Log when words prop changes
+  useEffect(() => {
+    console.log('📋 WordEditorSidebar received:', words.length, 'words');
+    if (words.length > 0) {
+      console.log('📋 First word:', words[0].text, 'at', words[0].start);
+      console.log('📋 Last word:', words[words.length - 1].text, 'at', words[words.length - 1].start);
+    }
+  }, [words]);
 
   // Update editing text when selection changes
   useEffect(() => {
@@ -25,6 +36,15 @@ export default function WordEditorSidebar({
       selectedRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }, [selectedWordIndex]);
+
+  // Auto-scroll to current word (as video plays)
+  useEffect(() => {
+    if (currentRef.current && currentWordIndex !== selectedWordIndex) {
+      // Only auto-scroll current word if it's different from selected
+      // This prevents fighting between user selection and playback
+      currentRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [currentWordIndex, selectedWordIndex]);
 
   const handleSaveWord = () => {
     if (selectedWordIndex !== null && editingText.trim()) {
@@ -95,6 +115,7 @@ export default function WordEditorSidebar({
       <div className="flex-1 overflow-y-auto space-y-1">
         {words.map((word, idx) => {
           const isSelected = idx === selectedWordIndex;
+          const isCurrent = idx === currentWordIndex;
 
           // Check if this word is edited by finding it in allWords and checking editedWordIndices
           const isEdited = allWords && Array.from(editedWordIndices).some(editedIdx => {
@@ -104,16 +125,22 @@ export default function WordEditorSidebar({
                    editedWord.end === word.end;
           });
 
+          // Determine styling based on state priority: selected > current > default
+          let className = 'p-2 rounded cursor-pointer transition-colors ';
+          if (isSelected) {
+            className += 'bg-blue-100 border border-blue-300';
+          } else if (isCurrent) {
+            className += 'bg-yellow-50 border border-yellow-300';
+          } else {
+            className += 'bg-gray-50 hover:bg-gray-100 border border-transparent';
+          }
+
           return (
             <div
               key={`${word.start}-${word.end}-${idx}`}
-              ref={isSelected ? selectedRef : null}
+              ref={isSelected ? selectedRef : isCurrent ? currentRef : null}
               onClick={() => onSelectWord(idx)}
-              className={`p-2 rounded cursor-pointer transition-colors ${
-                isSelected
-                  ? 'bg-blue-100 border border-blue-300'
-                  : 'bg-gray-50 hover:bg-gray-100 border border-transparent'
-              }`}
+              className={className}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex-1 min-w-0">
@@ -140,6 +167,16 @@ export default function WordEditorSidebar({
       <div className="mt-3 pt-3 border-t border-gray-200 text-xs text-gray-500">
         <p>Click a word to select and edit it.</p>
         <p className="mt-1">Press Enter to save changes.</p>
+        <div className="mt-2 flex items-center gap-3">
+          <div className="flex items-center gap-1">
+            <div className="w-3 h-3 bg-yellow-50 border border-yellow-300 rounded"></div>
+            <span>Playing</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <div className="w-3 h-3 bg-blue-100 border border-blue-300 rounded"></div>
+            <span>Selected</span>
+          </div>
+        </div>
       </div>
     </div>
   );

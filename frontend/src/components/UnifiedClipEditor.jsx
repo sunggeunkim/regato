@@ -3,7 +3,8 @@ import Timeline from "./Timeline";
 import ThumbnailStrip from "./ThumbnailStrip";
 import WordTimeline from "./WordTimeline";
 import WordEditorSidebar from "./WordEditorSidebar";
-import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript } from "../api";
+import CaptionStyleEditor from "./CaptionStyleEditor";
+import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
 
 // Utility functions from ClipEditor
 function formatTimeInput(s) {
@@ -46,11 +47,23 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Word editing
   const [selectedWordIndex, setSelectedWordIndex] = useState(null);
   const [editedWordIndices, setEditedWordIndices] = useState(new Set());
+  const [inlineEditingWordIndex, setInlineEditingWordIndex] = useState(null);
+  const [inlineEditText, setInlineEditText] = useState("");
+
+  // Caption style
+  const [captionStyle, setCaptionStyle] = useState(null); // Current style being edited
+  const [originalCaptionStyle, setOriginalCaptionStyle] = useState(null); // Original style loaded
+  const [captionStyleExpanded, setCaptionStyleExpanded] = useState(false);
+  const [isLoadingStyle, setIsLoadingStyle] = useState(true);
+  const [captionStyleSource, setCaptionStyleSource] = useState(null); // "clip" or "job"
 
   // UI state
   const [isApplying, setIsApplying] = useState(false);
   const [error, setError] = useState(null);
   const [sourceAvailable, setSourceAvailable] = useState(true);
+
+  // Version naming
+  const [versionName, setVersionName] = useState("");
 
   const clipDuration = clip.duration;
   const sourceVideoUrl = getSourceVideoUrl(clip.job_id);
@@ -77,28 +90,47 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     return () => { cancelled = true; };
   }, [sourceVideoUrl]);
 
-  // Load transcript on mount
+  // Load transcript and caption style on mount
   useEffect(() => {
+    console.log('🎬 UnifiedClipEditor mounted, clip.id:', clip.id, 'job_id:', clip.job_id);
     loadTranscript();
+    loadCaptionStyle();
   }, [clip.id]);
 
   const loadTranscript = async () => {
+    console.log('🔄 loadTranscript called for clip:', clip.id, 'job:', clip.job_id);
     setLoadingWords(true);
     setWordsError(null);
     try {
-      // Try loading clip-specific transcript first (if user has edited it)
-      let allWords = [];
+      // Always load full job transcript for context window
+      console.log('📝 Loading full job transcript for job:', clip.job_id);
+      const jobData = await getTranscript(clip.job_id);
+
+      // Extract all words from all segments
+      let allWords = jobData.segments?.flatMap(seg => seg.words || []) || [];
+      console.log('📝 Full job transcript loaded:', allWords.length, 'total words');
+
+      // Try loading clip-specific transcript to overlay any edits
       try {
+        console.log('📝 Checking for clip-specific transcript edits...');
         const clipData = await getClipTranscript(clip.id);
-        allWords = clipData.words || [];
-        console.log('📝 Loaded clip-specific transcript:', allWords.length, 'words');
-      } catch {
-        // If clip transcript doesn't exist, load full job transcript
-        console.log('📝 Loading full job transcript for job:', clip.job_id);
-        const jobData = await getTranscript(clip.job_id);
-        // Extract all words from all segments
-        allWords = jobData.segments?.flatMap(seg => seg.words || []) || [];
-        console.log('📝 Full job transcript loaded:', allWords.length, 'total words');
+        const editedWords = clipData.words || [];
+        console.log('📝 Found clip-specific edits:', editedWords.length, 'words');
+
+        // Merge edited words into full transcript by matching timestamps
+        if (editedWords.length > 0) {
+          const editedMap = new Map(
+            editedWords.map(w => [`${w.start}-${w.end}`, w])
+          );
+          allWords = allWords.map(w => {
+            const key = `${w.start}-${w.end}`;
+            return editedMap.has(key) ? editedMap.get(key) : w;
+          });
+          console.log('📝 Merged edits into full transcript');
+        }
+      } catch (clipErr) {
+        // No clip-specific transcript, use full transcript as-is
+        console.log('📝 No clip-specific edits (expected):', clipErr.message);
       }
 
       // Filter words to context window (±30s around clip)
@@ -110,12 +142,59 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       console.log('📝 Words in context:', contextWords.length);
       console.log('📝 Clip boundaries:', clip.start_time, '-', clip.end_time);
 
+      // Debug: Check first few words structure
+      if (contextWords.length > 0) {
+        console.log('📝 First 3 context words:', contextWords.slice(0, 3).map(w => ({
+          text: w.text,
+          start: w.start,
+          end: w.end,
+          hasText: !!w.text,
+          textType: typeof w.text,
+          textLength: w.text?.length
+        })));
+      }
+
+      console.log('✅ Setting words state with', contextWords.length, 'words');
       setWords(contextWords);
     } catch (err) {
+      console.error('❌ loadTranscript error:', err);
       setWordsError(err.message || "Failed to load transcript");
-      console.error('Failed to load transcript:', err);
     } finally {
+      console.log('🏁 loadTranscript finished, loadingWords=false');
       setLoadingWords(false);
+    }
+  };
+
+  const loadCaptionStyle = async () => {
+    console.log('🎨 Loading caption style for clip:', clip.id);
+    setIsLoadingStyle(true);
+    try {
+      // API returns { style, source }
+      const { style, source } = await getClipCaptionStyle(clip.id);
+      console.log('🎨 Loaded caption style:', style, 'source:', source);
+
+      // Store both original and current for change detection
+      setOriginalCaptionStyle(style);
+      setCaptionStyle(style);
+      setCaptionStyleSource(source); // "clip" or "job"
+    } catch (err) {
+      // No caption style configured - initialize with default
+      console.log('🎨 No caption style found, initializing with default:', err.message);
+      const defaultStyle = {
+        font_family: "auto",
+        font_size: "medium",
+        font_color: "#FFFFFF",
+        outline_style: "both",
+        position: "bottom",
+        animation: "karaoke",
+        background_color: "#000000",
+        background_opacity: 0.8,
+      };
+      setOriginalCaptionStyle(null); // No original style
+      setCaptionStyle(defaultStyle); // Allow editing from default
+      setCaptionStyleSource(null);
+    } finally {
+      setIsLoadingStyle(false);
     }
   };
 
@@ -123,6 +202,14 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const activeWords = useMemo(() => {
     const active = words.filter(w => w.end > trimStart && w.start < trimEnd);
     console.log('🎯 Active words updated:', active.length, 'words between', trimStart, '-', trimEnd);
+    if (active.length > 0) {
+      console.log('🎯 First active word:', {
+        text: active[0].text,
+        start: active[0].start,
+        end: active[0].end,
+        fullObject: active[0]
+      });
+    }
     return active;
   }, [words, trimStart, trimEnd]);
 
@@ -150,7 +237,11 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Change detection
   const boundariesChanged = trimStart !== clip.start_time || trimEnd !== clip.end_time;
   const wordsChanged = editedWordIndices.size > 0;
-  const hasChanges = boundariesChanged || wordsChanged;
+  const captionStyleChanged = captionStyle !== null && (
+    originalCaptionStyle === null || // New style being created
+    JSON.stringify(captionStyle) !== JSON.stringify(originalCaptionStyle)
+  );
+  const hasChanges = boundariesChanged || wordsChanged || captionStyleChanged;
 
   // Video event handlers
   const handleTimeUpdate = useCallback(() => {
@@ -173,16 +264,16 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     return () => video.removeEventListener("timeupdate", onUpdate);
   }, [trimEnd]);
 
-  // Set initial video time to context start
+  // Set initial video time to clip start (not context start)
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const onLoaded = () => {
-      video.currentTime = contextStart;
+      video.currentTime = clip.start_time; // Start from clip beginning, not context window
     };
     video.addEventListener("loadedmetadata", onLoaded);
     return () => video.removeEventListener("loadedmetadata", onLoaded);
-  }, [contextStart]);
+  }, [clip.start_time]);
 
   const handleSeek = useCallback(
     (absoluteTime) => {
@@ -222,6 +313,27 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     }
   }, [activeWords, words]);
 
+  const handleWordDoubleClick = useCallback((wordIndex) => {
+    const word = activeWords[wordIndex];
+    if (!word) return;
+
+    setInlineEditingWordIndex(wordIndex);
+    setInlineEditText(word.text);
+  }, [activeWords]);
+
+  const handleInlineEditSave = useCallback(() => {
+    if (inlineEditingWordIndex !== null && inlineEditText.trim()) {
+      handleWordEdit(inlineEditingWordIndex, inlineEditText);
+    }
+    setInlineEditingWordIndex(null);
+    setInlineEditText("");
+  }, [inlineEditingWordIndex, inlineEditText, handleWordEdit]);
+
+  const handleInlineEditCancel = useCallback(() => {
+    setInlineEditingWordIndex(null);
+    setInlineEditText("");
+  }, []);
+
   const handlePreview = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -233,15 +345,30 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     setTrimStart(clip.start_time);
     setTrimEnd(clip.end_time);
     setEditedWordIndices(new Set());
+    // Reset caption style to original
+    setCaptionStyle(originalCaptionStyle);
     setError(null);
     loadTranscript(); // Reload original transcript
   };
 
   const handleSave = async () => {
+    // Validate version name
+    if (!versionName.trim()) {
+      setError("Please enter a version name");
+      return;
+    }
+
     setIsApplying(true);
     setError(null);
 
     try {
+      // Save caption style if changed (do this first, before regenerating captions)
+      if (captionStyleChanged) {
+        console.log('🎨 Saving caption style...');
+        await saveClipCaptionStyle(clip.id, captionStyle);
+        console.log('✅ Caption style saved');
+      }
+
       // Case 1: Only boundaries changed
       if (boundariesChanged && !wordsChanged) {
         await trimClip(clip.id, trimStart, trimEnd);
@@ -258,9 +385,21 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
         await editClipTranscript(clip.id, words);
       }
 
+      // Generate versioned edit (both captioned and clean)
+      console.log('🎬 Generating version:', versionName);
+      await generateCaptionedEdit(clip.id, versionName);
+      console.log('✅ Version created');
+
+      // Clear version name for next edit
+      setVersionName("");
+
       onSave();
     } catch (err) {
-      setError(err.message || "Failed to save changes");
+      if (err.message.includes("already exists")) {
+        setError(`Version name "${versionName}" already exists. Please choose a different name.`);
+      } else {
+        setError(err.message || "Failed to save changes");
+      }
       // Keep editor open, preserve unsaved changes
     } finally {
       setIsApplying(false);
@@ -268,8 +407,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   };
 
   const handleStartInput = (e) => {
-    const val = parseTimeInput(e.target.value);
-    const absoluteTime = contextStart + val;
+    const absoluteTime = parseTimeInput(e.target.value);
     // Allow extending backwards within context window
     if (absoluteTime >= contextStart && absoluteTime < trimEnd - 1) {
       setTrimStart(absoluteTime);
@@ -277,8 +415,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   };
 
   const handleEndInput = (e) => {
-    const val = parseTimeInput(e.target.value);
-    const absoluteTime = contextStart + val;
+    const absoluteTime = parseTimeInput(e.target.value);
     // Allow extending forwards within context window
     if (absoluteTime > trimStart + 1 && absoluteTime <= contextEnd) {
       setTrimEnd(absoluteTime);
@@ -378,9 +515,15 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               currentWordIndex={currentWordIndex}
               editedWordIndices={editedWordIndices}
               onWordClick={handleWordClick}
+              onWordDoubleClick={handleWordDoubleClick}
               clipStartTime={contextStart}
               loadingWords={loadingWords}
               allWords={words}
+              inlineEditingWordIndex={inlineEditingWordIndex}
+              inlineEditText={inlineEditText}
+              onInlineEditTextChange={setInlineEditText}
+              onInlineEditSave={handleInlineEditSave}
+              onInlineEditCancel={handleInlineEditCancel}
             />
           </div>
 
@@ -390,13 +533,59 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             You can extend the clip up to ±{CONTEXT_SECONDS}s beyond the current range.
           </div>
 
-          {/* Time inputs */}
+          {/* Caption Style Section */}
+          <div className="mb-3">
+            <button
+              onClick={() => setCaptionStyleExpanded(!captionStyleExpanded)}
+              className="w-full flex items-center justify-between p-2 bg-gray-50 hover:bg-gray-100 rounded text-sm text-gray-700 transition-colors"
+            >
+              <div className="flex items-center gap-2">
+                <span className="font-medium">Caption Style</span>
+                {isLoadingStyle ? (
+                  <span className="text-xs text-gray-400">Loading...</span>
+                ) : captionStyleSource === "clip" ? (
+                  <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded">Customized</span>
+                ) : (
+                  <span className="text-xs bg-gray-200 text-gray-600 px-2 py-0.5 rounded">Using job default</span>
+                )}
+              </div>
+              <span className="text-gray-400">{captionStyleExpanded ? "▼" : "▶"}</span>
+            </button>
+
+            {captionStyleExpanded && (
+              <div className="mt-2 p-3 border border-gray-200 rounded-lg bg-white">
+                {isLoadingStyle ? (
+                  <div className="text-sm text-gray-500">Loading caption style...</div>
+                ) : (
+                  <>
+                    <CaptionStyleEditor
+                      style={captionStyle}
+                      onChange={setCaptionStyle}
+                      disabled={isApplying}
+                    />
+                    {captionStyleChanged && (
+                      <div className="mt-2 text-xs text-blue-600">
+                        Caption style will be applied when you save changes
+                      </div>
+                    )}
+                    {!originalCaptionStyle && (
+                      <div className="mt-2 text-xs text-gray-500">
+                        Creating new caption style for this clip
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Time inputs (absolute timestamps) */}
           <div className="flex items-center gap-4 mb-4 text-sm">
             <label className="flex items-center gap-1">
               <span className="text-gray-500">Start:</span>
               <input
                 type="text"
-                value={formatTimeInput(trimStart - contextStart)}
+                value={formatTimeInput(trimStart)}
                 onChange={handleStartInput}
                 className="w-24 text-sm font-mono bg-white border border-gray-300 rounded px-2 py-1 text-gray-900 focus:outline-none focus:border-blue-500"
               />
@@ -405,7 +594,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               <span className="text-gray-500">End:</span>
               <input
                 type="text"
-                value={formatTimeInput(trimEnd - contextStart)}
+                value={formatTimeInput(trimEnd)}
                 onChange={handleEndInput}
                 className="w-24 text-sm font-mono bg-white border border-gray-300 rounded px-2 py-1 text-gray-900 focus:outline-none focus:border-blue-500"
               />
@@ -438,6 +627,24 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             </div>
           )}
 
+          {/* Version name input */}
+          <div className="mb-4">
+            <label className="block text-sm text-gray-700 mb-1">
+              Version Name <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              value={versionName}
+              onChange={(e) => setVersionName(e.target.value)}
+              placeholder="e.g., Shorter cut, Blue captions, Final version"
+              className="w-full text-sm bg-white border border-gray-300 rounded px-3 py-2 text-gray-900 focus:outline-none focus:border-blue-500"
+              maxLength={50}
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              Give this version a unique name to identify it later. Both captioned and clean versions will be created.
+            </p>
+          </div>
+
           {/* Action buttons */}
           <div className="flex items-center gap-3">
             <button
@@ -455,7 +662,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             </button>
             <button
               onClick={handleSave}
-              disabled={isApplying || !hasChanges}
+              disabled={isApplying || !hasChanges || !versionName.trim()}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
             >
               {isApplying ? "Saving..." : "Save Changes"}
@@ -467,8 +674,9 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
         <WordEditorSidebar
           words={activeWords}
           selectedWordIndex={selectedWordIndex}
+          currentWordIndex={currentWordIndex}
           editedWordIndices={editedWordIndices}
-          onSelectWord={setSelectedWordIndex}
+          onSelectWord={handleWordClick}
           onEditWord={handleWordEdit}
           loadingWords={loadingWords}
           allWords={words}

@@ -479,6 +479,64 @@ export async function editClipTranscript(clipId, words) {
   return res.json();
 }
 
+export async function generateCaptionedEdit(clipId, versionName) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/generate-captioned-edit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version_name: versionName }),
+  });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to generate captioned edit: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getClipVersions(clipId) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/versions`);
+  if (!res.ok) throw new Error(`Failed to load versions: ${res.status}`);
+  return res.json();
+}
+
+export async function setActiveVersion(clipId, versionName) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/active-version`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version_name: versionName }),
+  });
+  if (!res.ok) throw new Error(`Failed to set active version: ${res.status}`);
+  return res.json();
+}
+
+export async function getClipVersionData(clipId, versionName) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/version/${encodeURIComponent(versionName)}`);
+  if (!res.ok) throw new Error(`Failed to load version data: ${res.status}`);
+  return res.json();
+}
+
+export async function getClipCaptionStyle(clipId) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/caption-style`);
+  if (!res.ok) {
+    throw new Error(`No caption style: ${res.status}`);
+  }
+  const data = await res.json();
+  // Return both style and source
+  return { style: data.caption_style, source: data.source };
+}
+
+export async function saveClipCaptionStyle(clipId, captionStyle) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/caption-style`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ caption_style: captionStyle }),
+  });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to save caption style: ${res.status}`);
+  }
+  return res.json();
+}
+
 export function getSourceVideoUrl(jobId) {
   return `${API_BASE}/jobs/${jobId}/source-video`;
 }

@@ -1,19 +1,21 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
-import { updateClip } from "../api";
+import { updateClip, getClipVersions, setActiveVersion as setActiveVersionAPI } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
   youtube: "https://www.youtube.com/upload",
   tiktok: "https://www.tiktok.com/upload",
+  facebook: "https://www.facebook.com/",
 };
 
 const PLATFORM_LABELS = {
   instagram: "Instagram",
   youtube: "YouTube",
   tiktok: "TikTok",
+  facebook: "Facebook",
   universal: "Universal",
 };
 
@@ -22,6 +24,7 @@ const PLATFORM_POST_STYLES = {
     "bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white",
   youtube: "bg-red-600 hover:bg-red-700 text-white",
   tiktok: "bg-gray-900 hover:bg-black text-white",
+  facebook: "bg-blue-600 hover:bg-blue-700 text-white",
 };
 
 export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect, onClipUpdated }) {
@@ -31,6 +34,42 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [editDesc, setEditDesc] = useState(clip.description);
   const [showCaption, setShowCaption] = useState(false);
   const [showUnifiedEditor, setShowUnifiedEditor] = useState(false);
+
+  // Version management state
+  const [showCaptions, setShowCaptions] = useState(false);
+  const [activeVersion, setActiveVersion] = useState(null);
+  const [versions, setVersions] = useState([]);
+  const [loadingVersions, setLoadingVersions] = useState(true);
+  const [showVersions, setShowVersions] = useState(false);
+
+  // Load versions on mount
+  useEffect(() => {
+    loadVersions();
+  }, [clip.id]);
+
+  const loadVersions = async () => {
+    setLoadingVersions(true);
+    try {
+      const data = await getClipVersions(clip.id);
+      setVersions(data.versions);
+      setActiveVersion(data.active_version);
+    } catch (err) {
+      console.error("Failed to load versions:", err);
+      setVersions([]);
+    } finally {
+      setLoadingVersions(false);
+    }
+  };
+
+  const handleSelectVersion = async (versionName) => {
+    try {
+      await setActiveVersionAPI(clip.id, versionName);
+      setActiveVersion(versionName);
+      setShowCaptions(true); // Auto-enable captions when selecting version
+    } catch (err) {
+      console.error("Failed to set active version:", err);
+    }
+  };
 
   const formatTime = (seconds) => {
     const m = Math.floor(seconds / 60);
@@ -61,8 +100,40 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
 
   const handleEditorSave = () => {
     setShowUnifiedEditor(false);
+    loadVersions(); // Reload versions after saving
     if (onClipUpdated) onClipUpdated();
   };
+
+  // Determine preview video URL
+  const clipName = `clip_${String(clip.index + 1).padStart(3, '0')}`;
+
+  // Get URLs based on active version or fallback to original
+  let cleanVideoUrl = `/api/clips/${jobId}/${clipName}_cropped.mp4`; // Default fallback
+  let captionedVideoUrl = `/api/clips/${jobId}/${clipName}_captioned.mp4`; // Default fallback
+
+  if (activeVersion) {
+    const version = versions.find(v => v.name === activeVersion);
+    if (version) {
+      // Use version-specific files
+      if (version.clean_filename) {
+        cleanVideoUrl = `/api/clips/${jobId}/${version.clean_filename}`;
+      }
+      if (version.captioned_filename) {
+        captionedVideoUrl = `/api/clips/${jobId}/${version.captioned_filename}`;
+      }
+      // Backward compatibility: support old video_filename field
+      if (!version.captioned_filename && version.video_filename) {
+        if (version.burn_captions === false) {
+          cleanVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
+        } else {
+          captionedVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
+        }
+      }
+    }
+  }
+
+  // Current preview URL based on toggle
+  const previewUrl = showCaptions ? captionedVideoUrl : cleanVideoUrl;
 
   return (
     <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
@@ -79,9 +150,22 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           </div>
         )}
 
-        {/* Video Preview */}
+        {/* Video Preview with caption toggle */}
         <div className="md:w-64 flex-shrink-0">
-          <VideoPreview src={clip.preview_url} />
+          <VideoPreview src={previewUrl} />
+
+          {/* Caption toggle */}
+          <label className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b">
+            <input
+              type="checkbox"
+              checked={showCaptions}
+              onChange={(e) => setShowCaptions(e.target.checked)}
+              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span className="text-xs text-gray-700 font-medium">
+              {showCaptions ? "Showing: With Captions" : "Showing: Clean"}
+            </span>
+          </label>
         </div>
 
         {/* Clip Info */}
@@ -131,6 +215,66 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
 
           {/* Download & Post buttons */}
           <div className="flex flex-wrap gap-2 mt-4">
+            {/* Main download button (tied to current preview) */}
+            <a
+              href={previewUrl}
+              download
+              className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+            >
+              📥 Download {showCaptions ? "With Captions" : "Clean"}
+            </a>
+
+            {/* Version history dropdown */}
+            {versions.length > 0 && (
+              <div className="relative">
+                <button
+                  onClick={() => setShowVersions(!showVersions)}
+                  className="bg-purple-50 hover:bg-purple-100 text-purple-700 text-sm px-3 py-1.5 rounded transition-colors border border-purple-200"
+                >
+                  📜 Version History ({versions.length})
+                </button>
+
+                {showVersions && (
+                  <div className="absolute top-full left-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10 min-w-[220px]">
+                    {versions.map((version) => (
+                      <button
+                        key={version.name}
+                        onClick={() => {
+                          handleSelectVersion(version.name);
+                          setShowVersions(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 ${
+                          version.name === activeVersion ? 'bg-blue-50 text-blue-700 font-medium' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span>{version.name}</span>
+                          {version.name === activeVersion && <span className="ml-2">✓</span>}
+                        </div>
+                        <div className="text-xs text-gray-500">
+                          {new Date(version.created_at).toLocaleString()}
+                        </div>
+                        <div className="text-xs text-gray-500">
+                          {version.burn_captions === false ? '🎬 Clean (no captions)' : '🎬 With captions'}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Subtitle download button */}
+            <a
+              href={`/api/clips/${clip.id}/subtitle?format=srt`}
+              download
+              className="bg-yellow-50 hover:bg-yellow-100 text-yellow-700 text-sm px-3 py-1.5 rounded transition-colors border border-yellow-200"
+              title="Download subtitle file (SRT)"
+            >
+              📝 Subtitle File
+            </a>
+
+            {/* Platform export buttons */}
             {clip.exports.map((exp) => {
               const isUniversal = exp.platform === "universal";
               return (
@@ -144,7 +288,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                         : "bg-gray-100 hover:bg-gray-200 text-gray-700"
                     }`}
                   >
-                    {isUniversal ? "Download" : (PLATFORM_LABELS[exp.platform] || exp.platform)}
+                    {isUniversal ? "Platform Export" : (PLATFORM_LABELS[exp.platform] || exp.platform)}
                   </a>
                   {isUniversal ? (
                     Object.entries(PLATFORM_UPLOAD_URLS).map(([platform]) => (
@@ -169,24 +313,6 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                 </div>
               );
             })}
-            {/* Captioned video download button */}
-            <a
-              href={`/api/clips/${jobId}/clip_${String(clip.index + 1).padStart(3, '0')}_captioned.mp4`}
-              download
-              className="bg-purple-50 hover:bg-purple-100 text-purple-700 text-sm px-3 py-1.5 rounded transition-colors border border-purple-200"
-              title="Download video with burned-in captions"
-            >
-              🎬 With Captions
-            </a>
-            {/* Subtitle download button */}
-            <a
-              href={`/api/clips/${clip.id}/subtitle?format=srt`}
-              download
-              className="bg-yellow-50 hover:bg-yellow-100 text-yellow-700 text-sm px-3 py-1.5 rounded transition-colors border border-yellow-200"
-              title="Download subtitle file (SRT)"
-            >
-              📝 Subtitle File
-            </a>
           </div>
 
           {/* Edit clip & Caption tools */}

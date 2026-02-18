@@ -1,10 +1,14 @@
 import asyncio
 import io
 import json
+import logging
 import re
+import shutil
 import subprocess
 import uuid
 import zipfile
+from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
@@ -17,11 +21,50 @@ from app.database import get_db
 from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
-from app.services import cropper, exporter, extractor, merger, subtitle_generator
+from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
 from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+# Version metadata helper functions
+def _get_version_metadata_path(job_id: str, clip_name: str) -> Path:
+    """Get path to version metadata file."""
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    return clips_dir / f"{clip_name}_versions.json"
+
+
+def _load_version_metadata(job_id: str, clip_name: str) -> dict:
+    """Load version metadata, return empty structure if doesn't exist."""
+    path = _get_version_metadata_path(job_id, clip_name)
+    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_versions.json", path)
+
+    if path.exists():
+        return json.loads(path.read_text())
+
+    # Default structure
+    return {
+        "versions": [],
+        "active_version": None
+    }
+
+
+def _save_version_metadata(job_id: str, clip_name: str, metadata: dict):
+    """Save version metadata to file and R2."""
+    path = _get_version_metadata_path(job_id, clip_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(metadata, indent=2))
+    r2_upload(path, f"jobs/{job_id}/clips/{clip_name}_versions.json")
+
+
+def _sanitize_version_name(name: str) -> str:
+    """Sanitize version name for use in filenames."""
+    # Remove special chars, replace spaces with underscores, lowercase
+    sanitized = re.sub(r'[^\w\s-]', '', name)
+    sanitized = re.sub(r'[\s]+', '_', sanitized)
+    return sanitized.lower()[:50]  # Max 50 chars
 
 
 @router.get("/jobs/{job_id}/clips")
@@ -993,6 +1036,394 @@ def _extract_frame(source_path, t, output_path):
         check=True,
         capture_output=True,
     )
+
+
+@router.get("/clips/{clip_id}/caption-style")
+async def get_clip_caption_style(
+    clip_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Get caption style for a clip (clip-specific override or job default)."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    # Check for clip-specific style
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    style_path = clips_dir / f"{clip_name}_caption_style.json"
+
+    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", style_path)
+
+    if style_path.exists():
+        caption_style = json.loads(style_path.read_text())
+        return {"caption_style": caption_style, "source": "clip"}
+
+    # Fallback to job default
+    if job.caption_style:
+        caption_style = json.loads(job.caption_style)
+        return {"caption_style": caption_style, "source": "job"}
+
+    # No style configured
+    raise HTTPException(status_code=404, detail="No caption style configured")
+
+
+@router.post("/clips/{clip_id}/caption-style")
+async def save_clip_caption_style(
+    clip_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Save clip-specific caption style override."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    caption_style = body.get("caption_style")
+    if not isinstance(caption_style, dict):
+        raise HTTPException(status_code=400, detail="caption_style must be an object")
+
+    # Validate against CaptionStyle model
+    from app.models import CaptionStyle
+    try:
+        CaptionStyle.model_validate(caption_style)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid caption style: {e}")
+
+    # Save to file: clip_XXX_caption_style.json
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+
+    style_path = clips_dir / f"{clip_name}_caption_style.json"
+    style_path.write_text(json.dumps(caption_style, indent=2))
+    r2_upload(style_path, f"jobs/{job_id}/clips/{clip_name}_caption_style.json")
+
+    logger.info(f"Saved caption style for {clip_name}")
+    return {"ok": True}
+
+
+@router.post("/clips/{clip_id}/generate-captioned-edit")
+async def generate_captioned_edit(
+    clip_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Generate a named version with current edits (optionally with burned-in captions)."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    # Get parameters from request body
+    version_name = body.get("version_name", "").strip()
+    if not version_name:
+        raise HTTPException(status_code=400, detail="version_name is required")
+
+    burn_captions = body.get("burn_captions", True)  # Default to True for backward compatibility
+
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    # Load version metadata
+    metadata = _load_version_metadata(job_id, clip_name)
+
+    # Check uniqueness
+    existing_names = [v["name"] for v in metadata["versions"]]
+    if version_name in existing_names:
+        raise HTTPException(status_code=400, detail=f"Version name '{version_name}' already exists. Please choose a unique name.")
+
+    # Sanitize name for filename
+    safe_name = _sanitize_version_name(version_name)
+
+    # Load cropped video
+    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+    if not cropped_path.exists():
+        raise HTTPException(status_code=400, detail="Cropped video not found")
+
+    # Load transcript words (uses edited version if exists, otherwise original)
+    words = _load_clip_transcript_words(job_id, clip.index, clip.start_time, clip.end_time)
+    if not words:
+        raise HTTPException(status_code=400, detail="No transcript available")
+
+    # Load caption style (clip-specific or job default)
+    clip_style_path = clips_dir / f"{clip_name}_caption_style.json"
+    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", clip_style_path)
+
+    if clip_style_path.exists():
+        caption_style = json.loads(clip_style_path.read_text())
+    else:
+        caption_style = json.loads(job.caption_style) if job.caption_style else None
+
+    # Generate BOTH captioned and clean versions
+    captioned_filename = f"{clip_name}_captioned_{safe_name}.mp4"
+    clean_filename = f"{clip_name}_clean_{safe_name}.mp4"
+
+    # Generate captioned version
+    captioned_path = clips_dir / captioned_filename
+    await run_in_thread(
+        captioner.burn_captions,
+        cropped_path,
+        words,
+        captioned_path,
+        caption_style,
+    )
+    r2_upload(captioned_path, f"jobs/{job_id}/clips/{captioned_filename}")
+    logger.info(f"Created captioned version '{version_name}' for {clip_name}")
+
+    # Generate clean version (copy of cropped video)
+    clean_path = clips_dir / clean_filename
+    shutil.copy(cropped_path, clean_path)
+    r2_upload(clean_path, f"jobs/{job_id}/clips/{clean_filename}")
+    logger.info(f"Created clean version '{version_name}' for {clip_name}")
+
+    # Save versioned transcript
+    transcript_filename = f"{clip_name}_transcript_{safe_name}.json"
+    transcript_path = clips_dir / transcript_filename
+    transcript_path.write_text(json.dumps({"words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]}, indent=2))
+    r2_upload(transcript_path, f"jobs/{job_id}/clips/{transcript_filename}")
+
+    # Save versioned caption style if exists
+    style_filename = None
+    if clip_style_path.exists():
+        style_filename = f"{clip_name}_caption_style_{safe_name}.json"
+        style_versioned_path = clips_dir / style_filename
+        style_versioned_path.write_text(clip_style_path.read_text())
+        r2_upload(style_versioned_path, f"jobs/{job_id}/clips/{style_filename}")
+
+    # Add to version metadata
+    version_entry = {
+        "name": version_name,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+        "captioned_filename": captioned_filename,  # Filename with captions
+        "clean_filename": clean_filename,  # Filename without captions
+        "transcript_filename": transcript_filename,
+        "caption_style_filename": style_filename,
+        "boundaries": {
+            "start_time": clip.start_time,
+            "end_time": clip.end_time
+        }
+    }
+    metadata["versions"].append(version_entry)
+    metadata["active_version"] = version_name  # Set as active
+
+    # Save metadata
+    _save_version_metadata(job_id, clip_name, metadata)
+
+    return {
+        "ok": True,
+        "version_name": version_name,
+        "captioned_filename": captioned_filename,
+        "clean_filename": clean_filename,
+        "captioned_url": f"/api/clips/{job_id}/{captioned_filename}",
+        "clean_url": f"/api/clips/{job_id}/{clean_filename}",
+    }
+
+
+@router.get("/clips/{clip_id}/versions")
+async def list_clip_versions(
+    clip_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """List all saved versions for a clip."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    metadata = _load_version_metadata(job_id, clip_name)
+
+    # Auto-migrate original captioned version if no versions exist yet
+    if len(metadata["versions"]) == 0:
+        original_captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
+        r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_captioned.mp4", original_captioned_path)
+
+        if original_captioned_path.exists():
+            logger.info(f"Auto-migrating original captioned version for {clip_name}")
+
+            # Check if original transcript exists (clip-specific edited version)
+            original_transcript_path = clips_dir / f"{clip_name}_transcript.json"
+            r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_transcript.json", original_transcript_path)
+
+            # If no clip-specific transcript, we'll reference the original job transcript
+            # but we need to save it as a versioned file for consistency
+            transcript_filename = f"{clip_name}_transcript_original.json"
+            transcript_version_path = clips_dir / transcript_filename
+
+            if original_transcript_path.exists():
+                # Use edited transcript
+                shutil.copy(original_transcript_path, transcript_version_path)
+            else:
+                # Extract from job transcript
+                words = _load_clip_transcript_words(job_id, clip.index, clip.start_time, clip.end_time)
+                transcript_version_path.write_text(json.dumps({
+                    "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]
+                }, indent=2))
+
+            r2_upload(transcript_version_path, f"jobs/{job_id}/clips/{transcript_filename}")
+
+            # Check if original caption style exists
+            style_filename = None
+            original_style_path = clips_dir / f"{clip_name}_caption_style.json"
+            r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", original_style_path)
+
+            if original_style_path.exists():
+                style_filename = f"{clip_name}_caption_style_original.json"
+                style_version_path = clips_dir / style_filename
+                shutil.copy(original_style_path, style_version_path)
+                r2_upload(style_version_path, f"jobs/{job_id}/clips/{style_filename}")
+
+            # Get file creation time or use current time
+            try:
+                created_at = datetime.fromtimestamp(original_captioned_path.stat().st_mtime).isoformat() + "Z"
+            except Exception:
+                created_at = datetime.utcnow().isoformat() + "Z"
+
+            # Create clean version for migration (copy cropped video)
+            original_clean_filename = f"{clip_name}_clean_original.mp4"
+            original_clean_path = clips_dir / original_clean_filename
+            cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+            r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+
+            if cropped_path.exists():
+                shutil.copy(cropped_path, original_clean_path)
+                r2_upload(original_clean_path, f"jobs/{job_id}/clips/{original_clean_filename}")
+
+            # Create version entry for original
+            original_version = {
+                "name": "Original",
+                "created_at": created_at,
+                "captioned_filename": f"{clip_name}_captioned.mp4",
+                "clean_filename": original_clean_filename,
+                "transcript_filename": transcript_filename,
+                "caption_style_filename": style_filename,
+                "boundaries": {
+                    "start_time": clip.start_time,
+                    "end_time": clip.end_time
+                }
+            }
+
+            metadata["versions"].append(original_version)
+            metadata["active_version"] = "Original"
+
+            # Save updated metadata
+            _save_version_metadata(job_id, clip_name, metadata)
+
+            logger.info(f"Successfully migrated original version for {clip_name}")
+
+    return {
+        "versions": metadata["versions"],
+        "active_version": metadata["active_version"]
+    }
+
+
+@router.post("/clips/{clip_id}/active-version")
+async def set_active_version(
+    clip_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Set which version is active for preview."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    version_name = body.get("version_name")
+    if not version_name:
+        raise HTTPException(status_code=400, detail="version_name is required")
+
+    clip_name = f"clip_{clip.index + 1:03d}"
+    metadata = _load_version_metadata(clip.job_id, clip_name)
+
+    # Validate version exists
+    if version_name not in [v["name"] for v in metadata["versions"]]:
+        raise HTTPException(status_code=404, detail=f"Version '{version_name}' not found")
+
+    # Set as active
+    metadata["active_version"] = version_name
+    _save_version_metadata(clip.job_id, clip_name, metadata)
+
+    return {"ok": True, "active_version": version_name}
+
+
+@router.get("/clips/{clip_id}/version/{version_name}")
+async def get_clip_version_data(
+    clip_id: str,
+    version_name: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Get transcript, caption style, and boundaries for a specific version."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    metadata = _load_version_metadata(job_id, clip_name)
+
+    # Find version
+    version = next((v for v in metadata["versions"] if v["name"] == version_name), None)
+    if not version:
+        raise HTTPException(status_code=404, detail=f"Version '{version_name}' not found")
+
+    # Load transcript
+    transcript_path = clips_dir / version["transcript_filename"]
+    r2_download_if_missing(f"jobs/{job_id}/clips/{version['transcript_filename']}", transcript_path)
+    words = json.loads(transcript_path.read_text())["words"] if transcript_path.exists() else []
+
+    # Load caption style
+    caption_style = None
+    if version["caption_style_filename"]:
+        style_path = clips_dir / version["caption_style_filename"]
+        r2_download_if_missing(f"jobs/{job_id}/clips/{version['caption_style_filename']}", style_path)
+        if style_path.exists():
+            caption_style = json.loads(style_path.read_text())
+
+    return {
+        "version_name": version_name,
+        "words": words,
+        "caption_style": caption_style,
+        "boundaries": version["boundaries"],
+        "created_at": version["created_at"]
+    }
 
 
 @router.get("/clips/{clip_id}/subtitle")

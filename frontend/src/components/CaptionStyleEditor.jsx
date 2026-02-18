@@ -5,6 +5,36 @@ const FONT_OPTIONS = [
   { value: "Helvetica", label: "Helvetica" },
   { value: "Georgia", label: "Georgia" },
   { value: "Courier New", label: "Courier New" },
+  // Korean fonts
+  { value: "Noto Sans KR", label: "Noto Sans KR (Korean)" },
+  { value: "Noto Serif KR", label: "Noto Serif KR (Korean)" },
+  { value: "Nanum Gothic", label: "Nanum Gothic (Korean)" },
+  { value: "Nanum Myeongjo", label: "Nanum Myeongjo (Korean)" },
+  { value: "Nanum Pen Script", label: "Nanum Pen Script (Korean)" },
+  { value: "Nanum Brush Script", label: "Nanum Brush Script (Korean)" },
+  { value: "Nanum Gothic Coding", label: "Nanum Gothic Coding (Korean)" },
+  { value: "Malgun Gothic", label: "Malgun Gothic (Korean)" },
+  { value: "Gulim", label: "Gulim (Korean)" },
+  { value: "Dotum", label: "Dotum (Korean)" },
+  { value: "Batang", label: "Batang (Korean)" },
+  { value: "Gungsuh", label: "Gungsuh (Korean)" },
+  { value: "Black Han Sans", label: "Black Han Sans (Korean)" },
+  { value: "Do Hyeon", label: "Do Hyeon (Korean)" },
+  { value: "Jua", label: "Jua (Korean)" },
+  { value: "Gamja Flower", label: "Gamja Flower (Korean)" },
+  { value: "Cute Font", label: "Cute Font (Korean)" },
+  { value: "Dokdo", label: "Dokdo (Korean)" },
+  { value: "East Sea Dokdo", label: "East Sea Dokdo (Korean)" },
+  { value: "Gothic A1", label: "Gothic A1 (Korean)" },
+  { value: "Gugi", label: "Gugi (Korean)" },
+  { value: "Hi Melody", label: "Hi Melody (Korean)" },
+  { value: "Kirang Haerang", label: "Kirang Haerang (Korean)" },
+  { value: "Poor Story", label: "Poor Story (Korean)" },
+  { value: "Single Day", label: "Single Day (Korean)" },
+  { value: "Song Myung", label: "Song Myung (Korean)" },
+  { value: "Stylish", label: "Stylish (Korean)" },
+  { value: "Sunflower", label: "Sunflower (Korean)" },
+  { value: "Yeon Sung", label: "Yeon Sung (Korean)" },
 ];
 
 const SIZE_OPTIONS = ["small", "medium", "large"];
@@ -14,6 +44,16 @@ const ANIMATION_OPTIONS = ["karaoke", "pop", "none"];
 
 const COLOR_PRESETS = [
   "#FFFFFF", "#FFFF00", "#00FF00", "#FF6B6B", "#00D4FF", "#FF69B4",
+];
+
+const BACKGROUND_COLOR_PRESETS = [
+  "#00000000", // Transparent
+  "#000000", // Black
+  "#FFFFFF", // White
+  "#FFFF00", // Yellow
+  "#FF69B4", // Pink
+  "#FF6B6B", // Red
+  "#00D4FF", // Blue
 ];
 
 function ToggleGroup({ options, value, onChange, disabled }) {
@@ -133,6 +173,54 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
           onChange={(v) => update("animation", v)}
           disabled={disabled}
         />
+      </div>
+
+      {/* Background Color */}
+      <div className="flex items-center gap-3">
+        <span className="text-xs text-gray-500 w-16">BG Color</span>
+        <div className="flex items-center gap-1.5">
+          {BACKGROUND_COLOR_PRESETS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => update("background_color", c)}
+              disabled={disabled}
+              className={`w-6 h-6 rounded border-2 transition-all ${
+                style.background_color === c ? "border-blue-500 scale-110" : "border-gray-300"
+              } disabled:opacity-50`}
+              style={{ backgroundColor: c === "#00000000" ? "transparent" : c }}
+              title={c === "#00000000" ? "Transparent" : c}
+            >
+              {c === "#00000000" && <span className="text-xs">∅</span>}
+            </button>
+          ))}
+          <input
+            type="text"
+            value={style.background_color || "#00000000"}
+            onChange={(e) => update("background_color", e.target.value)}
+            disabled={disabled}
+            className="w-24 text-xs bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+            placeholder="#000000"
+          />
+        </div>
+      </div>
+
+      {/* Background Opacity */}
+      <div className="flex items-center gap-3">
+        <span className="text-xs text-gray-500 w-16">BG Opacity</span>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.1"
+          value={style.background_opacity ?? 0.8}
+          onChange={(e) => update("background_opacity", parseFloat(e.target.value))}
+          disabled={disabled}
+          className="flex-1"
+        />
+        <span className="text-xs text-gray-600 w-8">
+          {Math.round((style.background_opacity ?? 0.8) * 100)}%
+        </span>
       </div>
     </div>
   );
