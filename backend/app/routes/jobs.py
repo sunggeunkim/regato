@@ -238,6 +238,30 @@ async def create_job_endpoint(
         source_url = youtube_url
         source_filename = None
         source = youtube_url
+
+        # Check for duplicate URL and auto-generate title with prefix if needed
+        if not title:
+            existing_jobs_result = await db.execute(
+                select(JobRecord)
+                .where(JobRecord.source_url == youtube_url)
+                .where(JobRecord.user_id == user.id)
+                .order_by(JobRecord.created_at.desc())
+            )
+            existing_jobs = existing_jobs_result.scalars().all()
+
+            if existing_jobs:
+                # Found duplicate URL(s)
+                # Get the most recent job's title
+                base_title = existing_jobs[0].title or "Untitled"
+
+                # Count how many copies exist
+                copy_count = len(existing_jobs)
+
+                # Generate new title with prefix
+                if copy_count == 1:
+                    title = f"Copy - {base_title}"
+                else:
+                    title = f"Copy {copy_count} - {base_title}"
     else:
         source_type = "upload"
         source_url = None

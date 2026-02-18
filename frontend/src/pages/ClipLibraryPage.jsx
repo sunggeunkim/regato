@@ -156,12 +156,14 @@ export default function ClipLibraryPage() {
               value={platform}
               onChange={(e) => setPlatform(e.target.value)}
               className="text-sm bg-white border border-gray-300 rounded-lg px-3 py-2 text-gray-700 focus:outline-none focus:border-blue-500"
+              title="Filter clips by platform"
             >
               <option value="">All platforms</option>
               <option value="universal">Universal</option>
               <option value="instagram">Instagram</option>
               <option value="youtube">YouTube</option>
               <option value="tiktok">TikTok</option>
+              <option value="facebook">Facebook</option>
             </select>
           </div>
           <div className="flex items-center gap-3">

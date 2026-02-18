@@ -12,6 +12,12 @@ export async function logout() {
   await fetch(`${API_BASE}/auth/logout`, { method: "POST" });
 }
 
+export async function getUserStats() {
+  const res = await fetch(`${API_BASE}/auth/stats`);
+  if (!res.ok) throw new Error(`Failed to get user stats: ${res.status}`);
+  return res.json();
+}
+
 // --- Jobs ---
 
 export async function createJobFromURL(url, projectId = null, title = null, platforms = null, options = {}) {

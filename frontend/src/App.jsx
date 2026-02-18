@@ -11,6 +11,7 @@ import ClipLibraryPage from "./pages/ClipLibraryPage";
 import ABTestPage from "./pages/ABTestPage";
 import AdminPage from "./pages/AdminPage";
 import TenantPage from "./pages/TenantPage";
+import ProfilePage from "./pages/ProfilePage";
 
 export default function App() {
   const { user, loading } = useAuth();
@@ -90,6 +91,14 @@ export default function App() {
         element={
           <ProtectedRoute requireAdmin>
             <AdminPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/profile"
+        element={
+          <ProtectedRoute>
+            <ProfilePage />
           </ProtectedRoute>
         }
       />

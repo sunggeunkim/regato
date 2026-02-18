@@ -159,19 +159,14 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b"
             title="Toggle between captioned and clean video preview"
           >
-            {!showCaptions && (
-              <input
-                type="checkbox"
-                checked={showCaptions}
-                onChange={(e) => setShowCaptions(e.target.checked)}
-                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-              />
-            )}
-            <span
-              className="text-xs text-gray-700 font-medium"
-              onClick={() => setShowCaptions(!showCaptions)}
-            >
-              {showCaptions ? "✓ Show Captions" : "Show Captions"}
+            <input
+              type="checkbox"
+              checked={showCaptions}
+              onChange={(e) => setShowCaptions(e.target.checked)}
+              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span className="text-xs text-gray-700 font-medium">
+              Show Captions
             </span>
           </label>
         </div>
@@ -285,50 +280,18 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
               📝 Subtitle File
             </a>
 
-            {/* Platform export buttons */}
-            {clip.exports.map((exp) => {
-              const isUniversal = exp.platform === "universal";
-              return (
-                <div key={exp.platform} className="flex items-center gap-1">
-                  <a
-                    href={exp.download_url}
-                    download
-                    className={`text-sm px-3 py-1.5 rounded transition-colors ${
-                      isUniversal
-                        ? "bg-green-100 hover:bg-green-200 text-green-800 font-medium"
-                        : "bg-gray-100 hover:bg-gray-200 text-gray-700"
-                    }`}
-                    title={isUniversal
-                      ? "Download high-quality version optimized for all platforms"
-                      : `Download version optimized for ${PLATFORM_LABELS[exp.platform] || exp.platform}`}
-                  >
-                    {isUniversal ? "Platform Export" : (PLATFORM_LABELS[exp.platform] || exp.platform)}
-                  </a>
-                  {isUniversal ? (
-                    Object.entries(PLATFORM_UPLOAD_URLS).map(([platform]) => (
-                      <button
-                        key={platform}
-                        type="button"
-                        onClick={() => handlePost(platform)}
-                        className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[platform]}`}
-                        title={`Copy caption and open ${PLATFORM_LABELS[platform]} upload page`}
-                      >
-                        {copiedPlatform === platform ? "Copied!" : PLATFORM_LABELS[platform]}
-                      </button>
-                    ))
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handlePost(exp.platform)}
-                      className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[exp.platform] || "bg-blue-600 hover:bg-blue-700 text-white"}`}
-                      title={`Copy caption and open ${PLATFORM_LABELS[exp.platform]} upload page`}
-                    >
-                      {copiedPlatform === exp.platform ? "Copied!" : "Post"}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+            {/* Platform sharing buttons */}
+            {Object.entries(PLATFORM_UPLOAD_URLS).map(([platform]) => (
+              <button
+                key={platform}
+                type="button"
+                onClick={() => handlePost(platform)}
+                className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[platform]}`}
+                title={`Copy caption and open ${PLATFORM_LABELS[platform]} upload page`}
+              >
+                {copiedPlatform === platform ? "✓ Copied!" : `Post to ${PLATFORM_LABELS[platform]}`}
+              </button>
+            ))}
           </div>
 
           {/* Edit clip & Caption tools */}

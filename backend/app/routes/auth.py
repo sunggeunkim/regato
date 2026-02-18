@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import datetime, timezone
 
 from app.auth import (
     SESSION_COOKIE,
@@ -12,7 +13,7 @@ from app.auth import (
 )
 from app.config import settings
 from app.database import get_db
-from app.db_models import Tenant, TenantMembership, User
+from app.db_models import Tenant, TenantMembership, User, JobRecord, ClipRecord
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -134,4 +135,61 @@ async def me(
         "active_tenant_id": user.active_tenant_id,
         "active_tenant": active_tenant,
         "tenants": tenants,
+    }
+
+
+@router.get("/stats")
+async def get_user_stats(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get user statistics including jobs and clips counts."""
+    # Total jobs count
+    total_jobs_result = await db.execute(
+        select(func.count(JobRecord.id)).where(JobRecord.user_id == user.id)
+    )
+    total_jobs = total_jobs_result.scalar() or 0
+
+    # Jobs this month
+    now = datetime.now(timezone.utc)
+    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    jobs_this_month_result = await db.execute(
+        select(func.count(JobRecord.id))
+        .where(JobRecord.user_id == user.id)
+        .where(JobRecord.created_at >= month_start)
+    )
+    jobs_this_month = jobs_this_month_result.scalar() or 0
+
+    # Total clips count (across all user jobs)
+    total_clips_result = await db.execute(
+        select(func.count(ClipRecord.id))
+        .join(JobRecord, ClipRecord.job_id == JobRecord.id)
+        .where(JobRecord.user_id == user.id)
+    )
+    total_clips = total_clips_result.scalar() or 0
+
+    # Clips this month
+    clips_this_month_result = await db.execute(
+        select(func.count(ClipRecord.id))
+        .join(JobRecord, ClipRecord.job_id == JobRecord.id)
+        .where(JobRecord.user_id == user.id)
+        .where(ClipRecord.created_at >= month_start)
+    )
+    clips_this_month = clips_this_month_result.scalar() or 0
+
+    # Completed jobs count
+    completed_jobs_result = await db.execute(
+        select(func.count(JobRecord.id))
+        .where(JobRecord.user_id == user.id)
+        .where(JobRecord.status == "completed")
+    )
+    completed_jobs = completed_jobs_result.scalar() or 0
+
+    return {
+        "total_jobs": total_jobs,
+        "jobs_this_month": jobs_this_month,
+        "total_clips": total_clips,
+        "clips_this_month": clips_this_month,
+        "completed_jobs": completed_jobs,
+        "member_since": user.created_at.isoformat(),
     }

@@ -107,15 +107,21 @@ export default function Navbar() {
         </div>
         <div className="flex items-center gap-3">
           <TenantSwitcher />
-          {user?.picture_url && (
-            <img
-              src={user.picture_url}
-              alt=""
-              className="w-7 h-7 rounded-full"
-              referrerPolicy="no-referrer"
-            />
-          )}
-          <span className="text-sm text-gray-600">{user?.name}</span>
+          <Link
+            to="/profile"
+            className="flex items-center gap-2 hover:opacity-75 transition-opacity"
+            title="View your profile and statistics"
+          >
+            {user?.picture_url && (
+              <img
+                src={user.picture_url}
+                alt=""
+                className="w-7 h-7 rounded-full"
+                referrerPolicy="no-referrer"
+              />
+            )}
+            <span className="text-sm text-gray-600">{user?.name}</span>
+          </Link>
           <button
             onClick={logout}
             className="text-sm text-gray-400 hover:text-gray-700 ml-2"
