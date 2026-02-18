@@ -25,6 +25,7 @@ function TenantSwitcher() {
       <Link
         to="/tenants/new"
         className="text-sm text-gray-500 hover:text-blue-600"
+        title="Create a team workspace to collaborate with others"
       >
         Create Team
       </Link>
@@ -36,6 +37,7 @@ function TenantSwitcher() {
       <button
         onClick={() => setOpen(!open)}
         className="text-sm px-3 py-1 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-700"
+        title="Switch between personal workspace and team workspaces"
       >
         {label} <span className="text-gray-400 ml-1">&#9662;</span>
       </button>
@@ -91,10 +93,10 @@ export default function Navbar() {
           <Link to="/" className="text-lg font-bold text-gray-900">
             RegaMoment
           </Link>
-          <Link to="/" className="text-sm text-gray-500 hover:text-gray-900">
+          <Link to="/" className="text-sm text-gray-500 hover:text-gray-900" title="View all your video processing jobs">
             Dashboard
           </Link>
-          <Link to="/clips" className="text-sm text-gray-500 hover:text-gray-900">
+          <Link to="/clips" className="text-sm text-gray-500 hover:text-gray-900" title="Browse all clips across all jobs">
             Clip Library
           </Link>
           {user?.role === "admin" && (

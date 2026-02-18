@@ -351,7 +351,12 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       <form onSubmit={handleSubmitURL} className="space-y-3">
         <div className="flex gap-3">
           <input type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste a YouTube URL..." disabled={loading || disabled} className="flex-1 bg-white border border-gray-300 rounded-lg px-4 py-3 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
-          <button type="submit" disabled={!url.trim() || !canSubmit} className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium px-6 py-3 rounded-lg transition-colors">
+          <button
+            type="submit"
+            disabled={!url.trim() || !canSubmit}
+            className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium px-6 py-3 rounded-lg transition-colors"
+            title="Process this video and automatically generate short-form clips"
+          >
             {loading ? "Processing..." : "Create Clips"}
           </button>
         </div>

@@ -8,15 +8,9 @@ export default function WordTrack({
   currentWordIndex,
   editedWordIndices,
   onWordClick,
-  onWordDoubleClick,
   clipStartTime,
   duration,
   allWords, // Full words array to check edited status
-  inlineEditingWordIndex,
-  inlineEditText,
-  onInlineEditTextChange,
-  onInlineEditSave,
-  onInlineEditCancel,
 }) {
   // Convert words to positioned blocks
   const wordBlocks = useMemo(() => {
@@ -43,8 +37,7 @@ export default function WordTrack({
       // Find if this word is the current one (under playhead)
       const isCurrent = activeWordIdx === currentWordIndex;
 
-      // Check if word is edited - we check if any index in editedWordIndices
-      // corresponds to a word with matching timestamps in allWords
+      // Check if word is edited
       const isEdited = allWords && Array.from(editedWordIndices).some(editedIdx => {
         const editedWord = allWords[editedIdx];
         return editedWord &&
@@ -75,8 +68,6 @@ export default function WordTrack({
   return (
     <div className="relative w-full h-8 mb-1">
       {wordBlocks.map(({ word, left, width, bgColor, isActive, activeWordIdx, index }) => {
-        const isEditing = inlineEditingWordIndex === activeWordIdx;
-
         return (
           <div
             key={`${word.start}-${word.end}-${index}`}
@@ -85,39 +76,16 @@ export default function WordTrack({
               left: `${Math.max(0, left)}%`,
               width: `${Math.max(0.5, width)}%`,
               top: '4px',
-              zIndex: isEditing ? 50 : 1,
+              zIndex: 1,
             }}
-            onClick={() => isActive && activeWordIdx >= 0 && !isEditing && onWordClick(activeWordIdx)}
-            onDoubleClick={() => isActive && activeWordIdx >= 0 && onWordDoubleClick && onWordDoubleClick(activeWordIdx)}
-            title={isEditing ? undefined : `${word.text} (${word.start.toFixed(1)}s - ${word.end.toFixed(1)}s)`}
+            onClick={() => isActive && activeWordIdx >= 0 && onWordClick(activeWordIdx)}
+            title={`${word.text} (${word.start.toFixed(1)}s - ${word.end.toFixed(1)}s)`}
           >
-            {/* Inline editing mode */}
-            {isEditing ? (
-              <input
-                type="text"
-                value={inlineEditText}
-                onChange={(e) => onInlineEditTextChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    onInlineEditSave();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    onInlineEditCancel();
-                  }
-                }}
-                onBlur={onInlineEditSave}
-                autoFocus
-                className="absolute inset-0 w-full h-full text-[10px] px-1 bg-white text-gray-900 border-2 border-blue-500 rounded focus:outline-none"
-                style={{ minWidth: '80px' }}
-              />
-            ) : (
-              /* Show word text for wider blocks */
-              width > 3 && (
-                <span className="text-[8px] text-white font-medium px-0.5 truncate block">
-                  {word.text}
-                </span>
-              )
+            {/* Show word text for wider blocks */}
+            {width > 3 && (
+              <span className="text-[8px] text-white font-medium px-0.5 truncate block">
+                {word.text}
+              </span>
             )}
           </div>
         );

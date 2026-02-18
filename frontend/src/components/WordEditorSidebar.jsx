@@ -85,31 +85,10 @@ export default function WordEditorSidebar({
     <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4 flex flex-col max-h-[600px]">
       <h5 className="text-sm font-medium text-gray-700 mb-3">
         Word Editor ({words.length} word{words.length !== 1 ? 's' : ''})
+        <span className="block text-xs font-normal text-gray-500 mt-1">
+          Double-click any word to edit
+        </span>
       </h5>
-
-      {/* Selected word editor */}
-      {selectedWordIndex !== null && words[selectedWordIndex] && (
-        <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded">
-          <div className="text-xs text-gray-500 mb-1">
-            Editing: {words[selectedWordIndex].start.toFixed(2)}s - {words[selectedWordIndex].end.toFixed(2)}s
-          </div>
-          <input
-            type="text"
-            value={editingText}
-            onChange={(e) => setEditingText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            className="w-full px-2 py-1.5 text-sm border border-blue-300 rounded focus:outline-none focus:border-blue-500 mb-2"
-            placeholder="Edit word..."
-          />
-          <button
-            onClick={handleSaveWord}
-            disabled={!editingText.trim()}
-            className="w-full px-3 py-1.5 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            Save Word
-          </button>
-        </div>
-      )}
 
       {/* Word list */}
       <div className="flex-1 overflow-y-auto space-y-1">
@@ -140,24 +119,61 @@ export default function WordEditorSidebar({
               key={`${word.start}-${word.end}-${idx}`}
               ref={isSelected ? selectedRef : isCurrent ? currentRef : null}
               onClick={() => onSelectWord(idx)}
+              onDoubleClick={() => onSelectWord(idx)}
               className={className}
+              title="Double-click to edit this word"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm text-gray-900 truncate">
-                    {word.text}
-                    {isEdited && (
-                      <span className="ml-1 text-xs text-blue-600">●</span>
-                    )}
+              {isSelected ? (
+                // Inline editing mode when selected
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={editingText}
+                    onChange={(e) => setEditingText(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    className="w-full px-2 py-1.5 text-sm border border-blue-300 rounded focus:outline-none focus:border-blue-500"
+                    placeholder="Edit word..."
+                    autoFocus
+                    title="Press Enter to save, Esc to cancel"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleSaveWord}
+                      disabled={!editingText.trim()}
+                      className="flex-1 px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-700 transition-colors disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                    <button
+                      onClick={() => onSelectWord(null)}
+                      className="px-3 py-1.5 bg-gray-100 text-gray-700 text-xs rounded hover:bg-gray-200 transition-colors"
+                    >
+                      Cancel
+                    </button>
                   </div>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    {word.start.toFixed(2)}s - {word.end.toFixed(2)}s
+                  <div className="text-xs text-gray-500">
+                    {word.start.toFixed(2)}s - {word.end.toFixed(2)}s • #{idx + 1}
                   </div>
                 </div>
-                <div className="text-xs text-gray-400 flex-shrink-0">
-                  #{idx + 1}
+              ) : (
+                // Normal display mode
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm text-gray-900 truncate">
+                      {word.text}
+                      {isEdited && (
+                        <span className="ml-1 text-xs text-blue-600">●</span>
+                      )}
+                    </div>
+                    <div className="text-xs text-gray-500 mt-0.5">
+                      {word.start.toFixed(2)}s - {word.end.toFixed(2)}s
+                    </div>
+                  </div>
+                  <div className="text-xs text-gray-400 flex-shrink-0">
+                    #{idx + 1}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           );
         })}

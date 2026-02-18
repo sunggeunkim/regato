@@ -47,8 +47,6 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Word editing
   const [selectedWordIndex, setSelectedWordIndex] = useState(null);
   const [editedWordIndices, setEditedWordIndices] = useState(new Set());
-  const [inlineEditingWordIndex, setInlineEditingWordIndex] = useState(null);
-  const [inlineEditText, setInlineEditText] = useState("");
 
   // Caption style
   const [captionStyle, setCaptionStyle] = useState(null); // Current style being edited
@@ -313,27 +311,6 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     }
   }, [activeWords, words]);
 
-  const handleWordDoubleClick = useCallback((wordIndex) => {
-    const word = activeWords[wordIndex];
-    if (!word) return;
-
-    setInlineEditingWordIndex(wordIndex);
-    setInlineEditText(word.text);
-  }, [activeWords]);
-
-  const handleInlineEditSave = useCallback(() => {
-    if (inlineEditingWordIndex !== null && inlineEditText.trim()) {
-      handleWordEdit(inlineEditingWordIndex, inlineEditText);
-    }
-    setInlineEditingWordIndex(null);
-    setInlineEditText("");
-  }, [inlineEditingWordIndex, inlineEditText, handleWordEdit]);
-
-  const handleInlineEditCancel = useCallback(() => {
-    setInlineEditingWordIndex(null);
-    setInlineEditText("");
-  }, []);
-
   const handlePreview = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -515,15 +492,9 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               currentWordIndex={currentWordIndex}
               editedWordIndices={editedWordIndices}
               onWordClick={handleWordClick}
-              onWordDoubleClick={handleWordDoubleClick}
               clipStartTime={contextStart}
               loadingWords={loadingWords}
               allWords={words}
-              inlineEditingWordIndex={inlineEditingWordIndex}
-              inlineEditText={inlineEditText}
-              onInlineEditTextChange={setInlineEditText}
-              onInlineEditSave={handleInlineEditSave}
-              onInlineEditCancel={handleInlineEditCancel}
             />
           </div>
 
@@ -538,6 +509,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             <button
               onClick={() => setCaptionStyleExpanded(!captionStyleExpanded)}
               className="w-full flex items-center justify-between p-2 bg-gray-50 hover:bg-gray-100 rounded text-sm text-gray-700 transition-colors"
+              title="Customize font, colors, position, and animation for captions"
             >
               <div className="flex items-center gap-2">
                 <span className="font-medium">Caption Style</span>
@@ -650,6 +622,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             <button
               onClick={handlePreview}
               className="text-sm text-blue-600 hover:text-blue-700"
+              title="Preview your changes in the video player"
             >
               Preview
             </button>
@@ -657,6 +630,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               onClick={handleReset}
               disabled={!hasChanges}
               className="text-sm text-gray-500 hover:text-gray-700 disabled:opacity-30"
+              title="Discard all unsaved changes"
             >
               Reset
             </button>
@@ -664,6 +638,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               onClick={handleSave}
               disabled={isApplying || !hasChanges || !versionName.trim()}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+              title="Save changes and create both captioned and clean versions"
             >
               {isApplying ? "Saving..." : "Save Changes"}
             </button>

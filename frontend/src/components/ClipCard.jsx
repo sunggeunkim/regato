@@ -155,15 +155,23 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           <VideoPreview src={previewUrl} />
 
           {/* Caption toggle */}
-          <label className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b">
-            <input
-              type="checkbox"
-              checked={showCaptions}
-              onChange={(e) => setShowCaptions(e.target.checked)}
-              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-            />
-            <span className="text-xs text-gray-700 font-medium">
-              {showCaptions ? "Showing: With Captions" : "Showing: Clean"}
+          <label
+            className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b"
+            title="Toggle between captioned and clean video preview"
+          >
+            {!showCaptions && (
+              <input
+                type="checkbox"
+                checked={showCaptions}
+                onChange={(e) => setShowCaptions(e.target.checked)}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+            )}
+            <span
+              className="text-xs text-gray-700 font-medium"
+              onClick={() => setShowCaptions(!showCaptions)}
+            >
+              {showCaptions ? "✓ Show Captions" : "Show Captions"}
             </span>
           </label>
         </div>
@@ -220,6 +228,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
               href={previewUrl}
               download
               className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+              title={`Download ${showCaptions ? "captioned" : "clean"} version of this clip`}
             >
               📥 Download {showCaptions ? "With Captions" : "Clean"}
             </a>
@@ -230,6 +239,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                 <button
                   onClick={() => setShowVersions(!showVersions)}
                   className="bg-purple-50 hover:bg-purple-100 text-purple-700 text-sm px-3 py-1.5 rounded transition-colors border border-purple-200"
+                  title="View and switch between saved versions of this clip"
                 >
                   📜 Version History ({versions.length})
                 </button>
@@ -246,6 +256,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                         className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 ${
                           version.name === activeVersion ? 'bg-blue-50 text-blue-700 font-medium' : ''
                         }`}
+                        title={`Switch to version: ${version.name}`}
                       >
                         <div className="flex items-center justify-between">
                           <span>{version.name}</span>
@@ -287,6 +298,9 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                         ? "bg-green-100 hover:bg-green-200 text-green-800 font-medium"
                         : "bg-gray-100 hover:bg-gray-200 text-gray-700"
                     }`}
+                    title={isUniversal
+                      ? "Download high-quality version optimized for all platforms"
+                      : `Download version optimized for ${PLATFORM_LABELS[exp.platform] || exp.platform}`}
                   >
                     {isUniversal ? "Platform Export" : (PLATFORM_LABELS[exp.platform] || exp.platform)}
                   </a>
@@ -297,6 +311,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                         type="button"
                         onClick={() => handlePost(platform)}
                         className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[platform]}`}
+                        title={`Copy caption and open ${PLATFORM_LABELS[platform]} upload page`}
                       >
                         {copiedPlatform === platform ? "Copied!" : PLATFORM_LABELS[platform]}
                       </button>
@@ -306,6 +321,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                       type="button"
                       onClick={() => handlePost(exp.platform)}
                       className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[exp.platform] || "bg-blue-600 hover:bg-blue-700 text-white"}`}
+                      title={`Copy caption and open ${PLATFORM_LABELS[exp.platform]} upload page`}
                     >
                       {copiedPlatform === exp.platform ? "Copied!" : "Post"}
                     </button>
@@ -320,12 +336,14 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             <button
               onClick={() => setShowUnifiedEditor(!showUnifiedEditor)}
               className="text-xs text-blue-600 hover:text-blue-700 font-medium"
+              title="Edit clip boundaries, subtitles, and caption style"
             >
               {showUnifiedEditor ? "Close editor" : "Edit Clip"}
             </button>
             <button
               onClick={() => setShowCaption(!showCaption)}
               className="text-xs text-blue-600 hover:text-blue-700"
+              title="Generate AI-powered social media caption for this clip"
             >
               {showCaption ? "Hide caption tools" : "Generate social caption"}
             </button>

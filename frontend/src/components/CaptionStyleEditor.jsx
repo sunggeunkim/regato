@@ -95,6 +95,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
           onChange={(e) => update("font_family", e.target.value)}
           disabled={disabled}
           className="text-sm bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+          title="Choose font for captions (Auto detects Korean fonts automatically)"
         >
           {FONT_OPTIONS.map((f) => (
             <option key={f.value} value={f.value}>
@@ -105,7 +106,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Font Size */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Set caption font size">
         <span className="text-xs text-gray-500 w-16">Size</span>
         <ToggleGroup
           options={SIZE_OPTIONS}
@@ -116,7 +117,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Font Color */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Set text color for captions">
         <span className="text-xs text-gray-500 w-16">Color</span>
         <div className="flex items-center gap-1.5">
           {COLOR_PRESETS.map((c) => (
@@ -143,7 +144,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Outline Style */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Add outline or shadow to make text more readable">
         <span className="text-xs text-gray-500 w-16">Outline</span>
         <ToggleGroup
           options={OUTLINE_OPTIONS}
@@ -154,7 +155,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Position */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Set vertical position of captions on screen">
         <span className="text-xs text-gray-500 w-16">Position</span>
         <ToggleGroup
           options={POSITION_OPTIONS}
@@ -165,7 +166,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Animation */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Choose how words appear (karaoke = highlight as spoken, pop = scale up, none = static)">
         <span className="text-xs text-gray-500 w-16">Animation</span>
         <ToggleGroup
           options={ANIMATION_OPTIONS}
@@ -176,7 +177,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Background Color */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Set background color behind caption text">
         <span className="text-xs text-gray-500 w-16">BG Color</span>
         <div className="flex items-center gap-1.5">
           {BACKGROUND_COLOR_PRESETS.map((c) => (
@@ -206,7 +207,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
       </div>
 
       {/* Background Opacity */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" title="Adjust transparency of background (0% = transparent, 100% = solid)">
         <span className="text-xs text-gray-500 w-16">BG Opacity</span>
         <input
           type="range"

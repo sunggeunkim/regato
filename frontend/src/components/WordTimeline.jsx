@@ -16,15 +16,9 @@ export default function WordTimeline({
   currentWordIndex,
   editedWordIndices,
   onWordClick,
-  onWordDoubleClick,
   clipStartTime,
   loadingWords,
   allWords,
-  inlineEditingWordIndex,
-  inlineEditText,
-  onInlineEditTextChange,
-  onInlineEditSave,
-  onInlineEditCancel,
 }) {
   return (
     <div className="w-full">
@@ -42,15 +36,9 @@ export default function WordTimeline({
           currentWordIndex={currentWordIndex}
           editedWordIndices={editedWordIndices}
           onWordClick={onWordClick}
-          onWordDoubleClick={onWordDoubleClick}
           clipStartTime={clipStartTime}
           duration={duration}
           allWords={allWords}
-          inlineEditingWordIndex={inlineEditingWordIndex}
-          inlineEditText={inlineEditText}
-          onInlineEditTextChange={onInlineEditTextChange}
-          onInlineEditSave={onInlineEditSave}
-          onInlineEditCancel={onInlineEditCancel}
         />
       )}
 
@@ -85,7 +73,7 @@ export default function WordTimeline({
             <span>Edited word</span>
           </div>
           <span className="text-gray-400">|</span>
-          <span>Click words to select • Double-click to edit • Spacebar to play/pause • Arrows to navigate</span>
+          <span>Click words to select in Word Editor • Spacebar to play/pause • Arrows to navigate</span>
         </div>
       </div>
     </div>
