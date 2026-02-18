@@ -150,3 +150,480 @@ async def test_cannot_retry_other_users_job(user_client, db):
 async def test_retry_nonexistent_job(user_client):
     res = await user_client.post("/api/jobs/nonexistent/retry")
     assert res.status_code == 404
+
+
+# --- Prompt details endpoint tests ---
+
+
+@pytest.mark.asyncio
+async def test_get_prompt_details_with_version(user_client, db):
+    from app.db_models import Project, PromptVersion
+
+    # Create project
+    project = Project(id="proj-1", name="Test Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    # Create prompt version
+    pv = PromptVersion(
+        id="pv-1",
+        project_id="proj-1",
+        user_id="user-1",
+        version=1,
+        system_prompt="Custom system prompt",
+        user_prompt="Custom instructions",
+        min_clip_duration=20,
+        max_clip_duration=45,
+    )
+    db.add(pv)
+    await db.flush()
+
+    # Create job with prompt version
+    job = JobRecord(
+        id="job-with-prompt",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        project_id="proj-1",
+        prompt_version_id="pv-1",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.get("/api/jobs/job-with-prompt/prompt-details")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["system_prompt"] == "Custom system prompt"
+    assert data["user_prompt"] == "Custom instructions"
+    assert data["min_clip_duration"] == 20
+    assert data["max_clip_duration"] == 45
+    assert data["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_get_prompt_details_without_version(user_client, db):
+    # Job without prompt version should return defaults
+    job = JobRecord(
+        id="job-no-prompt",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.get("/api/jobs/job-no-prompt/prompt-details")
+    assert res.status_code == 200
+    data = res.json()
+    assert "social media content strategist" in data["system_prompt"]
+    assert data["user_prompt"] is None
+    assert data["min_clip_duration"] == 15
+    assert data["max_clip_duration"] == 60
+    assert data["version"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_prompt_details_requires_auth(anon_client, user_client, db):
+    job = JobRecord(
+        id="auth-test-job",
+        user_id="user-1",
+        source_type="youtube",
+        status="complete",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await anon_client.get("/api/jobs/auth-test-job/prompt-details")
+    assert res.status_code == 401
+
+
+# --- Retry with new prompt tests ---
+
+
+@pytest.mark.asyncio
+async def test_retry_with_new_prompt_creates_new_job(user_client, db):
+    from app.db_models import Project
+
+    # Create project
+    project = Project(id="proj-retry", name="Retry Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    # Create original job
+    job = JobRecord(
+        id="original-job",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/watch?v=test",
+        status="complete",
+        title="Original Title",
+        project_id="proj-retry",
+        platforms="instagram,youtube",
+    )
+    db.add(job)
+    await db.commit()
+
+    # Retry with new prompt
+    res = await user_client.post(
+        "/api/jobs/original-job/retry-with-prompt",
+        json={
+            "system_prompt": "New system prompt",
+            "user_prompt": "New instructions",
+            "min_clip_duration": 10,
+            "max_clip_duration": 30,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+
+    # New job should have different ID
+    assert data["job_id"] != "original-job"
+    assert data["status"] == "queued"
+    assert data["title"] == "v1 - Original Title"
+    assert data["prompt_version"]["version"] == 1
+    assert data["prompt_version"]["min_clip_duration"] == 10
+    assert data["prompt_version"]["max_clip_duration"] == 30
+
+    # Original job should remain unchanged
+    res = await user_client.get("/api/jobs/original-job")
+    assert res.status_code == 200
+    original = res.json()
+    assert original["status"] == "complete"
+    assert original["title"] == "Original Title"
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_version_based_title(user_client, db):
+    from app.db_models import Project, PromptVersion
+
+    # Create project
+    project = Project(id="proj-title", name="Title Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    # Create existing prompt version v1
+    pv1 = PromptVersion(
+        id="pv-title-1",
+        project_id="proj-title",
+        user_id="user-1",
+        version=1,
+        system_prompt="First prompt",
+        min_clip_duration=15,
+        max_clip_duration=60,
+    )
+    db.add(pv1)
+    await db.flush()
+
+    # Create job with v1
+    job = JobRecord(
+        id="job-title",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        title="My Video",
+        project_id="proj-title",
+        prompt_version_id="pv-title-1",
+    )
+    db.add(job)
+    await db.commit()
+
+    # Retry creates v2
+    res = await user_client.post(
+        "/api/jobs/job-title/retry-with-prompt",
+        json={
+            "system_prompt": "Second prompt",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["title"] == "v2 - My Video"
+    assert res.json()["prompt_version"]["version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_strips_existing_version_prefix(user_client, db):
+    from app.db_models import Project
+
+    project = Project(id="proj-strip", name="Strip Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    job = JobRecord(
+        id="job-strip",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        title="v2 - Original Title",
+        project_id="proj-strip",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-strip/retry-with-prompt",
+        json={
+            "system_prompt": "New prompt",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 200
+    # Should strip "v2 - " and add "v1 - "
+    assert res.json()["title"] == "v1 - Original Title"
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_deduplication(user_client, db):
+    from app.db_models import Project, PromptVersion
+
+    project = Project(id="proj-dedup", name="Dedup Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    # Create existing prompt version
+    pv = PromptVersion(
+        id="pv-dedup",
+        project_id="proj-dedup",
+        user_id="user-1",
+        version=1,
+        system_prompt="Same prompt",
+        user_prompt="Same instructions",
+        min_clip_duration=15,
+        max_clip_duration=60,
+    )
+    db.add(pv)
+    await db.flush()
+
+    job = JobRecord(
+        id="job-dedup",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        project_id="proj-dedup",
+        prompt_version_id="pv-dedup",
+    )
+    db.add(job)
+    await db.commit()
+
+    # Retry with identical prompt
+    res = await user_client.post(
+        "/api/jobs/job-dedup/retry-with-prompt",
+        json={
+            "system_prompt": "Same prompt",
+            "user_prompt": "Same instructions",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    # Should reuse existing prompt version
+    assert data["prompt_version"]["id"] == "pv-dedup"
+    assert data["prompt_version"]["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_validation_min_gte_max(user_client, db):
+    from app.db_models import Project
+
+    project = Project(id="proj-val", name="Val Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    job = JobRecord(
+        id="job-val",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        project_id="proj-val",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-val/retry-with-prompt",
+        json={
+            "system_prompt": "Test",
+            "min_clip_duration": 60,
+            "max_clip_duration": 30,
+        },
+    )
+    assert res.status_code == 400
+    assert "min_clip_duration must be less than max_clip_duration" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_validation_empty_system_prompt(user_client, db):
+    from app.db_models import Project
+
+    project = Project(id="proj-empty", name="Empty Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    job = JobRecord(
+        id="job-empty",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        project_id="proj-empty",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-empty/retry-with-prompt",
+        json={
+            "system_prompt": "",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 400
+    assert "system_prompt is required" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_validation_user_prompt_too_long(user_client, db):
+    from app.db_models import Project
+
+    project = Project(id="proj-long", name="Long Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    job = JobRecord(
+        id="job-long",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        project_id="proj-long",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-long/retry-with-prompt",
+        json={
+            "system_prompt": "Test",
+            "user_prompt": "x" * 2001,
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 400
+    assert "2000 characters" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_only_for_terminal_states(user_client, db):
+    from app.db_models import Project
+
+    project = Project(id="proj-running", name="Running Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    # Job is still running
+    job = JobRecord(
+        id="job-running",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="analyzing",
+        project_id="proj-running",
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-running/retry-with-prompt",
+        json={
+            "system_prompt": "Test",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 400
+    assert "completed, failed, or cancelled" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_requires_project(user_client, db):
+    # Job without project should fail
+    job = JobRecord(
+        id="job-no-proj",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/test",
+        status="complete",
+        project_id=None,
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-no-proj/retry-with-prompt",
+        json={
+            "system_prompt": "Test",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 400
+    assert "must belong to a project" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_copies_job_fields(user_client, db):
+    from app.db_models import Project
+
+    project = Project(id="proj-copy", name="Copy Project", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    # Create job with various configs
+    job = JobRecord(
+        id="job-copy",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/watch?v=test",
+        status="complete",
+        title="Original",
+        project_id="proj-copy",
+        platforms="instagram,tiktok",
+        mode="ai",
+        caption_style='{"font": "Arial"}',
+        audio_config='{"audio_track_id": "track-1"}',
+        overlay_config='{"overlay_id": "overlay-1"}',
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/job-copy/retry-with-prompt",
+        json={
+            "system_prompt": "New prompt",
+            "min_clip_duration": 15,
+            "max_clip_duration": 60,
+        },
+    )
+    assert res.status_code == 200
+    new_job_id = res.json()["job_id"]
+
+    # Check new job has copied fields
+    res = await user_client.get(f"/api/jobs/{new_job_id}")
+    assert res.status_code == 200
+    new_job = res.json()
+    assert new_job["platforms"] == ["instagram", "tiktok"]
+    assert new_job["mode"] == "ai"
+    assert new_job["caption_style"]["font"] == "Arial"
+    assert new_job["audio_config"]["audio_track_id"] == "track-1"
+    assert new_job["overlay_config"]["overlay_id"] == "overlay-1"
+    assert new_job["manual_segments"] is None  # Should NOT copy manual segments

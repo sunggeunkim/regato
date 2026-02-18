@@ -101,6 +101,25 @@ export async function retryJob(jobId) {
   return res.json();
 }
 
+export async function getJobPromptDetails(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/prompt-details`);
+  if (!res.ok) throw new Error(`Failed to load prompt: ${res.status}`);
+  return res.json();
+}
+
+export async function retryJobWithPrompt(jobId, promptData) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/retry-with-prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(promptData),
+  });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to retry job: ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function cancelJob(jobId) {
   const res = await fetch(`${API_BASE}/jobs/${jobId}/cancel`, { method: "POST" });
   return res.json();

@@ -20,6 +20,23 @@ from app.services.storage import r2_delete_prefix, r2_download_if_missing, r2_up
 router = APIRouter()
 
 
+def generate_version_title(original_title: str, new_version: int) -> str:
+    """Generate title like 'v2 - Original Title'.
+
+    Strips existing version prefixes:
+    - "v2 - Old" -> "v3 - Old"
+    - "Copy - Title" -> "v2 - Title"
+    - "Copy 3 - Title" -> "v2 - Title"
+    """
+    import re
+    base_title = original_title or "Untitled"
+    # Strip existing version prefix
+    base_title = re.sub(r'^v\d+\s*-\s*', '', base_title)
+    # Strip copy prefix
+    base_title = re.sub(r'^Copy\s*(\d+)?\s*-\s*', '', base_title)
+    return f"v{new_version} - {base_title.strip()}"
+
+
 def _job_to_dict(job):
     return {
         "id": job.id,
@@ -399,6 +416,196 @@ async def retry_job_endpoint(
     asyncio.create_task(run_pipeline(job_id, source))
 
     return {"job_id": job_id, "status": "queued"}
+
+
+@router.get("/jobs/{job_id}/prompt-details")
+async def get_job_prompt_details(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Get full prompt details for editing."""
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    # Return prompt version details if available
+    if job.prompt_version:
+        return {
+            "system_prompt": job.prompt_version.system_prompt,
+            "user_prompt": job.prompt_version.user_prompt,
+            "min_clip_duration": job.prompt_version.min_clip_duration,
+            "max_clip_duration": job.prompt_version.max_clip_duration,
+            "version": job.prompt_version.version,
+        }
+
+    # Fallback to defaults for jobs without prompt version
+    from app.services.analyzer import DEFAULT_SYSTEM_PROMPT
+    return {
+        "system_prompt": DEFAULT_SYSTEM_PROMPT,
+        "user_prompt": None,
+        "min_clip_duration": 15,
+        "max_clip_duration": 60,
+        "version": None,
+    }
+
+
+@router.post("/jobs/{job_id}/retry-with-prompt")
+async def retry_job_with_prompt(
+    job_id: str,
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Create a new job with a new prompt version."""
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    # Only allow retrying completed/failed/cancelled jobs
+    if job.status not in ("complete", "failed", "cancelled"):
+        raise HTTPException(
+            status_code=400,
+            detail="Can only retry completed, failed, or cancelled jobs",
+        )
+
+    # Extract and validate prompt data
+    system_prompt = body.get("system_prompt")
+    user_prompt = body.get("user_prompt")
+    min_clip_duration = body.get("min_clip_duration", 15)
+    max_clip_duration = body.get("max_clip_duration", 60)
+    title_override = body.get("title")
+
+    if not system_prompt:
+        raise HTTPException(status_code=400, detail="system_prompt is required")
+
+    if user_prompt and len(user_prompt) > 2000:
+        raise HTTPException(
+            status_code=400,
+            detail="user_prompt must be 2000 characters or fewer",
+        )
+
+    # Validate durations
+    if not (5 <= min_clip_duration <= 300):
+        raise HTTPException(
+            status_code=400,
+            detail="min_clip_duration must be between 5 and 300 seconds",
+        )
+    if not (10 <= max_clip_duration <= 600):
+        raise HTTPException(
+            status_code=400,
+            detail="max_clip_duration must be between 10 and 600 seconds",
+        )
+    if min_clip_duration >= max_clip_duration:
+        raise HTTPException(
+            status_code=400,
+            detail="min_clip_duration must be less than max_clip_duration",
+        )
+
+    # Check if job has a project
+    if not job.project_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Job must belong to a project to create prompt versions",
+        )
+
+    # Create or reuse prompt version (same deduplication logic as job creation)
+    existing_pv_result = await db.execute(
+        select(PromptVersion).where(
+            PromptVersion.project_id == job.project_id,
+            PromptVersion.system_prompt == system_prompt,
+            PromptVersion.user_prompt == (user_prompt or None),
+            PromptVersion.min_clip_duration == min_clip_duration,
+            PromptVersion.max_clip_duration == max_clip_duration,
+        ).order_by(PromptVersion.version.desc()).limit(1)
+    )
+    existing_pv = existing_pv_result.scalar_one_or_none()
+
+    if existing_pv:
+        prompt_version_id = existing_pv.id
+        new_version = existing_pv.version
+    else:
+        from sqlalchemy import func as sa_func
+        result = await db.execute(
+            select(sa_func.coalesce(sa_func.max(PromptVersion.version), 0)).where(
+                PromptVersion.project_id == job.project_id
+            )
+        )
+        current_max = result.scalar()
+
+        pv = PromptVersion(
+            project_id=job.project_id,
+            user_id=user.id,
+            version=current_max + 1,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            min_clip_duration=min_clip_duration,
+            max_clip_duration=max_clip_duration,
+        )
+        db.add(pv)
+        await db.flush()
+        prompt_version_id = pv.id
+        new_version = pv.version
+
+    # Generate new job ID and title
+    new_job_id = str(uuid.uuid4())
+    new_title = title_override or generate_version_title(job.title, new_version)
+
+    # Create job directory
+    job_dir = settings.data_dir / "jobs" / new_job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "clips").mkdir(exist_ok=True)
+
+    # Reconstruct source
+    if job.source_type == "youtube":
+        source = job.source_url
+    else:
+        # For uploads, verify source file exists
+        source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+        r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+        if not source_path.exists():
+            raise HTTPException(
+                status_code=400,
+                detail="Source video no longer available",
+            )
+        source = str(source_path)
+
+    # Create new job with copied fields
+    new_job = await create_job(
+        db,
+        job_id=new_job_id,
+        user_id=user.id,
+        source_type=job.source_type,
+        project_id=job.project_id,
+        source_url=job.source_url,
+        source_filename=job.source_filename,
+        title=new_title,
+        platforms=job.platforms,
+        mode=job.mode,
+        prompt_version_id=prompt_version_id,
+        manual_segments=None,  # Don't copy manual segments for prompt editing
+        user_prompt=user_prompt,
+        caption_style=job.caption_style,
+        audio_config=job.audio_config,
+        overlay_config=job.overlay_config,
+    )
+    await db.commit()
+
+    # Start pipeline
+    from app.services.pipeline import run_pipeline
+    asyncio.create_task(run_pipeline(new_job_id, source))
+
+    return {
+        "job_id": new_job.id,
+        "status": new_job.status,
+        "title": new_job.title,
+        "prompt_version": {
+            "id": prompt_version_id,
+            "version": new_version,
+            "min_clip_duration": min_clip_duration,
+            "max_clip_duration": max_clip_duration,
+        },
+    }
 
 
 @router.post("/jobs/{job_id}/cancel")

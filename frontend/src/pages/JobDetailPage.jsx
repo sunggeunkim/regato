@@ -7,6 +7,7 @@ import TagManager from "../components/TagManager";
 import TranscriptViewer from "../components/TranscriptViewer";
 import TranslationPanel from "../components/TranslationPanel";
 import SceneViewer from "../components/SceneViewer";
+import PromptEditor from "../components/PromptEditor";
 import { useSSE } from "../hooks/useSSE";
 import {
   getJob,
@@ -19,6 +20,7 @@ import {
   updateJob,
   deleteJob,
   cancelJob,
+  getJobPromptDetails,
 } from "../api";
 
 const STATUS_TO_STEP = {
@@ -40,6 +42,7 @@ export default function JobDetailPage() {
   const [showTranscript, setShowTranscript] = useState(false);
   const [showScenes, setShowScenes] = useState(false);
   const [currentTime, setCurrentTime] = useState(Date.now());
+  const [promptDetails, setPromptDetails] = useState(null);
   const { progress, clips, status: sseStatus, error, stepTimes, jobStartTime, videoDuration } = useSSE(jobId, job);
 
   const fetchJob = useCallback(async () => {
@@ -57,11 +60,26 @@ export default function JobDetailPage() {
     setAllProjects(data.projects);
   }, []);
 
+  const fetchPromptDetails = useCallback(async () => {
+    try {
+      const data = await getJobPromptDetails(jobId);
+      setPromptDetails(data);
+    } catch (err) {
+      console.error("Failed to load prompt details:", err);
+    }
+  }, [jobId]);
+
   useEffect(() => {
     fetchJob();
     fetchTags();
     fetchProjects();
   }, [fetchJob, fetchTags, fetchProjects]);
+
+  useEffect(() => {
+    if (job && (job.mode === "ai" || job.mode === "scene")) {
+      fetchPromptDetails();
+    }
+  }, [job?.id, job?.mode, fetchPromptDetails]);
 
   useEffect(() => {
     if (sseStatus === "complete") fetchJob();
@@ -199,6 +217,17 @@ export default function JobDetailPage() {
             <p className="text-xs font-medium text-indigo-700 mb-1">Custom instructions</p>
             <p className="text-sm text-indigo-900">{job.user_prompt}</p>
           </div>
+        )}
+
+        {/* Prompt Editor */}
+        {(isComplete || isFailed || isCancelled) &&
+         (job.mode === "ai" || job.mode === "scene") &&
+         promptDetails && (
+          <PromptEditor
+            jobId={jobId}
+            initialPrompt={promptDetails}
+            onRetryStarted={(newJobId) => navigate(`/jobs/${newJobId}`)}
+          />
         )}
 
         {isRunning && sseStatus === "running" && (
