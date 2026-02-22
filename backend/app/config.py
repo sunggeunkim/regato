@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # TTS
     tts_provider: str = "openai"  # openai
 
+    # FFmpeg hardware acceleration
+    ffmpeg_hwaccel: str = "auto"  # none | cuda | auto
+
     model_config = {"env_file": ".env"}
 
     def ensure_dirs(self):

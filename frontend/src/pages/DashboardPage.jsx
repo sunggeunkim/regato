@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import { useAuth } from "../contexts/AuthContext";
-import { listProjects, createProject, listJobs, createJobFromURL } from "../api";
+import { listProjects, createProject, updateProject, listJobs, createJobFromURL } from "../api";
 
 function timeAgo(dateStr) {
   if (!dateStr) return null;
@@ -45,6 +45,10 @@ export default function DashboardPage() {
   const [quickProject, setQuickProject] = useState("");
   const [quickSubmitting, setQuickSubmitting] = useState(false);
 
+  // Project editing state
+  const [editingProjectId, setEditingProjectId] = useState(null);
+  const [editProjectName, setEditProjectName] = useState("");
+
   const activeTenantId = user?.active_tenant_id || null;
   const scopeLabel = user?.active_tenant?.name || "Personal";
 
@@ -86,6 +90,20 @@ export default function DashboardPage() {
     } catch {
       setQuickSubmitting(false);
     }
+  };
+
+  const handleRenameProject = async (projectId) => {
+    if (!editProjectName.trim()) return;
+    await updateProject(projectId, { name: editProjectName.trim() });
+    setEditingProjectId(null);
+    setEditProjectName("");
+    fetchProjects();
+  };
+
+  const startEditingProject = (e, project) => {
+    e.stopPropagation(); // Prevent navigation
+    setEditingProjectId(project.id);
+    setEditProjectName(project.name);
   };
 
   return (
@@ -177,7 +195,41 @@ export default function DashboardPage() {
                 onClick={() => navigate(`/projects/${p.id}`)}
                 className="bg-white border border-gray-200 rounded-lg p-5 cursor-pointer hover:border-blue-300 hover:shadow-md transition-all"
               >
-                <h3 className="text-lg font-semibold text-gray-900">{p.name}</h3>
+                {editingProjectId === p.id ? (
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <input
+                      autoFocus
+                      value={editProjectName}
+                      onChange={(e) => setEditProjectName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          handleRenameProject(p.id);
+                        } else if (e.key === "Escape") {
+                          setEditingProjectId(null);
+                          setEditProjectName("");
+                        }
+                      }}
+                      onBlur={() => {
+                        if (editProjectName.trim()) {
+                          handleRenameProject(p.id);
+                        } else {
+                          setEditingProjectId(null);
+                          setEditProjectName("");
+                        }
+                      }}
+                      className="w-full text-lg font-semibold border border-blue-500 rounded px-2 py-1 text-gray-900 focus:outline-none"
+                      title="Press Enter to save, Esc to cancel"
+                    />
+                  </div>
+                ) : (
+                  <h3
+                    onClick={(e) => startEditingProject(e, p)}
+                    className="text-lg font-semibold text-gray-900 hover:text-gray-600 transition-colors"
+                    title="Click to rename project"
+                  >
+                    {p.name}
+                  </h3>
+                )}
                 <p className="text-sm text-gray-600 mt-1">
                   <span className="font-medium">{p.job_count || 0}</span> job{p.job_count !== 1 ? "s" : ""}
                 </p>

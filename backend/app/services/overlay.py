@@ -2,6 +2,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from app.services.ffmpeg_utils import video_encode_args
+
 
 def _get_duration(video_path: Path) -> float:
     """Get video duration in seconds using ffprobe."""
@@ -36,7 +38,7 @@ def _prepare_segment(
                 "-t", str(duration),
                 "-vf", f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,"
                        f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2",
-                "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                *video_encode_args(), "-pix_fmt", "yuv420p",
                 "-r", "30",
                 "-c:a", "aac",
                 "-shortest",
@@ -53,7 +55,7 @@ def _prepare_segment(
                 "-i", str(media_path),
                 "-vf", f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,"
                        f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2",
-                "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                *video_encode_args(), "-pix_fmt", "yuv420p",
                 "-r", "30",
                 "-c:a", "aac",
                 str(output_path),
@@ -91,7 +93,7 @@ def apply_overlays(
             [
                 "ffmpeg", "-y",
                 "-i", str(video_path),
-                "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                *video_encode_args(), "-pix_fmt", "yuv420p",
                 "-r", "30",
                 "-c:a", "aac",
                 str(main_prepared),

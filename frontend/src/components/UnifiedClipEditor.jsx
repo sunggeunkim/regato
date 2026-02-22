@@ -26,8 +26,8 @@ function parseTimeInput(str) {
 export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const videoRef = useRef(null);
 
-  // Context window: show ±30s around the clip (or until video boundaries)
-  const CONTEXT_SECONDS = 30;
+  // Context window: show ±60s around the clip (or until video boundaries)
+  const CONTEXT_SECONDS = 60;
   const contextStart = Math.max(0, clip.start_time - CONTEXT_SECONDS);
   const contextEnd = clip.end_time + CONTEXT_SECONDS; // Will be clamped by video duration
   const contextDuration = contextEnd - contextStart;
@@ -248,19 +248,6 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     setCurrentTime(video.currentTime);
   }, []);
 
-  // Auto-stop playback at trimEnd
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    const onUpdate = () => {
-      if (video.currentTime > trimEnd) {
-        video.pause();
-        video.currentTime = trimEnd;
-      }
-    };
-    video.addEventListener("timeupdate", onUpdate);
-    return () => video.removeEventListener("timeupdate", onUpdate);
-  }, [trimEnd]);
 
   // Set initial video time to clip start (not context start)
   useEffect(() => {
@@ -619,6 +606,13 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
           {/* Action buttons */}
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => handleSeek(trimStart)}
+              className="text-sm text-blue-600 hover:text-blue-700"
+              title="Jump to clip start"
+            >
+              ⏮ Go to Start
+            </button>
             <button
               onClick={handlePreview}
               className="text-sm text-blue-600 hover:text-blue-700"

@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+from app.services.ffmpeg_utils import video_encode_args
+
 POSITION_MAP = {
     "top-left": "10:10",
     "top-right": "main_w-overlay_w-10:10",
@@ -32,7 +34,7 @@ def apply_watermark(
             "-i", str(watermark_path),
             "-filter_complex", filter_complex,
             "-map", "[out]", "-map", "0:a?",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            *video_encode_args(),
             "-c:a", "copy",
             str(output_path),
         ],

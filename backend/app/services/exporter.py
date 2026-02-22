@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+from app.services.ffmpeg_utils import video_encode_args_bitrate
+
 PLATFORM_PRESETS = {
     "instagram": {
         "video_bitrate": "3500k",
@@ -42,11 +44,12 @@ def export_for_platform(input_path: Path, platform: str, output_path: Path) -> P
     subprocess.run(
         [
             "ffmpeg", "-y", "-i", str(input_path),
-            "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2",
+            *video_encode_args_bitrate(
+                bitrate=max_bitrate,
+                maxrate=max_bitrate,
+                bufsize=bufsize,
+            ),
             "-pix_fmt", "yuv420p",
-            "-b:v", max_bitrate,
-            "-maxrate", max_bitrate,
-            "-bufsize", bufsize,
             "-r", str(preset["fps"]),
             "-c:a", "aac", "-b:a", preset["audio_bitrate"],
             "-ar", preset["audio_sample_rate"], "-ac", "2",

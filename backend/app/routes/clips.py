@@ -22,7 +22,7 @@ from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
 from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
-from app.services.storage import r2_download_if_missing, r2_presigned_url, r2_upload
+from app.services.storage import r2_delete, r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
 router = APIRouter()
@@ -516,10 +516,12 @@ def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float,
     )
 
     if clip_transcript_path.exists():
-        # Use clip-specific edited transcript
+        # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
         clip_transcript_data = json.loads(clip_transcript_path.read_text())
-        words = clip_transcript_data.get("words", [])
-        logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(words)} words")
+        all_words = clip_transcript_data.get("words", [])
+        # Filter to clip boundaries (editor saves ±30s context words)
+        words = [w for w in all_words if w["end"] > start_time and w["start"] < end_time]
+        logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(words)} words (filtered from {len(all_words)})")
         return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
 
     # Fall back to original transcript
@@ -1164,6 +1166,12 @@ async def generate_captioned_edit(
     if not words:
         raise HTTPException(status_code=400, detail="No transcript available")
 
+    # Adjust timestamps relative to clip start (cropped video starts at 0:00)
+    words = [
+        Word(text=w.text, start=w.start - clip.start_time, end=w.end - clip.start_time)
+        for w in words
+    ]
+
     # Load caption style (clip-specific or job default)
     clip_style_path = clips_dir / f"{clip_name}_caption_style.json"
     r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", clip_style_path)
@@ -1423,6 +1431,62 @@ async def get_clip_version_data(
         "caption_style": caption_style,
         "boundaries": version["boundaries"],
         "created_at": version["created_at"]
+    }
+
+
+@router.delete("/clips/{clip_id}/version/{version_name}")
+async def delete_clip_version(
+    clip_id: str,
+    version_name: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Delete a saved version and its associated files."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job = await get_job(db, clip.job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job_id = clip.job_id
+    clip_name = f"clip_{clip.index + 1:03d}"
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+    metadata = _load_version_metadata(job_id, clip_name)
+
+    # Find version entry by name
+    version = next((v for v in metadata["versions"] if v["name"] == version_name), None)
+    if not version:
+        raise HTTPException(status_code=404, detail=f"Version '{version_name}' not found")
+
+    # Delete associated files (local + R2)
+    file_keys = ["captioned_filename", "clean_filename", "transcript_filename", "caption_style_filename"]
+    for key in file_keys:
+        filename = version.get(key)
+        if filename:
+            local_path = clips_dir / filename
+            local_path.unlink(missing_ok=True)
+            r2_delete(f"jobs/{job_id}/clips/{filename}")
+
+    # Remove version from list
+    metadata["versions"] = [v for v in metadata["versions"] if v["name"] != version_name]
+
+    # If deleted version was the active one, fall back
+    if metadata["active_version"] == version_name:
+        if metadata["versions"]:
+            metadata["active_version"] = metadata["versions"][-1]["name"]
+        else:
+            metadata["active_version"] = None
+
+    _save_version_metadata(job_id, clip_name, metadata)
+
+    return {
+        "ok": True,
+        "deleted_version": version_name,
+        "active_version": metadata["active_version"],
+        "versions_remaining": len(metadata["versions"]),
     }
 
 

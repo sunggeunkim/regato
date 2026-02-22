@@ -48,14 +48,27 @@ export default function WordEditorSidebar({
 
   const handleSaveWord = () => {
     if (selectedWordIndex !== null && editingText.trim()) {
-      onEditWord(selectedWordIndex, editingText.trim());
+      const originalText = words[selectedWordIndex]?.text;
+      if (editingText.trim() !== originalText) {
+        onEditWord(selectedWordIndex, editingText.trim());
+      }
     }
+  };
+
+  const handleBlur = () => {
+    handleSaveWord();
+    onSelectWord(null);
   };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSaveWord();
+      onSelectWord(null);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setEditingText(words[selectedWordIndex]?.text || '');
+      onSelectWord(null);
     }
   };
 
@@ -125,32 +138,18 @@ export default function WordEditorSidebar({
             >
               {isSelected ? (
                 // Inline editing mode when selected
-                <div className="space-y-2">
+                <div className="space-y-1">
                   <input
                     type="text"
                     value={editingText}
                     onChange={(e) => setEditingText(e.target.value)}
                     onKeyDown={handleKeyDown}
+                    onBlur={handleBlur}
                     className="w-full px-2 py-1.5 text-sm border border-blue-300 rounded focus:outline-none focus:border-blue-500"
                     placeholder="Edit word..."
                     autoFocus
-                    title="Press Enter to save, Esc to cancel"
+                    title="Click away or press Enter to apply. Esc to cancel."
                   />
-                  <div className="flex gap-2">
-                    <button
-                      onClick={handleSaveWord}
-                      disabled={!editingText.trim()}
-                      className="flex-1 px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-700 transition-colors disabled:opacity-50"
-                    >
-                      Save
-                    </button>
-                    <button
-                      onClick={() => onSelectWord(null)}
-                      className="px-3 py-1.5 bg-gray-100 text-gray-700 text-xs rounded hover:bg-gray-200 transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </div>
                   <div className="text-xs text-gray-500">
                     {word.start.toFixed(2)}s - {word.end.toFixed(2)}s • #{idx + 1}
                   </div>
@@ -181,8 +180,8 @@ export default function WordEditorSidebar({
 
       {/* Instructions */}
       <div className="mt-3 pt-3 border-t border-gray-200 text-xs text-gray-500">
-        <p>Click a word to select and edit it.</p>
-        <p className="mt-1">Press Enter to save changes.</p>
+        <p>Click a word to edit. Click away or Enter to apply.</p>
+        <p className="mt-1">Press Esc to cancel.</p>
         <div className="mt-2 flex items-center gap-3">
           <div className="flex items-center gap-1">
             <div className="w-3 h-3 bg-yellow-50 border border-yellow-300 rounded"></div>

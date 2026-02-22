@@ -533,6 +533,17 @@ export async function setActiveVersion(clipId, versionName) {
   return res.json();
 }
 
+export async function deleteVersion(clipId, versionName) {
+  const res = await fetch(`${API_BASE}/clips/${clipId}/version/${encodeURIComponent(versionName)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || `Failed to delete version: ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function getClipVersionData(clipId, versionName) {
   const res = await fetch(`${API_BASE}/clips/${clipId}/version/${encodeURIComponent(versionName)}`);
   if (!res.ok) throw new Error(`Failed to load version data: ${res.status}`);

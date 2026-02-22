@@ -4,6 +4,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from app.services.ffmpeg_utils import video_encode_args
+
 
 def detect_face_center_x(video_path: Path, sample_interval: int = 30) -> int | None:
     """Sample frames and find the median horizontal center of detected faces."""
@@ -75,7 +77,7 @@ def crop_to_vertical(input_path: Path, output_path: Path) -> Path:
         [
             "ffmpeg", "-y", "-i", str(input_path),
             "-vf", f"crop={crop_w}:{height}:{x_offset}:0,scale=1080:1920:flags=lanczos",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            *video_encode_args(),
             "-c:a", "copy",
             str(output_path),
         ],

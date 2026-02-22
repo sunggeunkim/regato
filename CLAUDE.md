@@ -121,3 +121,4 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 - `SESSION_MAX_AGE_DAYS` (`7`)
 - `STORAGE_BACKEND` (`local` or `s3`), `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT_URL` (required for R2)
 - `TTS_PROVIDER` (`openai`)
+- `FFMPEG_HWACCEL` (`auto`) — `none` forces libx264, `cuda` forces h264_nvenc, `auto` detects NVENC at startup

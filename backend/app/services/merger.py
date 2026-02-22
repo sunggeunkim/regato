@@ -2,6 +2,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from app.services.ffmpeg_utils import video_encode_args
+
 
 def merge_clips(
     clip_paths: list[Path],
@@ -55,7 +57,7 @@ def _merge_concat(clip_paths: list[Path], output: Path) -> None:
             *inputs,
             "-filter_complex", filter_complex,
             "-map", "[outv]", "-map", "[outa]",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            *video_encode_args(),
             "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart",
             str(output),
@@ -80,7 +82,7 @@ def _merge_crossfade(clip_paths: list[Path], output: Path, fade_duration: float)
                 f"[0:v][1:v]xfade=transition=fade:duration={fade_duration}:offset={offset}[outv];"
                 f"[0:a][1:a]acrossfade=d={fade_duration}[outa]",
                 "-map", "[outv]", "-map", "[outa]",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                *video_encode_args(),
                 "-c:a", "aac", "-b:a", "128k",
                 "-movflags", "+faststart",
                 str(output),
@@ -106,7 +108,7 @@ def _merge_crossfade(clip_paths: list[Path], output: Path, fade_duration: float)
                         f"[0:v][1:v]xfade=transition=fade:duration={fade_duration}:offset={offset}[outv];"
                         f"[0:a][1:a]acrossfade=d={fade_duration}[outa]",
                         "-map", "[outv]", "-map", "[outa]",
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                        *video_encode_args(),
                         "-c:a", "aac", "-b:a", "128k",
                         "-movflags", "+faststart",
                         str(temp_output),

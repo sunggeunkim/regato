@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
-import { updateClip, getClipVersions, setActiveVersion as setActiveVersionAPI } from "../api";
+import { updateClip, getClipVersions, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -41,6 +41,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [versions, setVersions] = useState([]);
   const [loadingVersions, setLoadingVersions] = useState(true);
   const [showVersions, setShowVersions] = useState(false);
+  const [deletingVersion, setDeletingVersion] = useState(null);
 
   // Load versions on mount
   useEffect(() => {
@@ -68,6 +69,26 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
       setShowCaptions(true); // Auto-enable captions when selecting version
     } catch (err) {
       console.error("Failed to set active version:", err);
+    }
+  };
+
+  const handleDeleteVersion = async (e, versionName) => {
+    e.stopPropagation();
+    if (deletingVersion !== versionName) {
+      // First click: arm confirmation
+      setDeletingVersion(versionName);
+      setTimeout(() => setDeletingVersion(null), 3000);
+      return;
+    }
+    // Second click: actually delete
+    try {
+      const result = await deleteVersion(clip.id, versionName);
+      setDeletingVersion(null);
+      await loadVersions();
+      setActiveVersion(result.active_version);
+    } catch (err) {
+      console.error("Failed to delete version:", err);
+      setDeletingVersion(null);
     }
   };
 
@@ -242,28 +263,45 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                 {showVersions && (
                   <div className="absolute top-full left-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10 min-w-[220px]">
                     {versions.map((version) => (
-                      <button
+                      <div
                         key={version.name}
-                        onClick={() => {
-                          handleSelectVersion(version.name);
-                          setShowVersions(false);
-                        }}
-                        className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 ${
-                          version.name === activeVersion ? 'bg-blue-50 text-blue-700 font-medium' : ''
+                        className={`flex items-center hover:bg-gray-50 ${
+                          version.name === activeVersion ? 'bg-blue-50' : ''
                         }`}
-                        title={`Switch to version: ${version.name}`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span>{version.name}</span>
-                          {version.name === activeVersion && <span className="ml-2">✓</span>}
-                        </div>
-                        <div className="text-xs text-gray-500">
-                          {new Date(version.created_at).toLocaleString()}
-                        </div>
-                        <div className="text-xs text-gray-500">
-                          {version.burn_captions === false ? '🎬 Clean (no captions)' : '🎬 With captions'}
-                        </div>
-                      </button>
+                        <button
+                          onClick={() => {
+                            handleSelectVersion(version.name);
+                            setShowVersions(false);
+                          }}
+                          className={`flex-1 text-left px-3 py-2 text-sm ${
+                            version.name === activeVersion ? 'text-blue-700 font-medium' : ''
+                          }`}
+                          title={`Switch to version: ${version.name}`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span>{version.name}</span>
+                            {version.name === activeVersion && <span className="ml-2">✓</span>}
+                          </div>
+                          <div className="text-xs text-gray-500">
+                            {new Date(version.created_at).toLocaleString()}
+                          </div>
+                          <div className="text-xs text-gray-500">
+                            {version.burn_captions === false ? '🎬 Clean (no captions)' : '🎬 With captions'}
+                          </div>
+                        </button>
+                        <button
+                          onClick={(e) => handleDeleteVersion(e, version.name)}
+                          className={`px-2 py-1 mr-1 text-xs rounded transition-colors ${
+                            deletingVersion === version.name
+                              ? 'bg-red-600 text-white'
+                              : 'text-gray-400 hover:text-red-600 hover:bg-red-50'
+                          }`}
+                          title={deletingVersion === version.name ? 'Click again to confirm deletion' : `Delete version: ${version.name}`}
+                        >
+                          {deletingVersion === version.name ? 'Confirm?' : '✕'}
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}

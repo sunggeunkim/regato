@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+from app.services.ffmpeg_utils import video_encode_args
+
 
 def extract_clip(
     source: Path, start: float, end: float, output: Path, padding: float = 0.5
@@ -19,7 +21,7 @@ def extract_clip(
             "-ss", str(actual_start),
             "-i", str(source),
             "-t", str(duration),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            *video_encode_args(),
             "-c:a", "aac", "-b:a", "128k",
             "-avoid_negative_ts", "make_zero",
             str(output),

@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 from app.models import Word
+from app.services.ffmpeg_utils import video_encode_args
 
 
 def _pick_font() -> str:
@@ -224,7 +225,7 @@ def burn_captions(
         [
             "ffmpeg", "-y", "-i", str(video_path),
             "-vf", f"ass={ass_path}",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            *video_encode_args(),
             "-c:a", "copy",
             str(output_path),
         ],
