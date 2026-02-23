@@ -9,6 +9,7 @@ export default function WordEditorSidebar({
   onEditWord,
   loadingWords,
   allWords,
+  embedded = false,
 }) {
   const [editingText, setEditingText] = useState("");
   const selectedRef = useRef(null);
@@ -74,7 +75,7 @@ export default function WordEditorSidebar({
 
   if (loadingWords) {
     return (
-      <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4">
+      <div className={embedded ? "flex-1" : "w-80 flex-shrink-0 border-l border-gray-200 pl-4"}>
         <h5 className="text-sm font-medium text-gray-700 mb-3">Word Editor</h5>
         <div className="space-y-2">
           {[1, 2, 3, 4, 5].map(i => (
@@ -87,7 +88,7 @@ export default function WordEditorSidebar({
 
   if (words.length === 0) {
     return (
-      <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4">
+      <div className={embedded ? "flex-1" : "w-80 flex-shrink-0 border-l border-gray-200 pl-4"}>
         <h5 className="text-sm font-medium text-gray-700 mb-3">Word Editor</h5>
         <p className="text-sm text-gray-500">No words in clip range. Adjust boundaries to include words.</p>
       </div>
@@ -95,7 +96,7 @@ export default function WordEditorSidebar({
   }
 
   return (
-    <div className="w-80 flex-shrink-0 border-l border-gray-200 pl-4 flex flex-col max-h-[600px]">
+    <div className={embedded ? "flex-1 flex flex-col" : "w-80 flex-shrink-0 border-l border-gray-200 pl-4 flex flex-col max-h-[600px]"}>
       <h5 className="text-sm font-medium text-gray-700 mb-3">
         Word Editor ({words.length} word{words.length !== 1 ? 's' : ''})
         <span className="block text-xs font-normal text-gray-500 mt-1">

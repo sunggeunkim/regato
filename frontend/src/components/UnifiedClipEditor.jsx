@@ -3,6 +3,7 @@ import Timeline from "./Timeline";
 import ThumbnailStrip from "./ThumbnailStrip";
 import WordTimeline from "./WordTimeline";
 import WordEditorSidebar from "./WordEditorSidebar";
+import BottomSheet from "./BottomSheet";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
 
@@ -62,6 +63,19 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
   // Version naming
   const [versionName, setVersionName] = useState("");
+
+  // Mobile detection
+  const [isMobile, setIsMobile] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    setIsMobile(mq.matches);
+    const handler = (e) => setIsMobile(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  // Bottom sheet state for mobile word editor
+  const [wordSheetOpen, setWordSheetOpen] = useState(false);
 
   const clipDuration = clip.duration;
   const sourceVideoUrl = getSourceVideoUrl(clip.job_id);
@@ -279,7 +293,12 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
     // Select word in sidebar
     setSelectedWordIndex(wordIndex);
-  }, [activeWords, handleSeek]);
+
+    // Auto-open bottom sheet on mobile
+    if (isMobile && !wordSheetOpen) {
+      setWordSheetOpen(true);
+    }
+  }, [activeWords, handleSeek, isMobile, wordSheetOpen]);
 
   const handleWordEdit = useCallback((wordIndex, newText) => {
     if (!newText.trim()) return; // Validate non-empty
@@ -637,20 +656,53 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               {isApplying ? "Saving..." : "Save Changes"}
             </button>
           </div>
+
+          {/* Mobile: Edit Words button */}
+          {isMobile && (
+            <button
+              onClick={() => setWordSheetOpen(true)}
+              className="mt-3 w-full py-2.5 bg-gray-100 hover:bg-gray-200 text-sm font-medium text-gray-700 rounded-lg transition-colors"
+            >
+              Edit Words ({activeWords.length})
+            </button>
+          )}
         </div>
 
-        {/* Word editor sidebar */}
-        <WordEditorSidebar
-          words={activeWords}
-          selectedWordIndex={selectedWordIndex}
-          currentWordIndex={currentWordIndex}
-          editedWordIndices={editedWordIndices}
-          onSelectWord={handleWordClick}
-          onEditWord={handleWordEdit}
-          loadingWords={loadingWords}
-          allWords={words}
-        />
+        {/* Desktop: Word editor sidebar */}
+        {!isMobile && (
+          <WordEditorSidebar
+            words={activeWords}
+            selectedWordIndex={selectedWordIndex}
+            currentWordIndex={currentWordIndex}
+            editedWordIndices={editedWordIndices}
+            onSelectWord={handleWordClick}
+            onEditWord={handleWordEdit}
+            loadingWords={loadingWords}
+            allWords={words}
+          />
+        )}
       </div>
+
+      {/* Mobile: Word editor bottom sheet */}
+      {isMobile && (
+        <BottomSheet
+          isOpen={wordSheetOpen}
+          onClose={() => setWordSheetOpen(false)}
+          title={`Word Editor (${activeWords.length} words)`}
+        >
+          <WordEditorSidebar
+            embedded
+            words={activeWords}
+            selectedWordIndex={selectedWordIndex}
+            currentWordIndex={currentWordIndex}
+            editedWordIndices={editedWordIndices}
+            onSelectWord={handleWordClick}
+            onEditWord={handleWordEdit}
+            loadingWords={loadingWords}
+            allWords={words}
+          />
+        </BottomSheet>
+      )}
     </div>
   );
 }
