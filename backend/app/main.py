@@ -85,7 +85,12 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RegaMoment", lifespan=lifespan)
 
-app.add_middleware(SessionMiddleware, secret_key=settings.session_secret_key)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.session_secret_key,
+    same_site="none" if settings.session_cookie_secure else "lax",
+    https_only=settings.session_cookie_secure,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

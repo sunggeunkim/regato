@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     # Session
     session_secret_key: str = "change-me-in-production"
     session_max_age_days: int = 7
+    session_cookie_secure: bool = False  # Set True when behind HTTPS
 
     # Admin
     admin_email: str = ""

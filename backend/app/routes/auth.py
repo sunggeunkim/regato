@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
+from authlib.integrations.base_client.errors import MismatchingStateError
 
 from app.auth import (
     SESSION_COOKIE,
@@ -36,7 +37,10 @@ async def login(request: Request):
 
 @router.get("/callback", name="auth_callback")
 async def auth_callback(request: Request, db: AsyncSession = Depends(get_db)):
-    token = await oauth.google.authorize_access_token(request)
+    try:
+        token = await oauth.google.authorize_access_token(request)
+    except MismatchingStateError:
+        return RedirectResponse(url="/login?error=auth_failed")
     userinfo = token.get("userinfo")
     if not userinfo:
         return JSONResponse({"error": "Failed to get user info"}, status_code=400)
