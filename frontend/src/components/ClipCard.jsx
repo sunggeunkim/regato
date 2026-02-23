@@ -29,6 +29,7 @@ const PLATFORM_POST_STYLES = {
 
 export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect, onClipUpdated }) {
   const [copiedPlatform, setCopiedPlatform] = useState(null);
+  const [sharingPlatform, setSharingPlatform] = useState(null);
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(clip.title);
   const [editDesc, setEditDesc] = useState(clip.description);
@@ -100,14 +101,49 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
 
   const handlePost = async (platform) => {
     const caption = `${clip.title}\n\n${clip.description}`;
+
+    // Try Web Share API with file sharing (primarily mobile)
+    if (navigator.canShare) {
+      setSharingPlatform(platform);
+      try {
+        const response = await fetch(previewUrl, { credentials: "include" });
+        const blob = await response.blob();
+        const file = new File([blob], `${clip.title || "clip"}.mp4`, { type: "video/mp4" });
+
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: clip.title, text: caption });
+          setCopiedPlatform(platform);
+          setTimeout(() => setCopiedPlatform(null), 2000);
+          return;
+        }
+      } catch (err) {
+        if (err.name === "AbortError") {
+          // User cancelled the share sheet
+          return;
+        }
+        // canShare not supported for files or other error — fall through to desktop flow
+      } finally {
+        setSharingPlatform(null);
+      }
+    }
+
+    // Desktop fallback: download video + copy caption + open platform
     try {
       await navigator.clipboard.writeText(caption);
-      setCopiedPlatform(platform);
-      setTimeout(() => setCopiedPlatform(null), 2000);
     } catch {
       // Clipboard API may fail in non-secure contexts; proceed anyway
     }
+
+    const a = document.createElement("a");
+    a.href = previewUrl;
+    a.download = `${clip.title || "clip"}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
     window.open(PLATFORM_UPLOAD_URLS[platform], "_blank");
+    setCopiedPlatform(platform);
+    setTimeout(() => setCopiedPlatform(null), 2000);
   };
 
   const handleSaveEdit = async () => {
@@ -324,10 +360,15 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                 key={platform}
                 type="button"
                 onClick={() => handlePost(platform)}
-                className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[platform]}`}
-                title={`Copy caption and open ${PLATFORM_LABELS[platform]} upload page`}
+                disabled={sharingPlatform === platform}
+                className={`text-sm px-3 py-1.5 rounded transition-colors ${PLATFORM_POST_STYLES[platform]} ${sharingPlatform === platform ? "opacity-70 cursor-wait" : ""}`}
+                title={`Share this clip to ${PLATFORM_LABELS[platform]}`}
               >
-                {copiedPlatform === platform ? "✓ Copied!" : `Post to ${PLATFORM_LABELS[platform]}`}
+                {sharingPlatform === platform
+                  ? "Sharing..."
+                  : copiedPlatform === platform
+                    ? "✓ Shared!"
+                    : `Share to ${PLATFORM_LABELS[platform]}`}
               </button>
             ))}
           </div>
