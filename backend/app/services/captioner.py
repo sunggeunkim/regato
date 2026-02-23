@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 
@@ -104,6 +105,7 @@ def _generate_ass_file(
     # Font
     font_family = style.get("font_family", "auto")
     font = _pick_font() if font_family == "auto" else font_family
+    font = re.sub(r'[,\n\r\\{}]', '', font)
 
     # Size
     font_size = FONT_SIZE_MAP.get(style.get("font_size", "medium"), 72)

@@ -1578,12 +1578,19 @@ async def download_clip(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
+    # Prevent path traversal
+    if ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
     r2_key = f"jobs/{job_id}/clips/{filename}"
     presigned = r2_presigned_url(r2_key)
     if presigned:
         return RedirectResponse(url=presigned)
 
-    clip_path = settings.data_dir / "jobs" / job_id / "clips" / filename
+    clip_dir = (settings.data_dir / "jobs" / job_id / "clips").resolve()
+    clip_path = (clip_dir / filename).resolve()
+    if not str(clip_path).startswith(str(clip_dir) + "/"):
+        raise HTTPException(status_code=400, detail="Invalid filename")
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail="Clip not found")
 

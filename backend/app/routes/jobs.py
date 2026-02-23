@@ -124,6 +124,14 @@ async def create_job_endpoint(
 ):
     if not youtube_url and not file:
         raise HTTPException(status_code=400, detail="Provide youtube_url or file")
+
+    if youtube_url:
+        from app.services.downloader import validate_url
+        try:
+            validate_url(youtube_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
 
@@ -876,6 +884,12 @@ async def video_preview(
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
 
+    from app.services.downloader import validate_url
+    try:
+        validate_url(url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     from app.services.downloader import get_video_metadata
     from app.worker import run_in_thread
     try:
@@ -932,6 +946,13 @@ async def batch_create_jobs(
     if not urls or not isinstance(urls, list):
         raise HTTPException(status_code=400, detail="urls must be a non-empty list")
 
+    from app.services.downloader import validate_url
+    for url in urls:
+        try:
+            validate_url(url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     if not await can_write_project(db, project_id, user):
         raise HTTPException(status_code=400, detail="Project not found")
 
@@ -973,6 +994,13 @@ async def ab_test_create(
 
     if not source:
         raise HTTPException(status_code=400, detail="source is required")
+
+    from app.services.downloader import validate_url
+    try:
+        validate_url(source)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     if not prompt_version_ids or len(prompt_version_ids) < 2:
         raise HTTPException(status_code=400, detail="At least 2 prompt_version_ids required")
     if not project_id:

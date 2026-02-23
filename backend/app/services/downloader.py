@@ -1,8 +1,26 @@
+import ipaddress
+import socket
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yt_dlp
 
 from app.event_bus import event_bus
+
+
+def validate_url(url: str) -> None:
+    """Reject non-HTTP(S) schemes and private/loopback IPs."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Only HTTP(S) URLs are allowed, got: {parsed.scheme}")
+    if not parsed.hostname:
+        raise ValueError("Invalid URL: missing hostname")
+    try:
+        ip = ipaddress.ip_address(socket.gethostbyname(parsed.hostname))
+        if ip.is_private or ip.is_loopback or ip.is_link_local:
+            raise ValueError("URLs pointing to internal/private addresses are not allowed")
+    except socket.gaierror:
+        pass  # Hostname didn't resolve — let yt-dlp handle it
 
 
 def _format_bytes(bytes_val: int) -> str:
@@ -17,6 +35,7 @@ def _format_bytes(bytes_val: int) -> str:
 
 def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str | None, int]:
     """Download a YouTube video using yt-dlp. Returns (path, video_title, file_size_bytes)."""
+    validate_url(url)
 
     def progress_hook(d):
         if d["status"] == "downloading":
@@ -68,6 +87,7 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
 
 def get_video_metadata(url: str) -> dict:
     """Extract video metadata without downloading using yt-dlp."""
+    validate_url(url)
     opts = {
         "quiet": True,
         "no_warnings": True,

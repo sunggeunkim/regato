@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # TTS
     tts_provider: str = "openai"  # openai
 
+    # CORS
+    cors_origins: str = "http://localhost:5173"  # Comma-separated allowed origins
+
     # FFmpeg hardware acceleration
     ffmpeg_hwaccel: str = "auto"  # none | cuda | auto
 
