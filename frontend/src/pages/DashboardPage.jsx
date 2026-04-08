@@ -86,7 +86,7 @@ export default function DashboardPage() {
     setQuickSubmitting(true);
     try {
       const data = await createJobFromURL(quickUrl.trim(), quickProject || null);
-      navigate(`/jobs/${data.id}`);
+      navigate(`/jobs/${data.job_id}`);
     } catch {
       setQuickSubmitting(false);
     }
