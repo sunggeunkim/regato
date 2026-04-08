@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
+from app.config import settings
 from app.event_bus import event_bus
 
 
@@ -75,6 +76,11 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
         "no_warnings": True,
     }
 
+    if settings.ytdlp_cookies_from_browser:
+        opts["cookiesfrombrowser"] = (settings.ytdlp_cookies_from_browser,)
+    elif settings.ytdlp_cookies_file:
+        opts["cookiefile"] = settings.ytdlp_cookies_file
+
     video_title = None
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -93,6 +99,11 @@ def get_video_metadata(url: str) -> dict:
         "no_warnings": True,
         "skip_download": True,
     }
+
+    if settings.ytdlp_cookies_from_browser:
+        opts["cookiesfrombrowser"] = (settings.ytdlp_cookies_from_browser,)
+    elif settings.ytdlp_cookies_file:
+        opts["cookiefile"] = settings.ytdlp_cookies_file
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)

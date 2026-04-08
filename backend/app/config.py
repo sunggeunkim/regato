@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # FFmpeg hardware acceleration
     ffmpeg_hwaccel: str = "auto"  # none | cuda | auto
 
+    # yt-dlp cookies
+    ytdlp_cookies_from_browser: str = ""  # e.g. "chrome", "firefox", "edge", "brave"
+    ytdlp_cookies_file: str = ""  # path to a Netscape-format cookies.txt file
+
     model_config = {"env_file": ".env"}
 
     def ensure_dirs(self):
