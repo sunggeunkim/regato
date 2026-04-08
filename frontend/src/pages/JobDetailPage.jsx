@@ -30,6 +30,7 @@ const STATUS_TO_STEP = {
   extracting: "extract",
   cropping: "crop",
   captioning: "caption",
+  merging: "merging",
   exporting: "export",
 };
 
@@ -76,7 +77,7 @@ export default function JobDetailPage() {
   }, [fetchJob, fetchTags, fetchProjects]);
 
   useEffect(() => {
-    if (job && (job.mode === "ai" || job.mode === "scene")) {
+    if (job && (job.mode === "ai" || job.mode === "scene" || job.mode === "story")) {
       fetchPromptDetails();
     }
   }, [job?.id, job?.mode, fetchPromptDetails]);
@@ -141,8 +142,8 @@ export default function JobDetailPage() {
     );
   }
 
-  const modeLabel = job.mode === "manual" ? "Manual" : job.mode === "scene" ? "Scene" : "AI";
-  const modeStyle = job.mode === "manual" ? "bg-purple-100 text-purple-700" : job.mode === "scene" ? "bg-teal-100 text-teal-700" : "bg-blue-100 text-blue-700";
+  const modeLabel = job.mode === "manual" ? "Manual" : job.mode === "scene" ? "Scene" : job.mode === "story" ? "Story" : "AI";
+  const modeStyle = job.mode === "manual" ? "bg-orange-100 text-orange-700" : job.mode === "scene" ? "bg-teal-100 text-teal-700" : job.mode === "story" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700";
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -221,7 +222,7 @@ export default function JobDetailPage() {
 
         {/* Prompt Editor */}
         {(isComplete || isFailed || isCancelled) &&
-         (job.mode === "ai" || job.mode === "scene") &&
+         (job.mode === "ai" || job.mode === "scene" || job.mode === "story") &&
          promptDetails && (
           <PromptEditor
             jobId={jobId}

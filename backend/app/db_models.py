@@ -181,6 +181,8 @@ class JobRecord(Base):
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     watermark_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    story_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    title_prefix: Mapped[str | None] = mapped_column(String(200), nullable=True)
     shared_with_tenant: Mapped[bool] = mapped_column(Boolean, default=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

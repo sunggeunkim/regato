@@ -11,8 +11,8 @@ from app.database import AsyncSessionLocal
 from app.db_models import AudioTrack, Overlay, PromptVersion
 from app.event_bus import event_bus
 from app.job_repository import add_clip, get_job, update_job
-from app.models import Clip, ClipExport, ClipSuggestion, Platform
-from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, overlay as overlay_service
+from app.models import Clip, ClipExport, ClipSuggestion, Platform, StorySuggestion
+from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, merger, overlay as overlay_service
 from app.services import transcriber as transcriber_service
 from app.services.storage import r2_download_if_missing, r2_upload
 from app.worker import run_in_thread, run_transcription_in_thread
@@ -128,13 +128,16 @@ async def run_pipeline(job_id: str, source: str):
             audio_config = json.loads(audio_config_raw) if audio_config_raw else None
             overlay_config_raw = getattr(job_record, "overlay_config", None)
             overlay_config = json.loads(overlay_config_raw) if overlay_config_raw else None
+            story_config_raw = getattr(job_record, "story_config", None)
+            story_config = json.loads(story_config_raw) if story_config_raw else None
+            title_prefix = getattr(job_record, "title_prefix", None)
 
         # Load prompt version if AI or scene mode with custom prompt
         custom_system_prompt = None
         custom_user_prompt = job_user_prompt
         min_clip_duration = 15
         max_clip_duration = 60
-        if job_mode in ("ai", "scene") and prompt_version_id:
+        if job_mode in ("ai", "scene", "story") and prompt_version_id:
             async with AsyncSessionLocal() as db:
                 result = await db.execute(
                     select(PromptVersion).where(PromptVersion.id == prompt_version_id)
@@ -174,6 +177,8 @@ async def run_pipeline(job_id: str, source: str):
 
                 # Auto-fill title from YouTube if not set by user
                 if video_title:
+                    if title_prefix:
+                        video_title = f"{title_prefix} {video_title}"
                     async with AsyncSessionLocal() as db:
                         job_record = await get_job(db, job_id)
                         if job_record and not job_record.title:
@@ -286,6 +291,28 @@ async def run_pipeline(job_id: str, source: str):
                 "step": "analyze", "percent": 50,
                 "message": f"Selected {len(suggestions)} clips from {len(scenes)} scenes",
             })
+        elif job_mode == "story":
+            # Story mode: use LLM to find narrative arcs
+            story_min = story_config.get("min_duration", 60) if story_config else 60
+            story_max = story_config.get("max_duration", 180) if story_config else 180
+
+            await _save(job_id, status="analyzing")
+            _emit(job_id, "progress", {
+                "step": "analyze", "percent": 40,
+                "message": "AI analyzing transcript for story arcs...",
+            })
+            story_suggestions = await run_in_thread(
+                analyzer.analyze_story,
+                transcript,
+                custom_system_prompt,
+                story_min,
+                story_max,
+                custom_user_prompt,
+            )
+            _emit(job_id, "progress", {
+                "step": "analyze", "percent": 50,
+                "message": f"Found {len(story_suggestions)} story arcs",
+            })
         else:
             await _save(job_id, status="analyzing")
             _emit(job_id, "progress", {
@@ -305,168 +332,353 @@ async def run_pipeline(job_id: str, source: str):
                 "message": f"Found {len(suggestions)} potential clips",
             })
 
-        # Steps 4-7: Process each clip
-        total_clips = len(suggestions)
+        # Steps 4-7: Process clips (story mode or standard clips)
+        if job_mode == "story":
+            total_clips = len(story_suggestions)
+            story_max_dur = story_config.get("max_duration", 180) if story_config else 180
 
-        for i, suggestion in enumerate(suggestions):
-            _check_cancelled(job_id)
+            for i, story in enumerate(story_suggestions):
+                _check_cancelled(job_id)
 
-            clip_num = i + 1
-            clip_name = f"clip_{clip_num:03d}"
-            base_progress = 50 + (i / max(total_clips, 1)) * 45
+                clip_num = i + 1
+                clip_name = f"story_{clip_num:03d}"
+                base_progress = 50 + (i / max(total_clips, 1)) * 45
 
-            # Extract
-            await _save(job_id, status="extracting")
-            _emit(job_id, "progress", {
-                "step": "extract",
-                "percent": int(base_progress),
-                "message": f"Extracting clip {clip_num}/{total_clips}...",
-            })
-            raw_path = clips_dir / f"{clip_name}_raw.mp4"
-            await run_in_thread(
-                extractor.extract_clip,
-                video_path, suggestion.start_time, suggestion.end_time, raw_path,
-            )
+                # Process each segment
+                segment_captioned_paths = []
+                for seg_idx, segment in enumerate(story.segments):
+                    seg_name = f"{clip_name}_seg{seg_idx:02d}"
 
-            # Crop to vertical
-            await _save(job_id, status="cropping")
-            _emit(job_id, "progress", {
-                "step": "crop",
-                "percent": int(base_progress + 5),
-                "message": f"Cropping clip {clip_num} to vertical...",
-            })
-            cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-            await run_in_thread(
-                cropper.crop_to_vertical, raw_path, cropped_path
-            )
-            r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
-
-            # Generate captioned version (optional burn-in for download)
-            captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-            caption_enabled = not (caption_style and caption_style.get("disabled"))
-
-            if caption_enabled:
-                await _save(job_id, status="captioning")
-                _emit(job_id, "progress", {
-                    "step": "caption",
-                    "percent": int(base_progress + 10),
-                    "message": f"Generating captioned version of clip {clip_num}...",
-                })
-                clip_words = transcript.get_words_in_range(
-                    suggestion.start_time, suggestion.end_time
-                )
-                await run_in_thread(
-                    captioner.burn_captions, cropped_path, clip_words, captioned_path,
-                    caption_style,
-                )
-                r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
-            else:
-                _emit(job_id, "progress", {
-                    "step": "caption",
-                    "percent": int(base_progress + 10),
-                    "message": f"Skipping caption burn-in for clip {clip_num} (disabled)...",
-                })
-
-            # Mix background music (if configured)
-            # Note: We mix audio into the CLEAN version, not the captioned version
-            export_source = cropped_path
-            if audio_config and audio_config.get("audio_track_id"):
-                audio_track_path = await _resolve_audio_track(audio_config["audio_track_id"])
-                if audio_track_path and audio_track_path.exists():
+                    # Extract segment
+                    await _save(job_id, status="extracting")
                     _emit(job_id, "progress", {
-                        "step": "mixing",
-                        "percent": int(base_progress + 11),
-                        "message": f"Adding background music to clip {clip_num}...",
+                        "step": "extract",
+                        "percent": int(base_progress),
+                        "message": f"Extracting story {clip_num}/{total_clips}, segment {seg_idx + 1}/{len(story.segments)}...",
                     })
-                    mixed_path = clips_dir / f"{clip_name}_mixed.mp4"
+                    raw_path = clips_dir / f"{seg_name}_raw.mp4"
                     await run_in_thread(
-                        audio_mixer.mix_audio,
-                        cropped_path,
-                        audio_track_path,
-                        mixed_path,
-                        audio_config.get("volume", 0.15),
-                        audio_config.get("fade_in_seconds", 1.0),
-                        audio_config.get("fade_out_seconds", 1.0),
+                        extractor.extract_clip,
+                        video_path, segment.start_time, segment.end_time, raw_path,
                     )
-                    export_source = mixed_path
 
-            # Apply intro/outro overlays (if configured)
-            if overlay_config:
-                intro_path, intro_media_type, intro_dur = await _resolve_overlay(
-                    overlay_config.get("intro_overlay_id"),
-                    overlay_config.get("intro_duration", 2.0),
-                )
-                outro_path, outro_media_type, outro_dur = await _resolve_overlay(
-                    overlay_config.get("outro_overlay_id"),
-                    overlay_config.get("outro_duration", 3.0),
-                )
-                if intro_path or outro_path:
+                    # Crop segment to vertical
+                    await _save(job_id, status="cropping")
                     _emit(job_id, "progress", {
-                        "step": "overlays",
-                        "percent": int(base_progress + 12),
-                        "message": f"Adding intro/outro to clip {clip_num}...",
+                        "step": "crop",
+                        "percent": int(base_progress + 3),
+                        "message": f"Cropping story {clip_num}, segment {seg_idx + 1}...",
                     })
-                    overlaid_path = clips_dir / f"{clip_name}_overlaid.mp4"
+                    cropped_path = clips_dir / f"{seg_name}_cropped.mp4"
                     await run_in_thread(
-                        overlay_service.apply_overlays,
-                        export_source,
-                        overlaid_path,
-                        intro_path, intro_media_type, intro_dur,
-                        outro_path, outro_media_type, outro_dur,
+                        cropper.crop_to_vertical, raw_path, cropped_path,
                     )
-                    export_source = overlaid_path
 
-            # Export for each platform
-            await _save(job_id, status="exporting", progress_percent=int(base_progress + 10),
-                       progress_message=f"Starting export for clip {clip_num}...")
-            _emit(job_id, "progress", {
-                "step": "export",
-                "percent": int(base_progress + 10),
-                "message": f"Starting export for clip {clip_num}...",
-            })
-            exports = []
-            for platform in target_platforms:
+                    # Caption segment
+                    caption_enabled = not (caption_style and caption_style.get("disabled"))
+                    if caption_enabled:
+                        await _save(job_id, status="captioning")
+                        _emit(job_id, "progress", {
+                            "step": "caption",
+                            "percent": int(base_progress + 5),
+                            "message": f"Captioning story {clip_num}, segment {seg_idx + 1}...",
+                        })
+                        seg_words = transcript.get_words_in_range(
+                            segment.start_time, segment.end_time,
+                        )
+                        captioned_seg = clips_dir / f"{seg_name}_captioned.mp4"
+                        await run_in_thread(
+                            captioner.burn_captions, cropped_path, seg_words, captioned_seg,
+                            caption_style,
+                        )
+                        segment_captioned_paths.append(captioned_seg)
+                    else:
+                        segment_captioned_paths.append(cropped_path)
+
+                # Merge segments if multiple
+                if len(segment_captioned_paths) > 1:
+                    await _save(job_id, status="merging")
+                    _emit(job_id, "progress", {
+                        "step": "merging",
+                        "percent": int(base_progress + 8),
+                        "message": f"Merging {len(segment_captioned_paths)} segments for story {clip_num}...",
+                    })
+                    merged_path = clips_dir / f"{clip_name}_merged.mp4"
+                    await run_in_thread(
+                        merger.merge_clips,
+                        segment_captioned_paths, merged_path, story.transition,
+                    )
+                    export_source = merged_path
+                else:
+                    export_source = segment_captioned_paths[0]
+
+                r2_upload(export_source, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+
+                # Mix background music (if configured)
+                if audio_config and audio_config.get("audio_track_id"):
+                    audio_track_path = await _resolve_audio_track(audio_config["audio_track_id"])
+                    if audio_track_path and audio_track_path.exists():
+                        _emit(job_id, "progress", {
+                            "step": "mixing",
+                            "percent": int(base_progress + 10),
+                            "message": f"Adding background music to story {clip_num}...",
+                        })
+                        mixed_path = clips_dir / f"{clip_name}_mixed.mp4"
+                        await run_in_thread(
+                            audio_mixer.mix_audio,
+                            export_source,
+                            audio_track_path,
+                            mixed_path,
+                            audio_config.get("volume", 0.15),
+                            audio_config.get("fade_in_seconds", 1.0),
+                            audio_config.get("fade_out_seconds", 1.0),
+                        )
+                        export_source = mixed_path
+
+                # Apply intro/outro overlays (if configured)
+                if overlay_config:
+                    intro_path, intro_media_type, intro_dur = await _resolve_overlay(
+                        overlay_config.get("intro_overlay_id"),
+                        overlay_config.get("intro_duration", 2.0),
+                    )
+                    outro_path, outro_media_type, outro_dur = await _resolve_overlay(
+                        overlay_config.get("outro_overlay_id"),
+                        overlay_config.get("outro_duration", 3.0),
+                    )
+                    if intro_path or outro_path:
+                        _emit(job_id, "progress", {
+                            "step": "overlays",
+                            "percent": int(base_progress + 11),
+                            "message": f"Adding intro/outro to story {clip_num}...",
+                        })
+                        overlaid_path = clips_dir / f"{clip_name}_overlaid.mp4"
+                        await run_in_thread(
+                            overlay_service.apply_overlays,
+                            export_source,
+                            overlaid_path,
+                            intro_path, intro_media_type, intro_dur,
+                            outro_path, outro_media_type, outro_dur,
+                        )
+                        export_source = overlaid_path
+
+                # Export for each platform with story max duration
+                await _save(job_id, status="exporting", progress_percent=int(base_progress + 12),
+                           progress_message=f"Starting export for story {clip_num}...")
                 _emit(job_id, "progress", {
                     "step": "export",
-                    "percent": int(base_progress + 13),
-                    "message": f"Exporting clip {clip_num} for {platform}...",
+                    "percent": int(base_progress + 12),
+                    "message": f"Exporting story {clip_num}...",
                 })
-                export_filename = f"{clip_name}_{platform}.mp4"
-                export_path = clips_dir / export_filename
+                exports = []
+                for platform in target_platforms:
+                    _emit(job_id, "progress", {
+                        "step": "export",
+                        "percent": int(base_progress + 13),
+                        "message": f"Exporting story {clip_num} for {platform}...",
+                    })
+                    export_filename = f"{clip_name}_{platform}.mp4"
+                    export_path = clips_dir / export_filename
+                    await run_in_thread(
+                        exporter.export_for_platform,
+                        export_source, platform, export_path,
+                        story_max_dur,
+                    )
+                    file_size = export_path.stat().st_size if export_path.exists() else 0
+                    r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+                    exports.append({
+                        "platform": platform,
+                        "filename": export_filename,
+                        "file_size_bytes": file_size,
+                        "download_url": f"/api/clips/{job_id}/{export_filename}",
+                    })
+
+                # Save clip record
+                first_seg = story.segments[0]
+                last_seg = story.segments[-1]
+                total_duration = sum(s.end_time - s.start_time for s in story.segments)
+                clip_data = {
+                    "index": i,
+                    "title": story.title,
+                    "description": story.description,
+                    "start_time": first_seg.start_time,
+                    "end_time": last_seg.end_time,
+                    "duration": total_duration,
+                    "virality_score": story.virality_score,
+                    "reasoning": story.reasoning,
+                    "preview_url": f"/api/clips/{job_id}/{clip_name}_captioned.mp4",
+                    "exports": exports,
+                }
+                async with AsyncSessionLocal() as db:
+                    await add_clip(db, job_id, clip_data)
+                    await db.commit()
+
+                _emit(job_id, "clip_ready", {
+                    "clip_index": i,
+                    "title": story.title,
+                })
+
+        else:
+            total_clips = len(suggestions)
+
+            for i, suggestion in enumerate(suggestions):
+                _check_cancelled(job_id)
+
+                clip_num = i + 1
+                clip_name = f"clip_{clip_num:03d}"
+                base_progress = 50 + (i / max(total_clips, 1)) * 45
+
+                # Extract
+                await _save(job_id, status="extracting")
+                _emit(job_id, "progress", {
+                    "step": "extract",
+                    "percent": int(base_progress),
+                    "message": f"Extracting clip {clip_num}/{total_clips}...",
+                })
+                raw_path = clips_dir / f"{clip_name}_raw.mp4"
                 await run_in_thread(
-                    exporter.export_for_platform,
-                    export_source, platform, export_path,
+                    extractor.extract_clip,
+                    video_path, suggestion.start_time, suggestion.end_time, raw_path,
                 )
-                file_size = export_path.stat().st_size if export_path.exists() else 0
-                r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
-                exports.append({
-                    "platform": platform,
-                    "filename": export_filename,
-                    "file_size_bytes": file_size,
-                    "download_url": f"/api/clips/{job_id}/{export_filename}",
+
+                # Crop to vertical
+                await _save(job_id, status="cropping")
+                _emit(job_id, "progress", {
+                    "step": "crop",
+                    "percent": int(base_progress + 5),
+                    "message": f"Cropping clip {clip_num} to vertical...",
                 })
+                cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+                await run_in_thread(
+                    cropper.crop_to_vertical, raw_path, cropped_path
+                )
+                r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
 
-            # Save clip to database
-            clip_data = {
-                "index": i,
-                "title": suggestion.title,
-                "description": suggestion.description,
-                "start_time": suggestion.start_time,
-                "end_time": suggestion.end_time,
-                "duration": suggestion.end_time - suggestion.start_time,
-                "virality_score": suggestion.virality_score,
-                "reasoning": suggestion.reasoning,
-                "preview_url": f"/api/clips/{job_id}/{clip_name}_captioned.mp4",
-                "exports": exports,
-            }
-            async with AsyncSessionLocal() as db:
-                await add_clip(db, job_id, clip_data)
-                await db.commit()
+                # Generate captioned version (optional burn-in for download)
+                captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
+                caption_enabled = not (caption_style and caption_style.get("disabled"))
 
-            _emit(job_id, "clip_ready", {
-                "clip_index": i,
-                "title": suggestion.title,
-            })
+                if caption_enabled:
+                    await _save(job_id, status="captioning")
+                    _emit(job_id, "progress", {
+                        "step": "caption",
+                        "percent": int(base_progress + 10),
+                        "message": f"Generating captioned version of clip {clip_num}...",
+                    })
+                    clip_words = transcript.get_words_in_range(
+                        suggestion.start_time, suggestion.end_time
+                    )
+                    await run_in_thread(
+                        captioner.burn_captions, cropped_path, clip_words, captioned_path,
+                        caption_style,
+                    )
+                    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+                else:
+                    _emit(job_id, "progress", {
+                        "step": "caption",
+                        "percent": int(base_progress + 10),
+                        "message": f"Skipping caption burn-in for clip {clip_num} (disabled)...",
+                    })
+
+                # Mix background music (if configured)
+                # Note: We mix audio into the CLEAN version, not the captioned version
+                export_source = cropped_path
+                if audio_config and audio_config.get("audio_track_id"):
+                    audio_track_path = await _resolve_audio_track(audio_config["audio_track_id"])
+                    if audio_track_path and audio_track_path.exists():
+                        _emit(job_id, "progress", {
+                            "step": "mixing",
+                            "percent": int(base_progress + 11),
+                            "message": f"Adding background music to clip {clip_num}...",
+                        })
+                        mixed_path = clips_dir / f"{clip_name}_mixed.mp4"
+                        await run_in_thread(
+                            audio_mixer.mix_audio,
+                            cropped_path,
+                            audio_track_path,
+                            mixed_path,
+                            audio_config.get("volume", 0.15),
+                            audio_config.get("fade_in_seconds", 1.0),
+                            audio_config.get("fade_out_seconds", 1.0),
+                        )
+                        export_source = mixed_path
+
+                # Apply intro/outro overlays (if configured)
+                if overlay_config:
+                    intro_path, intro_media_type, intro_dur = await _resolve_overlay(
+                        overlay_config.get("intro_overlay_id"),
+                        overlay_config.get("intro_duration", 2.0),
+                    )
+                    outro_path, outro_media_type, outro_dur = await _resolve_overlay(
+                        overlay_config.get("outro_overlay_id"),
+                        overlay_config.get("outro_duration", 3.0),
+                    )
+                    if intro_path or outro_path:
+                        _emit(job_id, "progress", {
+                            "step": "overlays",
+                            "percent": int(base_progress + 12),
+                            "message": f"Adding intro/outro to clip {clip_num}...",
+                        })
+                        overlaid_path = clips_dir / f"{clip_name}_overlaid.mp4"
+                        await run_in_thread(
+                            overlay_service.apply_overlays,
+                            export_source,
+                            overlaid_path,
+                            intro_path, intro_media_type, intro_dur,
+                            outro_path, outro_media_type, outro_dur,
+                        )
+                        export_source = overlaid_path
+
+                # Export for each platform
+                await _save(job_id, status="exporting", progress_percent=int(base_progress + 10),
+                           progress_message=f"Starting export for clip {clip_num}...")
+                _emit(job_id, "progress", {
+                    "step": "export",
+                    "percent": int(base_progress + 10),
+                    "message": f"Starting export for clip {clip_num}...",
+                })
+                exports = []
+                for platform in target_platforms:
+                    _emit(job_id, "progress", {
+                        "step": "export",
+                        "percent": int(base_progress + 13),
+                        "message": f"Exporting clip {clip_num} for {platform}...",
+                    })
+                    export_filename = f"{clip_name}_{platform}.mp4"
+                    export_path = clips_dir / export_filename
+                    await run_in_thread(
+                        exporter.export_for_platform,
+                        export_source, platform, export_path,
+                    )
+                    file_size = export_path.stat().st_size if export_path.exists() else 0
+                    r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+                    exports.append({
+                        "platform": platform,
+                        "filename": export_filename,
+                        "file_size_bytes": file_size,
+                        "download_url": f"/api/clips/{job_id}/{export_filename}",
+                    })
+
+                # Save clip to database
+                clip_data = {
+                    "index": i,
+                    "title": suggestion.title,
+                    "description": suggestion.description,
+                    "start_time": suggestion.start_time,
+                    "end_time": suggestion.end_time,
+                    "duration": suggestion.end_time - suggestion.start_time,
+                    "virality_score": suggestion.virality_score,
+                    "reasoning": suggestion.reasoning,
+                    "preview_url": f"/api/clips/{job_id}/{clip_name}_captioned.mp4",
+                    "exports": exports,
+                }
+                async with AsyncSessionLocal() as db:
+                    await add_clip(db, job_id, clip_data)
+                    await db.commit()
+
+                _emit(job_id, "clip_ready", {
+                    "clip_index": i,
+                    "title": suggestion.title,
+                })
 
         # Done
         await _save(job_id, status="complete", progress_percent=100,

@@ -30,7 +30,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef(null);
 
-  // Mode: "ai" | "manual" | "scene"
+  // Mode: "ai" | "manual" | "scene" | "story"
   const [mode, setMode] = useState("ai");
 
   // AI/Scene mode state
@@ -45,6 +45,13 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   const [promptPresets, setPromptPresets] = useState([]);
   const [showPresets, setShowPresets] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
+
+  // Story mode state
+  const [storyMinDuration, setStoryMinDuration] = useState(60);
+  const [storyMaxDuration, setStoryMaxDuration] = useState(180);
+
+  // Title prefix (all modes)
+  const [titlePrefix, setTitlePrefix] = useState("");
 
   // Manual mode state
   const [segments, setSegments] = useState([{ start: "", end: "", title: "" }]);
@@ -149,9 +156,20 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       options.system_prompt = systemPrompt;
       options.min_clip_duration = minDuration;
       options.max_clip_duration = maxDuration;
+    } else if (mode === "story") {
+      options.story_config = JSON.stringify({
+        min_duration: storyMinDuration,
+        max_duration: storyMaxDuration,
+      });
+      if (systemPrompt) options.system_prompt = systemPrompt;
+      options.min_clip_duration = storyMinDuration;
+      options.max_clip_duration = storyMaxDuration;
     }
-    if ((mode === "ai" || mode === "scene") && userPrompt.trim()) {
+    if ((mode === "ai" || mode === "scene" || mode === "story") && userPrompt.trim()) {
       options.user_prompt = userPrompt.trim();
+    }
+    if (titlePrefix.trim()) {
+      options.title_prefix = titlePrefix.trim();
     }
     if (captionMode === "custom") {
       options.caption_style = JSON.stringify(captionStyle);
@@ -190,7 +208,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     platforms.length > 0 &&
     !loading &&
     !disabled &&
-    (mode === "ai" || mode === "scene" || hasValidSegments);
+    (mode === "ai" || mode === "scene" || mode === "story" || hasValidSegments);
 
   const handleSubmitURL = async (e) => {
     e.preventDefault();
@@ -346,6 +364,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
         <button type="button" onClick={() => setMode("scene")} className={`text-sm px-3 py-1 rounded-full transition-colors ${mode === "scene" ? "bg-teal-600 text-white" : "bg-gray-200 text-gray-600 hover:bg-gray-300"}`}>
           Scene Detection
         </button>
+        <button type="button" onClick={() => setMode("story")} className={`text-sm px-3 py-1 rounded-full transition-colors ${mode === "story" ? "bg-purple-600 text-white" : "bg-gray-200 text-gray-600 hover:bg-gray-300"}`}>
+          Story Mode
+        </button>
       </div>
 
       <form onSubmit={handleSubmitURL} className="space-y-3">
@@ -360,6 +381,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
             {loading ? "Processing..." : "Create Clips"}
           </button>
         </div>
+        <input type="text" value={titlePrefix} onChange={(e) => setTitlePrefix(e.target.value)} placeholder="Title prefix (optional, prepended to auto-detected title)" maxLength={200} disabled={loading || disabled} className="w-full bg-white border border-gray-300 rounded-lg px-4 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
         <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional, auto-detected for YouTube)" disabled={loading || disabled} className="w-full bg-white border border-gray-300 rounded-lg px-4 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
 
         {/* Manual Mode */}
@@ -425,6 +447,41 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
               <input type="number" value={maxDuration} onChange={(e) => setMaxDuration(parseInt(e.target.value) || 0)} min="10" max="600" disabled={loading || disabled} className="w-20 bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-teal-500 disabled:opacity-50" />
               <span className="text-sm text-gray-400">seconds</span>
             </div>
+            {renderCustomInstructions()}
+          </div>
+        )}
+
+        {/* Story Mode */}
+        {mode === "story" && (
+          <div className="space-y-2">
+            <div className="border border-purple-100 bg-purple-50 rounded-lg p-3">
+              <p className="text-sm text-purple-700">Story mode: AI will identify narrative arcs across the video and produce longer reels (60-180s) by selecting contiguous sections or merging non-contiguous segments with crossfade transitions.</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-sm text-gray-500">Story duration:</span>
+              <input type="number" value={storyMinDuration} onChange={(e) => setStoryMinDuration(parseInt(e.target.value) || 0)} min="30" max="300" disabled={loading || disabled} className="w-20 bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-purple-500 disabled:opacity-50" />
+              <span className="text-gray-400 text-sm">to</span>
+              <input type="number" value={storyMaxDuration} onChange={(e) => setStoryMaxDuration(parseInt(e.target.value) || 0)} min="60" max="600" disabled={loading || disabled} className="w-20 bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-purple-500 disabled:opacity-50" />
+              <span className="text-sm text-gray-400">seconds</span>
+            </div>
+            <button type="button" onClick={() => setShowPromptEditor(!showPromptEditor)} className="text-sm text-purple-600 hover:text-purple-700">
+              {showPromptEditor ? "Hide" : "Edit"} AI prompt
+            </button>
+            {showPromptEditor && (
+              <div className="space-y-2 border border-gray-200 rounded-lg p-3">
+                {promptVersions.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-gray-500">Load version:</span>
+                    <select onChange={handleLoadVersion} defaultValue="" className="text-sm bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-purple-500">
+                      <option value="" disabled>Select version...</option>
+                      {promptVersions.map((pv) => <option key={pv.version} value={pv.version}>v{pv.version} ({new Date(pv.created_at).toLocaleDateString()})</option>)}
+                    </select>
+                  </div>
+                )}
+                <textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} rows={10} disabled={loading || disabled} className="w-full text-sm font-mono bg-white border border-gray-300 rounded-lg px-3 py-2 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-purple-500 disabled:opacity-50 resize-y" placeholder="System prompt for story analysis..." />
+                <p className="text-xs text-gray-400">Use {"{min_duration}"} and {"{max_duration}"} as placeholders for story duration values.</p>
+              </div>
+            )}
             {renderCustomInstructions()}
           </div>
         )}

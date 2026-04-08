@@ -78,6 +78,12 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS finished_at TIMESTAMP WITH TIME ZONE"
         ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS story_config TEXT"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS title_prefix VARCHAR(200)"
+        ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
     yield

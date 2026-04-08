@@ -2,7 +2,7 @@ from openai import OpenAI
 from pydantic import BaseModel
 
 from app.config import settings
-from app.models import ClipSuggestion, Transcript
+from app.models import ClipSuggestion, StorySuggestion, StoryAnalysisResponse, Transcript
 
 DEFAULT_SYSTEM_PROMPT = """You are an expert social media content strategist. You analyze video transcripts to identify the most engaging segments for short-form content (Instagram Reels, YouTube Shorts, TikTok).
 
@@ -155,6 +155,55 @@ def analyze_scenes(
 
     result = response.choices[0].message.parsed
     return sorted(result.clips, key=lambda c: c.virality_score, reverse=True)
+
+
+STORY_SYSTEM_PROMPT = """You are an expert social media content strategist specializing in long-form story reels.
+
+You analyze video transcripts to identify compelling narrative arcs that can be turned into story-format reels (60-180 seconds) for Instagram Reels, YouTube Shorts, and TikTok.
+
+Rules:
+1. Each story MUST be {min_duration}-{max_duration} seconds total across all its segments
+2. Each individual segment MUST be at least 10 seconds long
+3. A story can be a single contiguous section OR multiple non-contiguous segments that together tell a cohesive narrative
+4. For non-contiguous segments, the content should flow naturally when combined — shared theme, progressive argument, or narrative arc
+5. Prefer stories with: a clear beginning/middle/end, emotional progression, setup-payoff structure, surprising revelations
+6. Provide a narrative_arc description (e.g. "setup → conflict → resolution", "question → exploration → answer")
+7. Set transition to "crossfade" for non-contiguous segments or "cut" for contiguous ones
+8. Return 1-3 stories, ranked by virality_score (10 = highest potential)
+9. Avoid cutting mid-sentence. Snap to natural sentence boundaries.
+
+Timestamps in the transcript are in seconds from the start of the video."""
+
+
+def analyze_story(
+    transcript: Transcript,
+    system_prompt: str | None = None,
+    min_duration: int = 60,
+    max_duration: int = 180,
+    user_prompt: str | None = None,
+) -> list[StorySuggestion]:
+    """Use OpenAI to identify story arcs for long-form reels."""
+    client = OpenAI(api_key=settings.openai_api_key)
+
+    final_prompt = _build_system_prompt(
+        system_prompt or STORY_SYSTEM_PROMPT, min_duration, max_duration
+    )
+
+    user_content = f"Here is the transcript:\n\n{transcript.as_text_with_timestamps()}"
+    if user_prompt:
+        user_content += f"\n\nAdditional instructions from the user:\n{user_prompt}"
+
+    response = client.beta.chat.completions.parse(
+        model=settings.openai_model,
+        messages=[
+            {"role": "system", "content": final_prompt},
+            {"role": "user", "content": user_content},
+        ],
+        response_format=StoryAnalysisResponse,
+    )
+
+    result = response.choices[0].message.parsed
+    return sorted(result.stories, key=lambda s: s.virality_score, reverse=True)
 
 
 def _get_transcript_for_range(

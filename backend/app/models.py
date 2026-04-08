@@ -74,6 +74,26 @@ class ClipSuggestion(BaseModel):
     reasoning: str
 
 
+class StorySegment(BaseModel):
+    start_time: float
+    end_time: float
+    description: str = ""
+
+
+class StorySuggestion(BaseModel):
+    segments: list[StorySegment]
+    title: str
+    description: str
+    narrative_arc: str
+    virality_score: int = Field(ge=1, le=10)
+    reasoning: str
+    transition: str = "crossfade"  # "cut" or "crossfade"
+
+
+class StoryAnalysisResponse(BaseModel):
+    stories: list[StorySuggestion]
+
+
 class Platform(str, Enum):
     INSTAGRAM = "instagram"
     YOUTUBE = "youtube"

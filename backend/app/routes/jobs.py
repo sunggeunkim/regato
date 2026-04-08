@@ -70,6 +70,8 @@ def _job_to_dict(job):
         "caption_style": json.loads(job.caption_style) if getattr(job, "caption_style", None) else None,
         "audio_config": json.loads(job.audio_config) if getattr(job, "audio_config", None) else None,
         "overlay_config": json.loads(job.overlay_config) if getattr(job, "overlay_config", None) else None,
+        "story_config": json.loads(job.story_config) if getattr(job, "story_config", None) else None,
+        "title_prefix": getattr(job, "title_prefix", None),
         "shared_with_tenant": getattr(job, "shared_with_tenant", False),
         "project": {
             "id": job.project.id,
@@ -119,6 +121,8 @@ async def create_job_endpoint(
     caption_style: str | None = Form(default=None),
     audio_config: str | None = Form(default=None),
     overlay_config: str | None = Form(default=None),
+    story_config: str | None = Form(default=None),
+    title_prefix: str | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -136,8 +140,8 @@ async def create_job_endpoint(
         raise HTTPException(status_code=400, detail="project_id is required")
 
     # Validate mode
-    if mode not in ("ai", "manual", "scene"):
-        raise HTTPException(status_code=400, detail="mode must be 'ai', 'manual', or 'scene'")
+    if mode not in ("ai", "manual", "scene", "story"):
+        raise HTTPException(status_code=400, detail="mode must be 'ai', 'manual', 'scene', or 'story'")
 
     # Validate manual mode
     if mode == "manual":
@@ -200,13 +204,35 @@ async def create_job_endpoint(
         except (json.JSONDecodeError, TypeError):
             raise HTTPException(status_code=400, detail="overlay_config must be valid JSON")
 
+    # Validate story mode config
+    if mode == "story":
+        if story_config:
+            try:
+                sc = json.loads(story_config)
+            except (json.JSONDecodeError, TypeError):
+                raise HTTPException(status_code=400, detail="story_config must be valid JSON")
+            sc_min = sc.get("min_duration", 60)
+            sc_max = sc.get("max_duration", 180)
+            if not (30 <= sc_min <= 300):
+                raise HTTPException(status_code=400, detail="story_config min_duration must be between 30 and 300")
+            if not (60 <= sc_max <= 600):
+                raise HTTPException(status_code=400, detail="story_config max_duration must be between 60 and 600")
+            if sc_min >= sc_max:
+                raise HTTPException(status_code=400, detail="story_config min_duration must be less than max_duration")
+        else:
+            story_config = json.dumps({"min_duration": 60, "max_duration": 180})
+
+    # Validate title_prefix length
+    if title_prefix and len(title_prefix) > 200:
+        raise HTTPException(status_code=400, detail="title_prefix must be 200 characters or fewer")
+
     # Validate project access (owner or tenant member with write)
     if not await can_write_project(db, project_id, user):
         raise HTTPException(status_code=400, detail="Project not found")
 
-    # Handle prompt version (only for AI mode)
+    # Handle prompt version (for AI, scene, and story modes)
     prompt_version_id = None
-    if mode in ("ai", "scene") and system_prompt is not None:
+    if mode in ("ai", "scene", "story") and system_prompt is not None:
         min_dur = min_clip_duration or 15
         max_dur = max_clip_duration or 60
         if min_dur >= max_dur:
@@ -319,6 +345,10 @@ async def create_job_endpoint(
     if not title and source_type == "upload":
         title = source_filename
 
+    # Prepend title prefix to explicit title
+    if title_prefix and title:
+        title = f"{title_prefix} {title}"
+
     job = await create_job(
         db,
         job_id=job_id,
@@ -332,10 +362,12 @@ async def create_job_endpoint(
         mode=mode,
         prompt_version_id=prompt_version_id,
         manual_segments=manual_segments if mode == "manual" else None,
-        user_prompt=user_prompt if mode in ("ai", "scene") else None,
+        user_prompt=user_prompt if mode in ("ai", "scene", "story") else None,
         caption_style=caption_style,
         audio_config=audio_config,
         overlay_config=overlay_config,
+        story_config=story_config if mode == "story" else None,
+        title_prefix=title_prefix,
     )
     await db.commit()
 
@@ -596,6 +628,8 @@ async def retry_job_with_prompt(
         caption_style=job.caption_style,
         audio_config=job.audio_config,
         overlay_config=job.overlay_config,
+        story_config=getattr(job, "story_config", None),
+        title_prefix=getattr(job, "title_prefix", None),
     )
     await db.commit()
 

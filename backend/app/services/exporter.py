@@ -35,11 +35,17 @@ PLATFORM_PRESETS = {
 }
 
 
-def export_for_platform(input_path: Path, platform: str, output_path: Path) -> Path:
+def export_for_platform(
+    input_path: Path,
+    platform: str,
+    output_path: Path,
+    max_duration_override: int | None = None,
+) -> Path:
     """Export a video with platform-specific encoding presets."""
     preset = PLATFORM_PRESETS[platform]
     max_bitrate = preset["video_bitrate"]
     bufsize = str(int(max_bitrate.replace("k", "")) * 2) + "k"
+    max_dur = max_duration_override if max_duration_override is not None else preset["max_duration"]
 
     subprocess.run(
         [
@@ -54,7 +60,7 @@ def export_for_platform(input_path: Path, platform: str, output_path: Path) -> P
             "-c:a", "aac", "-b:a", preset["audio_bitrate"],
             "-ar", preset["audio_sample_rate"], "-ac", "2",
             "-movflags", "+faststart",
-            "-t", str(preset["max_duration"]),
+            "-t", str(max_dur),
             str(output_path),
         ],
         check=True,

@@ -22,6 +22,8 @@ async def create_job(
     caption_style: str | None = None,
     audio_config: str | None = None,
     overlay_config: str | None = None,
+    story_config: str | None = None,
+    title_prefix: str | None = None,
 ) -> JobRecord:
     job = JobRecord(
         id=job_id,
@@ -39,6 +41,8 @@ async def create_job(
         caption_style=caption_style,
         audio_config=audio_config,
         overlay_config=overlay_config,
+        story_config=story_config,
+        title_prefix=title_prefix,
     )
     db.add(job)
     await db.flush()
