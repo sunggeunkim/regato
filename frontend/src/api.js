@@ -439,6 +439,21 @@ export async function detectScenes(jobId, { method = "adaptive", threshold, min_
   return res.json();
 }
 
+// --- Clip Deletion ---
+
+export async function deleteClips(clipIds) {
+  const res = await fetch(`${API_BASE}/clips/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clip_ids: clipIds }),
+  });
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.detail || "Failed to delete clips");
+  }
+  return res.json();
+}
+
 // --- Clip Editing ---
 
 export async function updateClip(clipId, data) {

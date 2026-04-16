@@ -1,7 +1,7 @@
 import { useState } from "react";
 import ClipCard from "./ClipCard";
 import MergeBuilder from "./MergeBuilder";
-import { getBatchDownloadUrl } from "../api";
+import { deleteClips, getBatchDownloadUrl } from "../api";
 
 export default function ClipList({ clips, jobId, onClipUpdated }) {
   const [selectedIndices, setSelectedIndices] = useState(new Set());
@@ -35,6 +35,15 @@ export default function ClipList({ clips, jobId, onClipUpdated }) {
 
   const handleCloseMerge = () => {
     setShowMerge(false);
+  };
+
+  const handleDeleteSelected = async () => {
+    const count = selectedIndices.size;
+    if (!confirm(`Delete ${count} clip${count !== 1 ? "s" : ""}? This cannot be undone.`)) return;
+    const idsToDelete = clips.filter((c) => selectedIndices.has(c.index)).map((c) => c.id);
+    await deleteClips(idsToDelete);
+    setSelectedIndices(new Set());
+    onClipUpdated();
   };
 
   return (
@@ -79,12 +88,21 @@ export default function ClipList({ clips, jobId, onClipUpdated }) {
             {selectedIndices.size === clips.length ? "Deselect all" : "Select all"}
           </button>
           {selectedIndices.size > 0 && (
-            <a
-              href={getBatchDownloadUrl(jobId, { clipIndices: [...selectedIndices] })}
-              className="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1.5 rounded transition-colors"
-            >
-              Download Selected ({selectedIndices.size})
-            </a>
+            <>
+              <a
+                href={getBatchDownloadUrl(jobId, { clipIndices: [...selectedIndices] })}
+                className="bg-blue-600 hover:bg-blue-700 text-white text-sm px-3 py-1.5 rounded transition-colors"
+              >
+                Download Selected ({selectedIndices.size})
+              </a>
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                className="bg-red-600 hover:bg-red-700 text-white text-sm px-3 py-1.5 rounded transition-colors"
+              >
+                Delete Selected ({selectedIndices.size})
+              </button>
+            </>
           )}
           {selectedIndices.size >= 2 && (
             <button

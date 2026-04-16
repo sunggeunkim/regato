@@ -22,7 +22,7 @@ from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
 from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
-from app.services.storage import r2_delete, r2_download_if_missing, r2_presigned_url, r2_upload
+from app.services.storage import r2_delete, r2_delete_prefix, r2_download_if_missing, r2_presigned_url, r2_upload
 from app.worker import run_in_thread
 
 router = APIRouter()
@@ -163,6 +163,50 @@ async def batch_download_clips(
             "Content-Disposition": f'attachment; filename="{job_title}_{job_id[:8]}.zip"'
         },
     )
+
+
+@router.post("/clips/delete")
+async def delete_clips_endpoint(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Delete one or more clips and their associated files."""
+    clip_ids = body.get("clip_ids", [])
+    if not isinstance(clip_ids, list) or len(clip_ids) < 1:
+        raise HTTPException(status_code=400, detail="At least 1 clip_id is required")
+
+    # Validate all clips exist and user has access
+    clip_records = []
+    for cid in clip_ids:
+        clip = await get_clip(db, cid)
+        if not clip:
+            raise HTTPException(status_code=404, detail=f"Clip not found: {cid}")
+        job = await get_job(db, clip.job_id)
+        if not job or not await can_access_job(db, job, user):
+            raise HTTPException(status_code=404, detail=f"Clip not found: {cid}")
+        clip_records.append(clip)
+
+    # Delete from database (CASCADE handles ClipExportRecord)
+    for clip in clip_records:
+        await db.delete(clip)
+    await db.commit()
+
+    # Clean up files for each clip
+    for clip in clip_records:
+        job_id = clip.job_id
+        clip_name = f"clip_{clip.index + 1:03d}"
+        clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+
+        # Delete all local files matching the clip prefix
+        if clips_dir.exists():
+            for f in clips_dir.glob(f"{clip_name}*"):
+                f.unlink(missing_ok=True)
+
+        # Delete all R2 objects matching the clip prefix
+        r2_delete_prefix(f"jobs/{job_id}/clips/{clip_name}")
+
+    return {"ok": True, "deleted": len(clip_records)}
 
 
 @router.post("/clips/merge")

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import Navbar from "../components/Navbar";
 import ClipCard from "../components/ClipCard";
 import MergeBuilder from "../components/MergeBuilder";
-import { searchClips, listProjects, listTags } from "../api";
+import { deleteClips, searchClips, listProjects, listTags } from "../api";
 
 export default function ClipLibraryPage() {
   const [clips, setClips] = useState([]);
@@ -75,6 +75,14 @@ export default function ClipLibraryPage() {
     setSelectMode(!selectMode);
   };
 
+  const handleDeleteSelected = async () => {
+    const count = selectedIds.size;
+    if (!confirm(`Delete ${count} clip${count !== 1 ? "s" : ""}? This cannot be undone.`)) return;
+    await deleteClips([...selectedIds]);
+    setSelectedIds(new Set());
+    fetchClips();
+  };
+
   const selectedClips = clips.filter((c) => selectedIds.has(c.id));
 
   return (
@@ -93,8 +101,17 @@ export default function ClipLibraryPage() {
                   : "bg-gray-100 hover:bg-gray-200 text-gray-700"
               }`}
             >
-              {selectMode ? "Exit merge mode" : "Select clips to merge"}
+              {selectMode ? "Exit select mode" : "Select clips"}
             </button>
+            {selectMode && selectedIds.size >= 1 && (
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                className="bg-red-600 hover:bg-red-700 text-white text-sm px-3 py-1.5 rounded transition-colors"
+              >
+                Delete ({selectedIds.size})
+              </button>
+            )}
             {selectMode && selectedIds.size >= 2 && (
               <button
                 type="button"
@@ -195,7 +212,7 @@ export default function ClipLibraryPage() {
           <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 mb-4 flex items-center justify-between">
             <span className="text-sm text-purple-700">
               {selectedIds.size === 0
-                ? "Click clips to select them for merging"
+                ? "Click clips to select them"
                 : `${selectedIds.size} clip${selectedIds.size !== 1 ? "s" : ""} selected`}
             </span>
             {selectedIds.size > 0 && (
