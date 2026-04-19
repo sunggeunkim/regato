@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
@@ -43,6 +43,19 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [loadingVersions, setLoadingVersions] = useState(true);
   const [showVersions, setShowVersions] = useState(false);
   const [deletingVersion, setDeletingVersion] = useState(null);
+  const versionDropdownRef = useRef(null);
+
+  // Close version dropdown on outside click
+  useEffect(() => {
+    if (!showVersions) return;
+    const handleClickOutside = (e) => {
+      if (versionDropdownRef.current && !versionDropdownRef.current.contains(e.target)) {
+        setShowVersions(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [showVersions]);
 
   // Load versions on mount
   useEffect(() => {
@@ -193,7 +206,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const previewUrl = showCaptions ? captionedVideoUrl : cleanVideoUrl;
 
   return (
-    <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+    <div className="bg-white border border-gray-200 rounded-lg">
       <div className="flex flex-col md:flex-row">
         {/* Checkbox for selection mode */}
         {selectable && (
@@ -287,7 +300,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
 
             {/* Version history dropdown */}
             {versions.length > 0 && (
-              <div className="relative">
+              <div className="relative" ref={versionDropdownRef}>
                 <button
                   onClick={() => setShowVersions(!showVersions)}
                   className="bg-purple-50 hover:bg-purple-100 text-purple-700 text-sm px-3 py-1.5 rounded transition-colors border border-purple-200"
@@ -297,7 +310,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                 </button>
 
                 {showVersions && (
-                  <div className="absolute top-full left-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10 min-w-[220px]">
+                  <div className="absolute top-full left-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10 min-w-[220px] max-h-64 overflow-y-auto">
                     {versions.map((version) => (
                       <div
                         key={version.name}

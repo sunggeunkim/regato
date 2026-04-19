@@ -7,6 +7,7 @@ export default function WordEditorSidebar({
   editedWordIndices,
   onSelectWord,
   onEditWord,
+  onDeleteWord,
   loadingWords,
   allWords,
   embedded = false,
@@ -48,11 +49,16 @@ export default function WordEditorSidebar({
   }, [currentWordIndex, selectedWordIndex]);
 
   const handleSaveWord = () => {
-    if (selectedWordIndex !== null && editingText.trim()) {
-      const originalText = words[selectedWordIndex]?.text;
-      if (editingText.trim() !== originalText) {
-        onEditWord(selectedWordIndex, editingText.trim());
-      }
+    if (selectedWordIndex === null) return;
+    const trimmed = editingText.trim();
+    if (!trimmed) {
+      // Empty text = delete the word row
+      onDeleteWord?.(selectedWordIndex);
+      return;
+    }
+    const originalText = words[selectedWordIndex]?.text;
+    if (trimmed !== originalText) {
+      onEditWord(selectedWordIndex, trimmed);
     }
   };
 
@@ -169,8 +175,22 @@ export default function WordEditorSidebar({
                       {word.start.toFixed(2)}s - {word.end.toFixed(2)}s
                     </div>
                   </div>
-                  <div className="text-xs text-gray-400 flex-shrink-0">
-                    #{idx + 1}
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <span className="text-xs text-gray-400">
+                      #{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteWord?.(idx);
+                      }}
+                      className="w-5 h-5 flex items-center justify-center text-gray-400 hover:text-red-600 hover:bg-red-50 rounded leading-none"
+                      title="Delete word"
+                      aria-label="Delete word"
+                    >
+                      ×
+                    </button>
                   </div>
                 </div>
               )}
@@ -182,7 +202,7 @@ export default function WordEditorSidebar({
       {/* Instructions */}
       <div className="mt-3 pt-3 border-t border-gray-200 text-xs text-gray-500">
         <p>Click a word to edit. Click away or Enter to apply.</p>
-        <p className="mt-1">Press Esc to cancel.</p>
+        <p className="mt-1">Clear text and apply (or click ×) to delete a word. Press Esc to cancel.</p>
         <div className="mt-2 flex items-center gap-3">
           <div className="flex items-center gap-1">
             <div className="w-3 h-3 bg-yellow-50 border border-yellow-300 rounded"></div>

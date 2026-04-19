@@ -48,6 +48,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Word editing
   const [selectedWordIndex, setSelectedWordIndex] = useState(null);
   const [editedWordIndices, setEditedWordIndices] = useState(new Set());
+  const [deletedWordCount, setDeletedWordCount] = useState(0);
 
   // Caption style
   const [captionStyle, setCaptionStyle] = useState(null); // Current style being edited
@@ -248,7 +249,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
   // Change detection
   const boundariesChanged = trimStart !== clip.start_time || trimEnd !== clip.end_time;
-  const wordsChanged = editedWordIndices.size > 0;
+  const wordsChanged = editedWordIndices.size > 0 || deletedWordCount > 0;
   const captionStyleChanged = captionStyle !== null && (
     originalCaptionStyle === null || // New style being created
     JSON.stringify(captionStyle) !== JSON.stringify(originalCaptionStyle)
@@ -301,7 +302,8 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   }, [activeWords, handleSeek, isMobile, wordSheetOpen]);
 
   const handleWordEdit = useCallback((wordIndex, newText) => {
-    if (!newText.trim()) return; // Validate non-empty
+    const trimmed = newText.trim();
+    if (!trimmed) return; // Deletion is routed through handleWordDelete
 
     // Find the actual index in the full words array
     const word = activeWords[wordIndex];
@@ -309,12 +311,38 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
     if (fullIndex !== -1) {
       const newWords = [...words];
-      newWords[fullIndex] = { ...newWords[fullIndex], text: newText };
+      newWords[fullIndex] = { ...newWords[fullIndex], text: trimmed };
       setWords(newWords);
 
       // Mark as edited
       setEditedWordIndices(prev => new Set(prev).add(fullIndex));
     }
+  }, [activeWords, words]);
+
+  const handleWordDelete = useCallback((wordIndex) => {
+    const word = activeWords[wordIndex];
+    if (!word) return;
+
+    const fullIndex = words.findIndex(w => w.start === word.start && w.end === word.end);
+    if (fullIndex === -1) return;
+
+    // Remove from words array
+    setWords(prev => prev.filter((_, i) => i !== fullIndex));
+
+    // Clear selection if this word was selected
+    setSelectedWordIndex(null);
+
+    // Remap editedWordIndices: drop the deleted index, shift higher indices down by 1
+    setEditedWordIndices(prev => {
+      const next = new Set();
+      prev.forEach(idx => {
+        if (idx === fullIndex) return;
+        next.add(idx > fullIndex ? idx - 1 : idx);
+      });
+      return next;
+    });
+
+    setDeletedWordCount(n => n + 1);
   }, [activeWords, words]);
 
   const handlePreview = () => {
@@ -328,6 +356,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     setTrimStart(clip.start_time);
     setTrimEnd(clip.end_time);
     setEditedWordIndices(new Set());
+    setDeletedWordCount(0);
     // Reset caption style to original
     setCaptionStyle(originalCaptionStyle);
     setError(null);
@@ -677,6 +706,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             editedWordIndices={editedWordIndices}
             onSelectWord={handleWordClick}
             onEditWord={handleWordEdit}
+            onDeleteWord={handleWordDelete}
             loadingWords={loadingWords}
             allWords={words}
           />
@@ -698,6 +728,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             editedWordIndices={editedWordIndices}
             onSelectWord={handleWordClick}
             onEditWord={handleWordEdit}
+            onDeleteWord={handleWordDelete}
             loadingWords={loadingWords}
             allWords={words}
           />
