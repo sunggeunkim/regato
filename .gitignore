@@ -28,3 +28,8 @@ Thumbs.db
 
 # Packages
 *.deb
+
+# DB dumps and local notes
+regato_dump.sql
+screenshots/
+postgress_pwd.txt

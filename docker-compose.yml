@@ -1,28 +1,8 @@
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: regato
-      POSTGRES_PASSWORD: regato
-      POSTGRES_DB: regato
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U regato"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
   backend:
     build: ./backend
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
     env_file: ./backend/.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://regato:regato@db:5432/regato
     volumes:
       - appdata:/app/data
     healthcheck:
@@ -42,5 +22,4 @@ services:
       - "80:80"
 
 volumes:
-  pgdata:
   appdata:
