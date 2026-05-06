@@ -125,7 +125,8 @@ class CaptionStyle(BaseModel):
     font_size: str = "medium"  # small | medium | large
     font_color: str = "#FFFFFF"
     outline_style: str = "both"  # none | outline | shadow | both
-    position: str = "bottom"  # top | center | bottom
+    position: str = "bottom"  # top | center | bottom | custom
+    position_offset_px: int | None = None  # used when position == "custom"; px from bottom
     animation: str = "karaoke"  # karaoke | pop | none
 
 

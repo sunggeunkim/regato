@@ -5,7 +5,7 @@ import WordTimeline from "./WordTimeline";
 import WordEditorSidebar from "./WordEditorSidebar";
 import BottomSheet from "./BottomSheet";
 import CaptionStyleEditor from "./CaptionStyleEditor";
-import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
+import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle, getClipVersionData } from "../api";
 
 // Utility functions from ClipEditor
 function formatTimeInput(s) {
@@ -24,7 +24,7 @@ function parseTimeInput(str) {
   return parseFloat(str) || 0;
 }
 
-export default function UnifiedClipEditor({ clip, onSave, onClose }) {
+export default function UnifiedClipEditor({ clip, activeVersion = null, onSave, onClose }) {
   const videoRef = useRef(null);
 
   // Context window: show ±60s around the clip (or until video boundaries)
@@ -78,6 +78,9 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Bottom sheet state for mobile word editor
   const [wordSheetOpen, setWordSheetOpen] = useState(false);
 
+  // Caption preview overlay
+  const [showCaptions, setShowCaptions] = useState(false);
+
   const clipDuration = clip.duration;
   const sourceVideoUrl = getSourceVideoUrl(clip.job_id);
 
@@ -103,96 +106,76 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     return () => { cancelled = true; };
   }, [sourceVideoUrl]);
 
-  // Load transcript and caption style on mount
+  // Load transcript and caption style on mount (or when active version changes)
   useEffect(() => {
-    console.log('🎬 UnifiedClipEditor mounted, clip.id:', clip.id, 'job_id:', clip.job_id);
-    loadTranscript();
-    loadCaptionStyle();
-  }, [clip.id]);
+    console.log('🎬 UnifiedClipEditor mounted, clip.id:', clip.id, 'job_id:', clip.job_id, 'activeVersion:', activeVersion);
+    loadAll();
+  }, [clip.id, activeVersion]);
 
-  const loadTranscript = async () => {
-    console.log('🔄 loadTranscript called for clip:', clip.id, 'job:', clip.job_id);
+  const loadAll = async () => {
     setLoadingWords(true);
+    setIsLoadingStyle(true);
     setWordsError(null);
-    try {
-      // Always load full job transcript for context window
-      console.log('📝 Loading full job transcript for job:', clip.job_id);
-      const jobData = await getTranscript(clip.job_id);
 
-      // Extract all words from all segments
-      let allWords = jobData.segments?.flatMap(seg => seg.words || []) || [];
-      console.log('📝 Full job transcript loaded:', allWords.length, 'total words');
-
-      // Try loading clip-specific transcript to overlay any edits
+    // Step 1: if a version is active, fetch its data first
+    let versionData = null;
+    if (activeVersion) {
       try {
-        console.log('📝 Checking for clip-specific transcript edits...');
-        const clipData = await getClipTranscript(clip.id);
-        const editedWords = clipData.words || [];
-        console.log('📝 Found clip-specific edits:', editedWords.length, 'words');
-
-        // Merge edited words into full transcript by matching timestamps
-        if (editedWords.length > 0) {
-          const editedMap = new Map(
-            editedWords.map(w => [`${w.start}-${w.end}`, w])
-          );
-          allWords = allWords.map(w => {
-            const key = `${w.start}-${w.end}`;
-            return editedMap.has(key) ? editedMap.get(key) : w;
-          });
-          console.log('📝 Merged edits into full transcript');
+        versionData = await getClipVersionData(clip.id, activeVersion);
+        console.log('📦 Loaded version data for', activeVersion, '— words:', versionData.words?.length, 'has_style:', !!versionData.caption_style);
+        if (versionData.boundaries) {
+          setTrimStart(versionData.boundaries.start_time);
+          setTrimEnd(versionData.boundaries.end_time);
         }
-      } catch (clipErr) {
-        // No clip-specific transcript, use full transcript as-is
-        console.log('📝 No clip-specific edits (expected):', clipErr.message);
+      } catch (err) {
+        console.error('❌ Failed to load version data:', err);
+      }
+    }
+
+    // Step 2: load transcript words for the context window
+    try {
+      const jobData = await getTranscript(clip.job_id);
+      let allWords = jobData.segments?.flatMap((seg) => seg.words || []) || [];
+
+      // Overlay version words if available; otherwise fall back to clip-specific edits
+      if (versionData?.words?.length) {
+        const versionMap = new Map(versionData.words.map((w) => [`${w.start}-${w.end}`, w]));
+        allWords = allWords.map((w) => versionMap.get(`${w.start}-${w.end}`) || w);
+      } else {
+        try {
+          const clipData = await getClipTranscript(clip.id);
+          const editedWords = clipData.words || [];
+          if (editedWords.length > 0) {
+            const editedMap = new Map(editedWords.map((w) => [`${w.start}-${w.end}`, w]));
+            allWords = allWords.map((w) => editedMap.get(`${w.start}-${w.end}`) || w);
+          }
+        } catch (clipErr) {
+          // No clip-specific transcript, use full transcript as-is
+        }
       }
 
-      // Filter words to context window (±30s around clip)
-      const contextWords = allWords.filter(w =>
-        w.end >= contextStart && w.start <= contextEnd
-      );
-
-      console.log('📝 Context window:', contextStart, '-', contextEnd);
-      console.log('📝 Words in context:', contextWords.length);
-      console.log('📝 Clip boundaries:', clip.start_time, '-', clip.end_time);
-
-      // Debug: Check first few words structure
-      if (contextWords.length > 0) {
-        console.log('📝 First 3 context words:', contextWords.slice(0, 3).map(w => ({
-          text: w.text,
-          start: w.start,
-          end: w.end,
-          hasText: !!w.text,
-          textType: typeof w.text,
-          textLength: w.text?.length
-        })));
-      }
-
-      console.log('✅ Setting words state with', contextWords.length, 'words');
+      const contextWords = allWords.filter((w) => w.end >= contextStart && w.start <= contextEnd);
       setWords(contextWords);
     } catch (err) {
       console.error('❌ loadTranscript error:', err);
       setWordsError(err.message || "Failed to load transcript");
     } finally {
-      console.log('🏁 loadTranscript finished, loadingWords=false');
       setLoadingWords(false);
     }
-  };
 
-  const loadCaptionStyle = async () => {
-    console.log('🎨 Loading caption style for clip:', clip.id);
-    setIsLoadingStyle(true);
+    // Step 3: caption style (version > clip > job > default)
     try {
-      // API returns { style, source }
-      const { style, source } = await getClipCaptionStyle(clip.id);
-      console.log('🎨 Loaded caption style:', style, 'source:', source);
-
-      // Store both original and current for change detection
-      setOriginalCaptionStyle(style);
-      setCaptionStyle(style);
-      setCaptionStyleSource(source); // "clip" or "job"
+      if (versionData?.caption_style) {
+        setOriginalCaptionStyle(versionData.caption_style);
+        setCaptionStyle(versionData.caption_style);
+        setCaptionStyleSource("version");
+      } else {
+        const { style, source } = await getClipCaptionStyle(clip.id);
+        setOriginalCaptionStyle(style);
+        setCaptionStyle(style);
+        setCaptionStyleSource(source); // "clip" or "job"
+      }
     } catch (err) {
-      // No caption style configured - initialize with default
-      console.log('🎨 No caption style found, initializing with default:', err.message);
       const defaultStyle = {
         font_family: "auto",
         font_size: "medium",
@@ -203,8 +186,8 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
         background_color: "#000000",
         background_opacity: 0.8,
       };
-      setOriginalCaptionStyle(null); // No original style
-      setCaptionStyle(defaultStyle); // Allow editing from default
+      setOriginalCaptionStyle(null);
+      setCaptionStyle(defaultStyle);
       setCaptionStyleSource(null);
     } finally {
       setIsLoadingStyle(false);
@@ -246,6 +229,65 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const currentWordIndex = useMemo(() => {
     return activeWords.findIndex(w => w.start <= currentTime && w.end >= currentTime);
   }, [activeWords, currentTime]);
+
+  // Derived state: current caption chunk (mirrors backend chunk_size = 4 grouping in captioner.py)
+  const currentCaptionChunk = useMemo(() => {
+    if (!showCaptions || activeWords.length === 0) return null;
+    const chunkSize = 4;
+    for (let i = 0; i < activeWords.length; i += chunkSize) {
+      const chunk = activeWords.slice(i, i + chunkSize);
+      if (chunk.length === 0) continue;
+      const chunkStart = chunk[0].start;
+      const chunkEnd = chunk[chunk.length - 1].end;
+      if (currentTime >= chunkStart && currentTime <= chunkEnd) return chunk;
+    }
+    return null;
+  }, [activeWords, currentTime, showCaptions]);
+
+  // Caption overlay position (anchor + offset from CaptionStyle)
+  const captionOverlayPosition = useMemo(() => {
+    const position = captionStyle?.position || "bottom";
+    if (position === "top") return { top: "5%", left: "50%", transform: "translateX(-50%)" };
+    if (position === "center") return { top: "50%", left: "50%", transform: "translate(-50%, -50%)" };
+    if (position === "custom") {
+      const px = captionStyle?.position_offset_px ?? 210;
+      const pct = Math.max(0, Math.min(100, (px / 1920) * 100));
+      return { bottom: `${pct}%`, left: "50%", transform: "translateX(-50%)" };
+    }
+    return { bottom: "11%", left: "50%", transform: "translateX(-50%)" };
+  }, [captionStyle]);
+
+  // Caption overlay text styling (approximates ASS rendering)
+  const captionOverlayTextStyle = useMemo(() => {
+    const fontSizeMap = { small: "0.95rem", medium: "1.2rem", large: "1.5rem" };
+    const fontSize = fontSizeMap[captionStyle?.font_size] || "1.2rem";
+    const outlineStyle = captionStyle?.outline_style || "both";
+    let textShadow;
+    if (outlineStyle === "outline" || outlineStyle === "both") {
+      textShadow = "-2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000";
+    } else if (outlineStyle === "shadow") {
+      textShadow = "2px 2px 4px rgba(0,0,0,0.9)";
+    }
+    let backgroundColor = "transparent";
+    const bg = captionStyle?.background_color;
+    const bgOpacity = captionStyle?.background_opacity ?? 0.8;
+    if (bg && bg !== "#00000000" && bgOpacity > 0) {
+      const hex = bg.replace("#", "");
+      if (hex.length === 6) {
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        backgroundColor = `rgba(${r}, ${g}, ${b}, ${bgOpacity})`;
+      }
+    }
+    return {
+      fontSize,
+      color: captionStyle?.font_color || "#FFFFFF",
+      fontFamily: captionStyle?.font_family && captionStyle.font_family !== "auto" ? captionStyle.font_family : undefined,
+      textShadow,
+      backgroundColor,
+    };
+  }, [captionStyle]);
 
   // Change detection
   const boundariesChanged = trimStart !== clip.start_time || trimEnd !== clip.end_time;
@@ -353,14 +395,13 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   };
 
   const handleReset = () => {
-    setTrimStart(clip.start_time);
-    setTrimEnd(clip.end_time);
     setEditedWordIndices(new Set());
     setDeletedWordCount(0);
-    // Reset caption style to original
-    setCaptionStyle(originalCaptionStyle);
     setError(null);
-    loadTranscript(); // Reload original transcript
+    // Reload everything (transcript, caption style, boundaries) from the
+    // current version (or original if no version selected). loadAll resets
+    // trimStart/trimEnd from the version's boundaries when applicable.
+    loadAll();
   };
 
   const handleSave = async () => {
@@ -479,7 +520,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
           </div>
 
           {/* Video player */}
-          <div className="bg-black rounded-lg overflow-hidden mb-3">
+          <div className="relative bg-black rounded-lg overflow-hidden mb-2">
             <video
               ref={videoRef}
               src={`${sourceVideoUrl}#t=${contextStart}`}
@@ -489,6 +530,37 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               onError={() => setSourceAvailable(false)}
               className="w-full max-h-80 object-contain"
             />
+            {showCaptions && currentCaptionChunk && (
+              <div
+                className="absolute pointer-events-none px-3 py-1 rounded font-bold text-center"
+                style={{ ...captionOverlayPosition, ...captionOverlayTextStyle }}
+              >
+                {currentCaptionChunk.map((w, i) => {
+                  const isActive = currentTime >= w.start && currentTime <= w.end;
+                  return (
+                    <span
+                      key={`${w.start}-${i}`}
+                      style={{ color: isActive ? "#FFFF00" : captionOverlayTextStyle.color, marginRight: "0.3em" }}
+                    >
+                      {w.text}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Caption preview toggle */}
+          <div className="flex items-center justify-end mb-3">
+            <button
+              onClick={() => setShowCaptions((v) => !v)}
+              className={`text-xs px-3 py-1 rounded-full transition-colors ${
+                showCaptions ? "bg-blue-600 text-white" : "bg-gray-200 text-gray-700 hover:bg-gray-300"
+              }`}
+              title="Toggle live caption preview on the video"
+            >
+              {showCaptions ? "Hide Captions" : "Show Captions"}
+            </button>
           </div>
 
           {/* Show warning if video fails to load */}
@@ -550,6 +622,8 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
                 <span className="font-medium">Caption Style</span>
                 {isLoadingStyle ? (
                   <span className="text-xs text-gray-400">Loading...</span>
+                ) : captionStyleSource === "version" ? (
+                  <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">From "{activeVersion}"</span>
                 ) : captionStyleSource === "clip" ? (
                   <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded">Customized</span>
                 ) : (

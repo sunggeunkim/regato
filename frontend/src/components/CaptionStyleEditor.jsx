@@ -38,7 +38,7 @@ const FONT_OPTIONS = [
 ];
 
 const SIZE_OPTIONS = ["small", "medium", "large"];
-const POSITION_OPTIONS = ["top", "center", "bottom"];
+const POSITION_OPTIONS = ["top", "center", "bottom", "custom"];
 const OUTLINE_OPTIONS = ["none", "outline", "shadow", "both"];
 const ANIMATION_OPTIONS = ["karaoke", "pop", "none"];
 
@@ -164,6 +164,27 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
           disabled={disabled}
         />
       </div>
+
+      {style.position === "custom" && (
+        <div
+          className="flex items-center gap-3 pl-16"
+          title="Distance of caption from the bottom edge of the video (1080x1920)"
+        >
+          <span className="text-xs text-gray-500">px from bottom</span>
+          <input
+            type="number"
+            min="0"
+            max="1920"
+            step="10"
+            value={style.position_offset_px ?? 210}
+            onChange={(e) =>
+              update("position_offset_px", parseInt(e.target.value, 10) || 0)
+            }
+            disabled={disabled}
+            className="w-24 text-xs bg-white border border-gray-300 rounded px-2 py-1 text-gray-700 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+          />
+        </div>
+      )}
 
       {/* Animation */}
       <div className="flex items-center gap-3" title="Choose how words appear (karaoke = highlight as spoken, pop = scale up, none = static)">

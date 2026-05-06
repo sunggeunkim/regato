@@ -412,6 +412,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
         <div className="px-4 pb-4">
           <UnifiedClipEditor
             clip={{ ...clip, job_id: jobId }}
+            activeVersion={activeVersion}
             onSave={handleEditorSave}
             onClose={() => setShowUnifiedEditor(false)}
           />

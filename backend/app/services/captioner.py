@@ -87,7 +87,7 @@ def _hex_to_ass_color(hex_color: str) -> str:
 
 FONT_SIZE_MAP = {"small": 56, "medium": 72, "large": 88}
 POSITION_MAP = {
-    "bottom": (2, 180),   # Alignment, MarginV
+    "bottom": (2, 210),   # Alignment, MarginV
     "center": (5, 0),
     "top": (8, 100),
 }
@@ -149,7 +149,12 @@ def _generate_ass_file(
 
     # Position
     position_name = style.get("position", "bottom")
-    alignment, margin_v = POSITION_MAP.get(position_name, (2, 180))
+    if position_name == "custom":
+        offset_px = int(style.get("position_offset_px") or 210)
+        offset_px = max(0, min(offset_px, video_height))
+        alignment, margin_v = 2, offset_px
+    else:
+        alignment, margin_v = POSITION_MAP.get(position_name, (2, 210))
 
     # Animation type
     animation = style.get("animation", "karaoke")
