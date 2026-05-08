@@ -153,7 +153,7 @@ _service_patches = {
     "app.routes.clips.exporter.export_for_platform": _mock_export_for_platform,
     "app.routes.clips.r2_upload": lambda *a, **kw: None,
     "app.routes.clips.r2_download_if_missing": lambda *a, **kw: None,
-    "app.routes.clips.r2_presigned_url": lambda *a, **kw: None,
+    "app.routes.clips.r2_stream": lambda *a, **kw: None,
 }
 
 
@@ -487,14 +487,21 @@ async def test_source_video_requires_auth(anon_client):
 
 
 @pytest.mark.asyncio
-async def test_source_video_r2_redirect(user_client, db):
-    """When R2 presigned URL is available, should redirect."""
+async def test_source_video_streamed_from_r2(user_client, db):
+    """When the object is in R2/Garage, source-video streams bytes back directly."""
+    from starlette.responses import StreamingResponse
+
     await _setup_job_with_clip(db, project_id="sv-proj-3", job_id="sv-job-3", clip_id="sv-clip-3")
-    with patch("app.routes.clips.r2_presigned_url", return_value="https://r2.example.com/video.mp4"), \
+
+    async def _fake_chunks():
+        yield b"streamed-mp4-bytes"
+
+    fake_response = StreamingResponse(_fake_chunks(), status_code=200, media_type="video/mp4")
+    with patch("app.routes.clips.r2_stream", return_value=fake_response), \
          patch("app.routes.clips.r2_download_if_missing"):
         res = await user_client.get("/api/jobs/sv-job-3/source-video", follow_redirects=False)
-        assert res.status_code == 307
-        assert "r2.example.com" in res.headers["location"]
+        assert res.status_code == 200
+        assert res.content == b"streamed-mp4-bytes"
 
 
 # ==================== FRAME EXTRACTION TESTS ====================
