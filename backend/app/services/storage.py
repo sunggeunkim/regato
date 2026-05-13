@@ -1,5 +1,4 @@
 import logging
-import time
 from pathlib import Path
 
 from app.config import settings
@@ -23,28 +22,31 @@ class LocalStorage:
     def exists(self, path: Path) -> bool:
         return path.exists()
 
-    def get_url(self, path: Path) -> str:
-        return str(path)
-
 
 class S3Storage:
     def __init__(self):
         try:
             import boto3
+            from botocore.config import Config
         except ImportError:
             raise RuntimeError("boto3 is required for S3 storage")
+
+        # Path-style addressing (`endpoint/bucket/key`) is required by Garage when
+        # the endpoint is a raw IP, because virtual-hosted-style would put the
+        # bucket name in the Host header (`bucket.<ip>`) which can't resolve. R2
+        # and AWS S3 also accept path-style, so this is safe across backends.
+        boto_config = Config(s3={"addressing_style": "path"})
 
         client_kwargs = {
             "region_name": settings.s3_region,
             "aws_access_key_id": settings.s3_access_key,
             "aws_secret_access_key": settings.s3_secret_key,
+            "config": boto_config,
         }
         if settings.s3_endpoint_url:
             client_kwargs["endpoint_url"] = settings.s3_endpoint_url
 
         self.client = boto3.client("s3", **client_kwargs)
-        self._presigned_cache: dict[str, tuple[str, float]] = {}
-        self._presigned_ttl = 3000  # Cache for 50 min (URLs expire in 1 hr)
 
     def save(self, data: bytes, path: Path) -> str:
         key = str(path)
@@ -64,9 +66,6 @@ class S3Storage:
             return True
         except Exception:
             return False
-
-    def get_url(self, path: Path) -> str:
-        return self.get_presigned_url(str(path))
 
     def upload_file(self, local_path: Path, key: str) -> None:
         """Upload a local file to S3/R2."""
@@ -89,21 +88,6 @@ class S3Storage:
                 Bucket=settings.s3_bucket,
                 Delete={"Objects": delete_keys},
             )
-
-    def get_presigned_url(self, key: str) -> str:
-        """Generate a presigned URL with time-based caching."""
-        now = time.time()
-        cached = self._presigned_cache.get(key)
-        if cached and (now - cached[1]) < self._presigned_ttl:
-            return cached[0]
-
-        url = self.client.generate_presigned_url(
-            "get_object",
-            Params={"Bucket": settings.s3_bucket, "Key": key},
-            ExpiresIn=3600,
-        )
-        self._presigned_cache[key] = (url, now)
-        return url
 
 
 def get_storage():
@@ -181,12 +165,47 @@ def r2_delete_prefix(prefix: str) -> None:
         logger.exception("Failed to delete R2 prefix %s", prefix)
 
 
-def r2_presigned_url(key: str) -> str | None:
-    """Get a presigned URL for an R2 object. Returns None if R2 is disabled."""
+def r2_stream(key: str, range_header: str | None = None):
+    """Stream an S3 object as a Response (forwarding Range for 206), or None if disabled/missing."""
+    from botocore.exceptions import ClientError
+    from starlette.responses import Response, StreamingResponse
+
     if not is_r2_enabled():
         return None
+    s3 = _get_s3()
+    kwargs = {"Bucket": settings.s3_bucket, "Key": key}
+    if range_header:
+        kwargs["Range"] = range_header
     try:
-        return _get_s3().get_presigned_url(key)
-    except Exception:
-        logger.exception("Failed to generate presigned URL for R2 key %s", key)
+        resp = s3.client.get_object(**kwargs)
+    except ClientError as e:
+        code = e.response.get("Error", {}).get("Code")
+        if code == "NoSuchKey":
+            return None
+        if code == "InvalidRange":
+            return Response(status_code=416)
+        logger.exception("Unexpected S3 error streaming key %s", key)
         return None
+    body = resp["Body"]
+    headers = {
+        "content-length": str(resp["ContentLength"]),
+        "accept-ranges": "bytes",
+        # Per-version filenames make these objects effectively immutable; cap
+        # at 5 min so a same-name re-export is invisible for at most that long.
+        "cache-control": "private, max-age=300",
+    }
+    if etag := resp.get("ETag"):
+        headers["etag"] = etag
+    if last_modified := resp.get("LastModified"):
+        headers["last-modified"] = last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT")
+    if "ContentRange" in resp:
+        headers["content-range"] = resp["ContentRange"]
+        status = 206
+    else:
+        status = 200
+    return StreamingResponse(
+        body.iter_chunks(),
+        status_code=status,
+        media_type=resp.get("ContentType"),
+        headers=headers,
+    )

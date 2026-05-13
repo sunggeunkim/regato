@@ -10,8 +10,8 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,7 +22,7 @@ from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
 from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
-from app.services.storage import r2_delete, r2_delete_prefix, r2_download_if_missing, r2_presigned_url, r2_upload
+from app.services.storage import r2_delete, r2_delete_prefix, r2_download_if_missing, r2_stream, r2_upload
 from app.worker import run_in_thread
 
 router = APIRouter()
@@ -1004,6 +1004,7 @@ async def split_clip_endpoint(
 @router.get("/jobs/{job_id}/source-video")
 async def get_source_video(
     job_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -1011,11 +1012,10 @@ async def get_source_video(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
-    # Try R2 presigned URL first
     r2_key = f"jobs/{job_id}/source.mp4"
-    presigned = r2_presigned_url(r2_key)
-    if presigned:
-        return RedirectResponse(url=presigned)
+    streamed = r2_stream(r2_key, request.headers.get("range"))
+    if streamed is not None:
+        return streamed
 
     # Fall back to local file
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
@@ -1615,6 +1615,7 @@ async def download_clip_subtitle(
 async def download_clip(
     job_id: str,
     filename: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -1627,9 +1628,9 @@ async def download_clip(
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     r2_key = f"jobs/{job_id}/clips/{filename}"
-    presigned = r2_presigned_url(r2_key)
-    if presigned:
-        return RedirectResponse(url=presigned)
+    streamed = r2_stream(r2_key, request.headers.get("range"))
+    if streamed is not None:
+        return streamed
 
     clip_dir = (settings.data_dir / "jobs" / job_id / "clips").resolve()
     clip_path = (clip_dir / filename).resolve()

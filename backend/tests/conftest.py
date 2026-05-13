@@ -44,13 +44,23 @@ def event_loop():
     loop.close()
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def setup_db():
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def _setup_schema():
+    """Create the schema once per test session (DDL is the slowest part)."""
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def setup_db(_setup_schema):
+    """Clear every table before each test for full isolation, without DDL."""
+    yield
+    async with test_engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(table.delete())
 
 
 @pytest_asyncio.fixture

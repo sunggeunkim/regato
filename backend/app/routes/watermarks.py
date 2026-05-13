@@ -1,7 +1,7 @@
 import uuid
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, File
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,7 +9,7 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import User, Watermark
-from app.services.storage import r2_delete, r2_presigned_url, r2_upload
+from app.services.storage import r2_delete, r2_stream, r2_upload
 
 router = APIRouter()
 
@@ -150,6 +150,7 @@ async def delete_watermark(
 @router.get("/watermarks/{watermark_id}/file")
 async def preview_watermark(
     watermark_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -163,9 +164,9 @@ async def preview_watermark(
         raise HTTPException(status_code=404, detail="Watermark not found")
 
     r2_key = f"projects/{watermark.project_id}/watermarks/{watermark.filename}"
-    presigned = r2_presigned_url(r2_key)
-    if presigned:
-        return RedirectResponse(url=presigned)
+    streamed = r2_stream(r2_key, request.headers.get("range"))
+    if streamed is not None:
+        return streamed
 
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
     if not file_path.exists():
