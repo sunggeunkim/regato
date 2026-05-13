@@ -1,0 +1,29 @@
+services:
+  backend:
+    image: ghcr.io/sunggeunkim/regato-backend:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: unless-stopped
+    env_file: ./.env
+    volumes:
+      - appdata:/app/data
+      - whisper_cache:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  nginx:
+    image: ghcr.io/sunggeunkim/regato-frontend:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "80:80"
+
+volumes:
+  appdata:
+  whisper_cache:
