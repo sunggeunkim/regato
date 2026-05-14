@@ -74,8 +74,8 @@ FastAPI application. All commands run from `backend/` directory.
 - `cropper.py` — OpenCV Haar cascade face detection (sampled every 30th frame) → `ffmpeg` crop+scale to 1080x1920
 - `captioner.py` — Generates ASS subtitle file with `\kf` karaoke tags → `ffmpeg` burn-in
 - `exporter.py` — Platform-specific ffmpeg encoding presets (bitrate/audio/fps differ per platform)
-- `storage.py` — Pluggable local/S3 storage with Cloudflare R2 support. Module-level helpers (`r2_upload`, `r2_download_if_missing`, `r2_delete`, `r2_delete_prefix`, `r2_presigned_url`) are no-ops when `STORAGE_BACKEND=local`. Uses a lazy-initialized singleton `S3Storage` with presigned URL caching.
-- Additional: `queue_manager.py`, `audio_mixer.py`, `tts.py`, `overlay.py`, `watermark.py`, `translator.py`, `scene_detector.py`, `caption_generator.py`, `notifier.py`
+- `storage.py` — Pluggable local/S3 storage. Currently backed by self-hosted Garage on TrueNAS (S3-compatible), previously Cloudflare R2 — the S3 client uses path-style addressing so it works against either. Module-level helpers (`r2_upload`, `r2_download_if_missing`, `r2_delete`, `r2_delete_prefix`, `r2_stream`) keep the `r2_` prefix for historical reasons but operate against whichever S3 endpoint is configured; they are no-ops when `STORAGE_BACKEND=local`. Uses a lazy-initialized singleton `S3Storage` with presigned URL caching.
+- Additional: `queue_manager.py`, `audio_mixer.py`, `tts.py`, `overlay.py`, `watermark.py`, `translator.py`, `scene_detector.py`, `caption_generator.py`, `subtitle_generator.py`, `merger.py`, `ffmpeg_utils.py`, `notifier.py`
 
 ### Frontend (`frontend/src/`)
 
@@ -100,7 +100,7 @@ No lint, format, or test scripts are configured for the frontend.
 - **SSE for progress**: `event_bus.py` is an in-process pub/sub. The pipeline publishes events; the `/api/jobs/{id}/events` SSE endpoint streams them to the browser.
 - **All video processing uses ffmpeg subprocess calls** (not MoviePy). Each service constructs and runs an ffmpeg command.
 - **Whisper model is a module-level singleton** in `transcriber.py` — loaded once on first use.
-- **Pluggable storage with R2**: `services/storage.py` supports `local` and `s3` backends, configured via `STORAGE_BACKEND`. When `s3` is enabled, the pipeline uploads persistent files (source videos, transcripts, final exports, project assets) to R2 after each stage. Routes serve files via presigned URL redirects with local-file fallback. R2 keys mirror the local `data_dir` path structure (e.g., `jobs/{job_id}/source.mp4`), so no extra DB columns are needed.
+- **Pluggable S3-compatible storage**: `services/storage.py` supports `local` and `s3` backends, configured via `STORAGE_BACKEND`. Production currently points at a Garage instance on TrueNAS; the same code path works against Cloudflare R2 or AWS S3. When `s3` is enabled, the pipeline uploads persistent files (source videos, transcripts, final exports, project assets) after each stage. Routes serve files via presigned URL redirects with local-file fallback. Object keys mirror the local `data_dir` path structure (e.g., `jobs/{job_id}/source.mp4`), so no extra DB columns are needed.
 
 ## Environment Variables
 
@@ -119,6 +119,6 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 - `DATA_DIR` (`./data`), `UPLOAD_MAX_SIZE_MB` (`2048`)
 - `HOST` (`0.0.0.0`), `PORT` (`8000`)
 - `SESSION_MAX_AGE_DAYS` (`7`)
-- `STORAGE_BACKEND` (`local` or `s3`), `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT_URL` (required for R2)
+- `STORAGE_BACKEND` (`local` or `s3`), `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT_URL` (required for any non-AWS S3 backend, e.g., Garage or R2)
 - `TTS_PROVIDER` (`openai`)
 - `FFMPEG_HWACCEL` (`auto`) — `none` forces libx264, `cuda` forces h264_nvenc, `auto` detects NVENC at startup

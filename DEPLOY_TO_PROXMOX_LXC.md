@@ -55,11 +55,22 @@ the dev box and onto Proxmox.
 
 ### 1. Create the LXC on Proxmox
 
-Privileged container so Docker-in-LXC behaves. On
+> **Shortcut for additional GPU LXCs.** A baseline template
+> (`gpu-docker-template`, CT 999) already exists with Debian 12 +
+> NVIDIA userland + Docker + nvidia-container-toolkit pre-installed.
+> Clone from it (`pct clone 999 <newid> --hostname <name>`) and skip
+> straight to step 2's Tailscale block — the GPU bits are already
+> baked in. The instructions below are for a from-scratch build, kept
+> as the authoritative recipe and for the case where the template is
+> out of date relative to the host driver.
+
+Privileged container so Docker-in-LXC behaves. In the Proxmox UI:
+Debian 12, **unprivileged unchecked**, Features → check **Nesting**
+(keyctl is greyed out for privileged CTs — skip it). Result in
 `/etc/pve/lxc/<vmid>.conf`:
 
 ```
-features: nesting=1,keyctl=1
+features: nesting=1
 unprivileged: 0
 ```
 
@@ -79,13 +90,122 @@ reservation).
 > `overlay2` automatically. (No ZFS on this host, so the classic
 > `vfs` trap doesn't apply.)
 
-### 2. Inside the LXC
+**Don't start the CT yet** — append the GPU passthrough + AppArmor
+block first, since some of these can only be added while the CT is
+stopped.
+
+GPU device majors on the host (RTX 3080 Ti, driver 550.x). Verify with
+`ls -la /dev/nvidia* /dev/nvidia-caps/` on the Proxmox host before
+adding the block; the **195** major is stable but **505** (UVM) and
+**234** (caps) are dynamically assigned and can change after a driver
+upgrade:
+
+| Major | Devices                                              |
+|-------|------------------------------------------------------|
+| 195   | `nvidia0`, `nvidiactl`                               |
+| 505   | `nvidia-uvm`, `nvidia-uvm-tools`                     |
+| 234   | `nvidia-caps/nvidia-cap1`, `nvidia-cap2`             |
+
+First, ensure the host has the **TUN** module loaded and persisted —
+needed by Tailscale (and any other userspace-tunnel tool) inside the
+LXC:
 
 ```bash
-# Docker
+# On the Proxmox host
+modprobe tun
+echo tun > /etc/modules-load.d/tun.conf
+ls -la /dev/net/tun     # expect: crw-rw-rw- 1 root root 10, 200 ...
+```
+
+Then append to `/etc/pve/lxc/<vmid>.conf`:
+
+```
+lxc.cgroup2.devices.allow: c 195:* rwm
+lxc.cgroup2.devices.allow: c 505:* rwm
+lxc.cgroup2.devices.allow: c 234:* rwm
+lxc.cgroup2.devices.allow: c 10:200 rwm
+lxc.mount.entry: /dev/nvidia0 dev/nvidia0 none bind,optional,create=file
+lxc.mount.entry: /dev/nvidiactl dev/nvidiactl none bind,optional,create=file
+lxc.mount.entry: /dev/nvidia-uvm dev/nvidia-uvm none bind,optional,create=file
+lxc.mount.entry: /dev/nvidia-uvm-tools dev/nvidia-uvm-tools none bind,optional,create=file
+lxc.mount.entry: /dev/nvidia-caps dev/nvidia-caps none bind,optional,create=dir
+lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
+lxc.apparmor.profile: unconfined
+```
+
+Notes:
+- `create=dir` on the caps line — `nvidia-caps` is a directory, not
+  a char device file. There is no `/dev/nvidia-modeset` on this host
+  (modeset module isn't loaded); safe to omit.
+- `c 10:200` + `/dev/net/tun` is the **TUN** passthrough — without
+  it `tailscaled` inside the CT fails with `is CONFIG_TUN enabled in
+  your kernel? modprobe tun failed`. TUN passthrough only works if
+  the host has loaded the module (step above).
+- The cgroup `devices.allow` lines are belt-and-suspenders on a
+  privileged CT (privileged CTs default to allowing all devices) but
+  harmless to keep.
+- `lxc.apparmor.profile: unconfined` is **required for Docker** —
+  without it, runc fails on container start with
+  `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8:
+  permission denied` (Proxmox's default AppArmor profile blocks the
+  sysctl write that newer runc does during init). Marginal security
+  cost in a solo home-lab CT; the CT still has cgroups, namespaces,
+  and capability bounds.
+
+Then `pct start <vmid>` and verify `ls -la /dev/nvidia* /dev/net/tun`
+inside the CT shows the same majors as the host.
+
+### 2. Inside the LXC
+
+> **Skip this entire section if cloning from CT 999** — Docker, the
+> NVIDIA userland, and nvidia-container-toolkit are already installed.
+> Jump to the Tailscale block.
+
+```bash
+# Apt prereqs (Debian 12 minimal template lacks gnupg, wget, etc.)
+apt update
+apt install -y wget gnupg pkg-config libglvnd-dev gcc make
+
+# --- NVIDIA userland (must match the host driver version exactly) ---
+# Check host version first: `nvidia-smi | head -3` on the Proxmox host.
+# Replace 550.144.03 below with whatever the host has.
+cd /root
+wget https://us.download.nvidia.com/XFree86/Linux-x86_64/550.144.03/NVIDIA-Linux-x86_64-550.144.03.run
+chmod +x NVIDIA-Linux-x86_64-550.144.03.run
+
+# --no-kernel-modules (plural) skips the kernel-source probe; the host
+# already owns the kernel module. The singular --no-kernel-module still
+# probes for sources and fails with "Unable to find the kernel source
+# tree." Other flags suppress irrelevant checks for a headless CT.
+./NVIDIA-Linux-x86_64-550.144.03.run \
+    --no-kernel-modules \
+    --no-drm \
+    --no-nouveau-check \
+    --no-check-for-alternate-installs
+
+# Ignorable installer prompts: X library paths, 32-bit compat, Vulkan
+# ICD loader, "nvidia-uvm already loaded". Say No to nvidia-xconfig.
+
+nvidia-smi    # must print the same GPU table as the host
+
+# --- Docker ---
 curl -fsSL https://get.docker.com | sh
 systemctl enable --now docker
 docker info | grep "Storage Driver"   # must say overlay2
+
+# --- nvidia-container-toolkit (exposes the GPU to Docker containers) ---
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+  | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+  > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+apt update
+apt install -y nvidia-container-toolkit
+nvidia-ctk runtime configure --runtime=docker
+systemctl restart docker
+
+# Full-chain smoke test — host kernel module → LXC userland → Docker
+docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 
 # Tailscale — hostname = "regato" (not "regato-lxc"; this is the SSH target)
 curl -fsSL https://tailscale.com/install.sh | sh
@@ -98,16 +218,49 @@ cd /opt/regato
 # Bootstrap .env (see "Environment file" section below for what to put in)
 vim /opt/regato/.env
 
-# Authenticate Docker to GHCR (one-time; needed for private images)
-# Create a fine-grained GitHub PAT with "Packages: Read" scope, 1-year expiry.
+# Authenticate Docker to GHCR (one-time; needed for private images).
+#
+# Use a CLASSIC PAT, not fine-grained. Fine-grained PATs don't have a
+# Packages permission for personal-namespace (`ghcr.io/sunggeunkim/...`)
+# packages — only for org-owned packages. This is a long-standing GitHub
+# limitation, not a UI quirk.
+#
+#   https://github.com/settings/tokens/new
+#   Scope:       read:packages   (the only scope needed)
+#   Expiration:  Custom → 1 year
+#   Note:        regato-lxc-ghcr-pull
+#
+# Token looks like `ghp_...` (classic), not `github_pat_...` (fine-grained).
 # Record the expiry date in the box below.
+#
+# `read -rs` reads the token without echoing or saving it to bash history.
+read -rs GHCR_PAT      # paste the ghp_... token, press Enter
 echo "$GHCR_PAT" | docker login ghcr.io -u sunggeunkim --password-stdin
+unset GHCR_PAT
 
-# Create a deploy user with a dedicated SSH key (don't reuse a personal key)
+# Create a deploy user with a dedicated SSH key (don't reuse a personal key).
+#
+# Generate the keypair on your DEV BOX (not the LXC) first. ssh-keygen
+# produces two related files: the PRIVATE KEY (the secret) and the
+# PUBLIC KEY (safe to share). Servers that should accept the login
+# store the public key; the client that does the logging-in keeps the
+# private key.
+#
+#     ssh-keygen -t ed25519 -f ~/.ssh/regato_deploy_ci -N "" -C "regato-ci-deploy"
+#
+# That writes two files:
+#     ~/.ssh/regato_deploy_ci       PRIVATE KEY — paste into the GitHub
+#                                   Actions secret LXC_SSH_PRIVATE_KEY
+#                                   later. Never share or commit.
+#     ~/.ssh/regato_deploy_ci.pub   PUBLIC KEY — `cat` it, copy the
+#                                   single `ssh-ed25519 AAAA... regato-
+#                                   ci-deploy` line, paste it into the
+#                                   authorized_keys file below.
+
 adduser --disabled-password --gecos "" deploy
 usermod -aG docker deploy
 mkdir -p /home/deploy/.ssh
-vim /home/deploy/.ssh/authorized_keys   # paste the PUBLIC half of the CI SSH key
+vim /home/deploy/.ssh/authorized_keys   # paste the PUBLIC half (the .pub contents)
 chmod 600 /home/deploy/.ssh/authorized_keys
 chown -R deploy:deploy /home/deploy/.ssh
 chown -R deploy:deploy /opt/regato
@@ -141,7 +294,9 @@ Start by copying the dev `.env`, then change:
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | same as dev (one OAuth client serves both) |
 | `OPENAI_API_KEY` | same as dev (personal scale, no need to split billing) |
 | `ADMIN_EMAIL` | `snugkim@gmail.com` |
-| `FFMPEG_HWACCEL` | `none` (no GPU in the LXC; skip the NVENC probe) |
+| `FFMPEG_HWACCEL` | `cuda` (the LXC has the RTX 3080 Ti via device passthrough; use NVENC) |
+| `WHISPER_DEVICE` | `cuda` |
+| `WHISPER_COMPUTE_TYPE` | `float16` |
 | `DATA_DIR` | leave unset — the Dockerfile sets `/app/data` |
 | `HOST` / `PORT` | leave unset — the Dockerfile sets the right ones |
 
@@ -149,7 +304,9 @@ Do NOT commit this file.
 
 ### 4. GitHub repo secrets
 
-Add these under **Settings → Secrets and variables → Actions**:
+Add these under **Settings → Secrets and variables → Actions** on the
+[`regato`](https://github.com/sunggeunkim/regato) repo. Note this is
+the repo's Settings tab at the top, not the user/account Settings:
 
 | Secret | Value |
 |---|---|
@@ -157,7 +314,28 @@ Add these under **Settings → Secrets and variables → Actions**:
 | `TS_OAUTH_SECRET` | Tailscale OAuth client secret |
 | `LXC_HOST` | Tailscale MagicDNS name of the LXC: `regato` |
 | `LXC_USER` | `deploy` |
-| `LXC_SSH_PRIVATE_KEY` | Private half of the deploy key (matches `authorized_keys` above) |
+| `LXC_SSH_PRIVATE_KEY` | Contents of `~/.ssh/regato_deploy_ci` (the private key file from step 2) |
+
+**How to add a secret** — two options:
+
+- **Web UI**: `Settings → Secrets and variables → Actions → New
+  repository secret`. Name and value, click *Add secret*. GitHub never
+  shows the value back; you can only update or delete after.
+- **`gh` CLI** (avoids clipboard-mangling of multi-line values like
+  the SSH private key):
+  ```bash
+  gh secret set LXC_SSH_PRIVATE_KEY --repo sunggeunkim/regato \
+      < ~/.ssh/regato_deploy_ci
+  gh secret set LXC_HOST --repo sunggeunkim/regato --body "regato"
+  gh secret set LXC_USER --repo sunggeunkim/regato --body "deploy"
+  # Repeat with --body "..." for the Tailscale ones.
+  ```
+
+For `LXC_SSH_PRIVATE_KEY` specifically — paste the **entire** file
+contents including the `-----BEGIN OPENSSH PRIVATE KEY-----` and
+`-----END OPENSSH PRIVATE KEY-----` lines and the trailing newline.
+The `gh secret set ... < file` form handles this correctly; the web
+paste can mangle line endings on Windows clipboards.
 
 > **Tailscale ACL — leave alone.** A fresh tailnet is default-allow, which is
 > what CI needs out of the box. Do not add a single restrictive ACL rule
@@ -170,12 +348,29 @@ workflow lets it push to GHCR.
 
 ### 5. Cloudflare Tunnel ingress rules
 
-The existing `cloudflared` already serves `regamoment.com` from the dev
-box. The cutover plan adds a temporary `staging.regamoment.com` ingress
-rule pointing at the new LXC for smoke-testing, then swaps the apex rule
-over once verified.
+Two paths depending on whether there's a live prod to keep running
+during cutover:
 
-If `cloudflared` runs from a `config.yml`:
+**(a) Cold cutover — nothing currently serves the apex.** Just point
+`regamoment.com` at the new LXC directly. No staging subdomain, no
+two-step. Edit the existing tunnel's ingress rule (or add a new public
+hostname in the Zero Trust dashboard) to:
+
+```yaml
+ingress:
+  - hostname: regamoment.com
+    service: http://<regato-lxc-LAN-IP>:80
+  - service: http_status:404
+```
+
+Done. Skip Step 8 (Cutover) entirely.
+
+**(b) Hot cutover — dev box is currently serving prod traffic.** Run
+the new LXC under a temporary `staging.regamoment.com` subdomain
+first, smoke-test end-to-end, then swap the apex over. Requires also
+adding `https://staging.regamoment.com/api/auth/callback` as an
+authorized redirect URI in the Google OAuth client (delete it after
+cutover).
 
 ```yaml
 ingress:
@@ -190,13 +385,13 @@ ingress:
 
 If the tunnel is managed through the Cloudflare Zero Trust dashboard,
 add `staging.regamoment.com` as a new public hostname on the existing
-tunnel.
-
-Create the DNS record:
+tunnel instead. Create the DNS record:
 
 ```
 cloudflared tunnel route dns <tunnel-name> staging.regamoment.com
 ```
+
+Then proceed to Step 8 once smoke-tested.
 
 ### 6. Google OAuth
 
@@ -219,13 +414,18 @@ pull && up -d`, and curls `/api/health` until it answers.
 
 ### 8. Cutover
 
+> **Skip this step if you took path (a) in Step 5** — the apex
+> already points at the new LXC, there's nothing to cut over from.
+
 1. Hit `https://staging.regamoment.com` and verify end-to-end: login,
    transcript runs, export finishes, files land in Garage.
 2. Edit the Cloudflare Tunnel config: change the `regamoment.com`
    ingress rule's `service:` to point at the new LXC.
 3. Drop the `staging.regamoment.com` rule (and its DNS record) once
    the apex is live on the new LXC.
-4. On the dev box: `docker compose down` to stop the old stack so it
+4. Remove `https://staging.regamoment.com/api/auth/callback` from the
+   Google OAuth client's authorized redirect URIs.
+5. On the dev box: `docker compose down` to stop the old stack so it
    isn't competing for the shared TrueNAS Postgres / Garage state.
 
 ## Day-2 operations
@@ -286,7 +486,12 @@ ghcr.io` expires after 1 year. When the scheduled reminder fires:
 - **studyguide LXC** with the same shape: its own LXC, its own pipeline,
   one more ingress rule on the same Cloudflare Tunnel
   (`studyguide.com` → `http://studyguide-lxc:80`). No proxy LXC needed
-  long-term.
+  long-term. Clone from the baseline GPU template (CT 999,
+  `gpu-docker-template`) to skip the Docker + NVIDIA userland +
+  nvidia-container-toolkit reinstall — but the per-CT GPU passthrough
+  block and `lxc.apparmor.profile: unconfined` still need to be added
+  to the new CT's `.conf` (clone copies them by default; verify with
+  `cat /etc/pve/lxc/<newid>.conf` after cloning, re-add if missing).
 - **Local-file cleanup in the pipeline itself.** Today every job's
   intermediate files persist on the LXC forever (Garage holds the
   canonical copies). A `try/finally` cleanup at the end of

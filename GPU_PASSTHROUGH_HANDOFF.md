@@ -17,7 +17,7 @@ drafted this plan, since it runs in WSL on w11.
   `docker-compose.prod.yml`, `DEPLOY_TO_PROXMOX_LXC.md`. **Don't merge
   it yet.**
 - **master** is at `f3625bf` (PR #7 Garage migration squash-merged).
-- **LXC 100 does NOT exist yet.** Creation deferred until after GPU is
+- **LXC 225 does NOT exist yet.** Creation deferred until after GPU is
   reclaimed, so we can add device passthrough to its config before
   first start.
 - **w11 has the GPU** via `hostpci0: 0000:01:00,pcie=1,x-vga=1` in
@@ -31,9 +31,11 @@ drafted this plan, since it runs in WSL on w11.
 
 ## Decisions baked into PR #8 (don't re-litigate)
 
-- Single regato LXC (no proxy LXC). CT ID 100, Debian 12, **privileged**,
+- Single regato LXC (no proxy LXC). CT ID 225, Debian 12, **privileged**,
   4 vCPU / 8 GB / 128 GB rootfs on `data-lvm-thinpool`, features
-  `nesting=1,keyctl=1`, hostname `regato`, static IP on 192.168.68.x.
+  `nesting=1` (keyctl only applies to unprivileged containers and is
+  greyed out in the UI for privileged — skip it), hostname `regato`,
+  static IP on 192.168.68.x.
 - Public exposure via the **existing Cloudflare Tunnel** → apex
   `regamoment.com`. Cutover via temporary `staging.regamoment.com`.
 - Tailscale: CI SSH only. Skip ACL changes.
@@ -163,7 +165,7 @@ Once w11 is back, open a new Claude Code session. Tell it:
 > "Resuming the regato deploy work. Read
 > `/home/sukim/regato/GPU_PASSTHROUGH_HANDOFF.md` for context. The
 > Proxmox host now has the NVIDIA driver installed. Walk me through
-> the remaining work: creating LXC 100, adding GPU passthrough,
+> the remaining work: creating LXC 225, adding GPU passthrough,
 > installing matching NVIDIA userland inside the LXC, installing
 > nvidia-container-toolkit, smoke-testing GPU-in-Docker, and amending
 > PR #8 to ship GPU-enabled."
@@ -178,46 +180,94 @@ file plus `DEPLOY_TO_PROXMOX_LXC.md` for the rest of the context.
 
 Sketch only; the new session will detail each.
 
-### A. Create LXC 100 via Proxmox UI
+### A. Create LXC 225 via Proxmox UI
 
-- Debian 12, privileged (unchecked "Unprivileged"), CT ID 100
+- Debian 12, privileged (unchecked "Unprivileged"), CT ID 225
 - Hostname: `regato`
 - 4 vCPU / 8192 MiB RAM / 0 swap
 - Rootfs: `data-lvm-thinpool`, 128 GB
 - Net: static IP on 192.168.68.x, vmbr0 bridge
-- After create: Options → Features → check Nesting + keyctl
+- After create: Options → Features → check Nesting (keyctl is greyed
+  out for privileged containers — skip it)
 - **Don't start yet.**
 
-### B. Add GPU passthrough to `/etc/pve/lxc/100.conf`
+### B. Add GPU passthrough + Docker-friendliness to `/etc/pve/lxc/225.conf`
 
-Append (verify majors with `ls -la /dev/nvidia*` on the host):
+Majors on this host (RTX 3080 Ti, driver 550.x), verified via
+`ls -la /dev/nvidia* /dev/nvidia-caps/`:
+
+- **195** → `nvidia0`, `nvidiactl`
+- **505** → `nvidia-uvm`, `nvidia-uvm-tools` (dynamically assigned;
+  re-check after kernel/driver upgrades)
+- **234** → `nvidia-caps/nvidia-cap1`, `nvidia-cap2`
+- No `/dev/nvidia-modeset` — modeset module not loaded; safe to omit.
+
+Append to `/etc/pve/lxc/225.conf`:
 
 ```
 lxc.cgroup2.devices.allow: c 195:* rwm
+lxc.cgroup2.devices.allow: c 505:* rwm
 lxc.cgroup2.devices.allow: c 234:* rwm
-lxc.cgroup2.devices.allow: c 510:* rwm
 lxc.mount.entry: /dev/nvidia0 dev/nvidia0 none bind,optional,create=file
 lxc.mount.entry: /dev/nvidiactl dev/nvidiactl none bind,optional,create=file
 lxc.mount.entry: /dev/nvidia-uvm dev/nvidia-uvm none bind,optional,create=file
 lxc.mount.entry: /dev/nvidia-uvm-tools dev/nvidia-uvm-tools none bind,optional,create=file
-lxc.mount.entry: /dev/nvidia-modeset dev/nvidia-modeset none bind,optional,create=file
+lxc.mount.entry: /dev/nvidia-caps dev/nvidia-caps none bind,optional,create=dir
+lxc.apparmor.profile: unconfined
 ```
+
+Notes:
+- `create=dir` on the caps line — `nvidia-caps` is a directory, not a
+  char device file.
+- The cgroup `devices.allow` lines are belt-and-suspenders for a
+  privileged container (privileged CTs default to allowing all
+  devices) but harmless to keep.
+- `lxc.apparmor.profile: unconfined` is **required for Docker**.
+  Without it, runc fails on container start with
+  `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8:
+  permission denied` — Proxmox's default AppArmor profile blocks the
+  sysctl write that newer runc does during init. Marginal security
+  cost in a solo home-lab CT.
 
 ### C. Start LXC, install matching NVIDIA userland (no kernel module)
 
-Inside LXC 100, re-download the same `.run` and:
+Inside LXC 225, install build prereqs and re-download the same `.run`
+that was used on the host (version must match exactly):
 
 ```bash
-./NVIDIA-Linux-x86_64-550.144.03.run --no-kernel-module --no-drm
-nvidia-smi   # should work
+apt update
+apt install -y wget gnupg pkg-config libglvnd-dev gcc make
+
+cd /root
+wget https://us.download.nvidia.com/XFree86/Linux-x86_64/550.144.03/NVIDIA-Linux-x86_64-550.144.03.run
+chmod +x NVIDIA-Linux-x86_64-550.144.03.run
+
+# Use plural --no-kernel-modules + extra flags to skip the
+# kernel-source probe (singular --no-kernel-module still probes for
+# sources and fails with "Unable to find the kernel source tree").
+./NVIDIA-Linux-x86_64-550.144.03.run \
+    --no-kernel-modules \
+    --no-drm \
+    --no-nouveau-check \
+    --no-check-for-alternate-installs
+
+nvidia-smi   # should print the same GPU table as the host
 ```
+
+Ignorable installer prompts: X library paths, 32-bit compat, Vulkan
+ICD loader, "nvidia-uvm already loaded". Say **No** to nvidia-xconfig.
 
 ### D. Docker + nvidia-container-toolkit
 
 ```bash
+# gnupg already installed in step C; install docker
 curl -fsSL https://get.docker.com | sh
 systemctl enable --now docker
 
+# Sanity check docker itself
+docker run --rm hello-world
+
+# NVIDIA container toolkit
 curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
   | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
@@ -229,7 +279,7 @@ apt install -y nvidia-container-toolkit
 nvidia-ctk runtime configure --runtime=docker
 systemctl restart docker
 
-# Smoke test
+# Full-chain smoke test
 docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 ```
 
