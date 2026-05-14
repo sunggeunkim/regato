@@ -1,0 +1,2 @@
+- [TrueNAS infra layout](truenas_infra.md) — shared Postgres + Garage on 192.168.68.205, with non-default ports
+- [Proxmox host topology](proxmox_host_topology.md) — Claude typically runs in WSL on the w11 VM (223); shutting it down or rebooting the Proxmox host severs the session
