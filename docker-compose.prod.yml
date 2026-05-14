@@ -4,6 +4,12 @@ services:
     pull_policy: always
     restart: unless-stopped
     env_file: ./.env
+    environment:
+      # CTranslate2's auto-discovery of nvidia/*/lib/ inside site-packages
+      # is unreliable when WhisperModel() is constructed inside a worker
+      # thread. Pin the loader search path so dlopen always finds the
+      # bundled cuBLAS + cuDNN.
+      LD_LIBRARY_PATH: /app/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib
     volumes:
       - appdata:/app/data
       - whisper_cache:/root/.cache/huggingface
