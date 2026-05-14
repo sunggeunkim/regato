@@ -1,0 +1,109 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_OWNER: ${{ github.repository_owner }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: tag
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push backend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/regato-backend:${{ steps.tag.outputs.tag }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/regato-backend:latest
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build and push frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/regato-frontend:${{ steps.tag.outputs.tag }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/regato-frontend:latest
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Connect to tailnet
+        uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Load SSH key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.LXC_SSH_PRIVATE_KEY }}
+
+      - name: Trust LXC host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H "${{ secrets.LXC_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Sync compose file
+        run: |
+          scp docker-compose.prod.yml \
+            "${{ secrets.LXC_USER }}@${{ secrets.LXC_HOST }}:/opt/regato/docker-compose.prod.yml"
+
+      - name: Pull and restart
+        env:
+          TAG: ${{ needs.build.outputs.image_tag }}
+        run: |
+          ssh "${{ secrets.LXC_USER }}@${{ secrets.LXC_HOST }}" \
+            "cd /opt/regato && \
+             IMAGE_TAG=$TAG docker compose -f docker-compose.prod.yml pull && \
+             IMAGE_TAG=$TAG docker compose -f docker-compose.prod.yml up -d --remove-orphans && \
+             docker image prune -f"
+
+      - name: Verify health
+        run: |
+          ssh "${{ secrets.LXC_USER }}@${{ secrets.LXC_HOST }}" \
+            "for i in \$(seq 1 30); do \
+               if curl -fsS http://localhost/api/health > /dev/null; then \
+                 echo 'healthy'; exit 0; \
+               fi; \
+               sleep 2; \
+             done; \
+             echo 'health check failed'; \
+             docker compose -f /opt/regato/docker-compose.prod.yml logs --tail=100; \
+             exit 1"

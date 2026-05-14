@@ -34,3 +34,6 @@ regato_dump.sql
 screenshots/
 postgress_pwd.txt
 garage_keys.txt
+
+# Terminal Paste Image folder
+.cp-images/
