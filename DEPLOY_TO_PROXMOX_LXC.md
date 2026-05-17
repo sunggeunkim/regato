@@ -207,9 +207,16 @@ systemctl restart docker
 # Full-chain smoke test — host kernel module → LXC userland → Docker
 docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 
-# Tailscale — hostname = "regato" (not "regato-lxc"; this is the SSH target)
+# Tailscale — hostname = "regato" (not "regato-lxc"; this is the SSH target).
+# Do NOT pass --ssh. Tailscale SSH would bind port 22 to tailscaled and
+# require a tailnet `ssh:` ACL rule (we don't have one — fresh tailnet is
+# default-allow at the network layer but Tailscale SSH is a separate
+# permission system that defaults to deny). The deploy job authenticates
+# with the deploy user's SSH key via OpenSSH instead. Adding --ssh here
+# makes the deploy job fail with
+# "tailscale: tailnet policy does not permit you to SSH to this node".
 curl -fsSL https://tailscale.com/install.sh | sh
-tailscale up --authkey=tskey-... --hostname=regato --ssh
+tailscale up --authkey=tskey-... --hostname=regato
 
 # App directory
 mkdir -p /opt/regato
