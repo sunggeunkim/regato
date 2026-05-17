@@ -10,7 +10,8 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import Overlay, User
-from app.services.storage import r2_delete, r2_stream, r2_upload
+from app.services import storage_keys
+from app.services.storage import get_storage_backend
 
 router = APIRouter()
 
@@ -68,7 +69,7 @@ async def upload_overlay(
 
     content = await file.read()
     file_path.write_bytes(content)
-    r2_upload(file_path, f"projects/{project_id}/overlays/{filename}")
+    get_storage_backend().upload(file_path, storage_keys.project_overlay(project_id, filename))
 
     # For video files, detect actual duration
     actual_duration = duration
@@ -153,7 +154,7 @@ async def delete_overlay(
     file_path = settings.data_dir / "projects" / overlay.project_id / "overlays" / overlay.filename
     if file_path.exists():
         file_path.unlink()
-    r2_delete(f"projects/{overlay.project_id}/overlays/{overlay.filename}")
+    get_storage_backend().delete(storage_keys.project_overlay(overlay.project_id, overlay.filename))
 
     await db.delete(overlay)
     await db.commit()
@@ -177,8 +178,8 @@ async def preview_overlay(
     if not project:
         raise HTTPException(status_code=404, detail="Overlay not found")
 
-    r2_key = f"projects/{overlay.project_id}/overlays/{overlay.filename}"
-    streamed = r2_stream(r2_key, request.headers.get("range"))
+    overlay_key = storage_keys.project_overlay(overlay.project_id, overlay.filename)
+    streamed = get_storage_backend().stream(overlay_key, request.headers.get("range"))
     if streamed is not None:
         return streamed
 

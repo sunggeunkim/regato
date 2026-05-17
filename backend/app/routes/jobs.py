@@ -15,7 +15,8 @@ from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.job_repository import clear_clips, create_job, get_job, list_user_jobs, update_job
 from app.services.pipeline import request_cancel
-from app.services.storage import r2_delete_prefix, r2_download_if_missing, r2_upload
+from app.services import storage_keys
+from app.services.storage import get_storage_backend
 
 router = APIRouter()
 
@@ -339,7 +340,7 @@ async def create_job_endpoint(
                     )
                 f.write(chunk)
 
-        r2_upload(video_path, f"jobs/{job_id}/source.mp4")
+        get_storage_backend().upload(video_path, storage_keys.job_source(job_id))
         source = str(video_path)
 
     if not title and source_type == "upload":
@@ -444,7 +445,7 @@ async def retry_job_endpoint(
     if clips_dir.exists():
         shutil.rmtree(clips_dir)
         clips_dir.mkdir()
-    r2_delete_prefix(f"jobs/{job_id}/clips/")
+    get_storage_backend().delete_prefix(f"jobs/{job_id}/clips/")
 
     # Reconstruct source
     if job.source_type == "youtube":
@@ -602,7 +603,7 @@ async def retry_job_with_prompt(
     else:
         # For uploads, verify source file exists
         source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-        r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+        get_storage_backend().download(storage_keys.job_source(job_id), source_path)
         if not source_path.exists():
             raise HTTPException(
                 status_code=400,
@@ -713,7 +714,7 @@ async def delete_job_endpoint(
     job_dir = settings.data_dir / "jobs" / job_id
     if job_dir.exists():
         shutil.rmtree(job_dir)
-    r2_delete_prefix(f"jobs/{job_id}/")
+    get_storage_backend().delete_prefix(storage_keys.job_prefix(job_id))
 
     return {"ok": True}
 
@@ -769,7 +770,7 @@ async def get_transcript(
         raise HTTPException(status_code=404, detail="Job not found")
 
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
     if not transcript_path.exists():
         raise HTTPException(status_code=404, detail="Transcript not available")
 
@@ -807,7 +808,7 @@ async def update_transcript(
     transcript_data = json.loads(transcript_path.read_text())
     transcript_data["segments"] = segments
     transcript_path.write_text(json.dumps(transcript_data, indent=2))
-    r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
+    get_storage_backend().upload(transcript_path, storage_keys.job_transcript(job_id))
 
     return {"ok": True, "segments": len(segments)}
 
@@ -856,7 +857,7 @@ async def detect_scenes_endpoint(
         raise HTTPException(status_code=400, detail="method must be 'adaptive' or 'content'")
 
     video_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/source.mp4", video_path)
+    get_storage_backend().download(storage_keys.job_source(job_id), video_path)
     if not video_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
@@ -898,7 +899,7 @@ async def detect_scenes_endpoint(
             await run_in_thread(
                 extract_scene_thumbnail, video_path, mid_time, thumb_path
             )
-            r2_upload(thumb_path, f"jobs/{job_id}/scenes/scene_{i:03d}.jpg")
+            get_storage_backend().upload(thumb_path, storage_keys.job_scene_thumb(job_id, i))
         except Exception:
             pass  # Thumbnail generation is best-effort
 
@@ -962,7 +963,7 @@ async def translate_job(
     # Save translated transcript
     translated_path = settings.data_dir / "jobs" / job_id / f"transcript_{target_language.lower()}.json"
     translated_path.write_text(translated.model_dump_json(indent=2))
-    r2_upload(translated_path, f"jobs/{job_id}/transcript_{target_language.lower()}.json")
+    get_storage_backend().upload(translated_path, storage_keys.job_translated_transcript(job_id, target_language))
 
     return {"language": target_language, "segments": len(translated.segments)}
 

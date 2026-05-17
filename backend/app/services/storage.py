@@ -1,29 +1,61 @@
 import logging
 from pathlib import Path
+from typing import Protocol
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
 
 
-class LocalStorage:
-    def save(self, data: bytes, path: Path) -> str:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        return str(path)
+class StorageBackend(Protocol):
+    """The single seam between the app and its object store.
 
-    def load(self, path: Path) -> bytes:
-        return path.read_bytes()
+    Local mode: upload/download/delete/delete_prefix are no-ops because the
+    file lives at its canonical local path; stream() returns None so route
+    handlers fall through to serving the local file directly.
+    """
 
-    def delete(self, path: Path) -> None:
-        if path.exists():
-            path.unlink()
+    def upload(self, local_path: Path, key: str) -> None: ...
 
-    def exists(self, path: Path) -> bool:
-        return path.exists()
+    def download(self, key: str, local_path: Path) -> None: ...
+
+    def delete(self, key: str) -> None: ...
+
+    def delete_prefix(self, prefix: str) -> None: ...
+
+    def stream(self, key: str, range_header: str | None = None): ...
 
 
-class S3Storage:
+class LocalStorageBackend:
+    """No-op adapter for local-mode operation.
+
+    The local file lifecycle is owned by whoever created the file; the backend
+    has nothing to do. stream() returns None so route handlers fall back to
+    serving the local file via FileResponse.
+    """
+
+    def upload(self, local_path: Path, key: str) -> None:
+        return None
+
+    def download(self, key: str, local_path: Path) -> None:
+        return None
+
+    def delete(self, key: str) -> None:
+        return None
+
+    def delete_prefix(self, prefix: str) -> None:
+        return None
+
+    def stream(self, key: str, range_header: str | None = None):
+        return None
+
+
+class S3StorageBackend:
+    """Adapter wrapping a boto3 S3 client. Works against AWS S3, R2, Garage,
+    MinIO, or any S3-compatible store. Errors during upload/download/delete
+    are logged and swallowed — callers can't recover anyway and the local file
+    is still on disk."""
+
     def __init__(self):
         try:
             import boto3
@@ -31,10 +63,10 @@ class S3Storage:
         except ImportError:
             raise RuntimeError("boto3 is required for S3 storage")
 
-        # Path-style addressing (`endpoint/bucket/key`) is required by Garage when
-        # the endpoint is a raw IP, because virtual-hosted-style would put the
-        # bucket name in the Host header (`bucket.<ip>`) which can't resolve. R2
-        # and AWS S3 also accept path-style, so this is safe across backends.
+        # Path-style addressing (`endpoint/bucket/key`) is required by Garage
+        # when the endpoint is a raw IP, because virtual-hosted-style would
+        # put the bucket name in the Host header (`bucket.<ip>`) which can't
+        # resolve. R2 and AWS S3 also accept path-style, so this is safe.
         boto_config = Config(s3={"addressing_style": "path"})
 
         client_kwargs = {
@@ -48,164 +80,186 @@ class S3Storage:
 
         self.client = boto3.client("s3", **client_kwargs)
 
-    def save(self, data: bytes, path: Path) -> str:
-        key = str(path)
-        self.client.put_object(Bucket=settings.s3_bucket, Key=key, Body=data)
-        return key
-
-    def load(self, path: Path) -> bytes:
-        response = self.client.get_object(Bucket=settings.s3_bucket, Key=str(path))
-        return response["Body"].read()
-
-    def delete(self, path: Path) -> None:
-        self.client.delete_object(Bucket=settings.s3_bucket, Key=str(path))
-
-    def exists(self, path: Path) -> bool:
+    def upload(self, local_path: Path, key: str) -> None:
         try:
-            self.client.head_object(Bucket=settings.s3_bucket, Key=str(path))
+            self.client.upload_file(str(local_path), settings.s3_bucket, key)
+            logger.debug("Uploaded %s to S3 key %s", local_path, key)
+        except Exception:
+            logger.exception("Failed to upload %s to S3 key %s", local_path, key)
+
+    def download(self, key: str, local_path: Path) -> None:
+        if local_path.exists():
+            return
+
+        if not self._head(key):
+            logger.debug("S3 key %s does not exist, skipping download", key)
+            return
+
+        try:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            self.client.download_file(settings.s3_bucket, key, str(local_path))
+            logger.debug("Downloaded S3 key %s to %s", key, local_path)
+        except Exception:
+            logger.exception("Failed to download S3 key %s to %s", key, local_path)
+
+    def delete(self, key: str) -> None:
+        try:
+            self.client.delete_object(Bucket=settings.s3_bucket, Key=key)
+        except Exception:
+            logger.exception("Failed to delete S3 key %s", key)
+
+    def delete_prefix(self, prefix: str) -> None:
+        try:
+            paginator = self.client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
+                objects = page.get("Contents", [])
+                if not objects:
+                    continue
+                self.client.delete_objects(
+                    Bucket=settings.s3_bucket,
+                    Delete={"Objects": [{"Key": obj["Key"]} for obj in objects]},
+                )
+            logger.debug("Deleted S3 prefix %s", prefix)
+        except Exception:
+            logger.exception("Failed to delete S3 prefix %s", prefix)
+
+    def stream(self, key: str, range_header: str | None = None):
+        from botocore.exceptions import ClientError
+        from starlette.responses import Response, StreamingResponse
+
+        kwargs = {"Bucket": settings.s3_bucket, "Key": key}
+        if range_header:
+            kwargs["Range"] = range_header
+        try:
+            resp = self.client.get_object(**kwargs)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code")
+            if code == "NoSuchKey":
+                return None
+            if code == "InvalidRange":
+                return Response(status_code=416)
+            logger.exception("Unexpected S3 error streaming key %s", key)
+            return None
+
+        headers = {
+            "content-length": str(resp["ContentLength"]),
+            "accept-ranges": "bytes",
+            # Per-version filenames make these objects effectively immutable;
+            # cap at 5 min so a same-name re-export is invisible for at most
+            # that long.
+            "cache-control": "private, max-age=300",
+        }
+        if etag := resp.get("ETag"):
+            headers["etag"] = etag
+        if last_modified := resp.get("LastModified"):
+            headers["last-modified"] = last_modified.strftime(
+                "%a, %d %b %Y %H:%M:%S GMT"
+            )
+        if "ContentRange" in resp:
+            headers["content-range"] = resp["ContentRange"]
+            status = 206
+        else:
+            status = 200
+        return StreamingResponse(
+            resp["Body"].iter_chunks(),
+            status_code=status,
+            media_type=resp.get("ContentType"),
+            headers=headers,
+        )
+
+    def _head(self, key: str) -> bool:
+        try:
+            self.client.head_object(Bucket=settings.s3_bucket, Key=key)
             return True
         except Exception:
             return False
 
-    def upload_file(self, local_path: Path, key: str) -> None:
-        """Upload a local file to S3/R2."""
-        self.client.upload_file(str(local_path), settings.s3_bucket, key)
 
-    def download_file(self, key: str, local_path: Path) -> None:
-        """Download from S3/R2 to a local path."""
+class FakeStorageBackend:
+    """In-memory test double satisfying the remote-semantics contract.
+
+    Stores uploaded bytes in a dict keyed by object key; download() writes the
+    bytes to the requested local path (creating parent dirs); stream() returns
+    a StreamingResponse over the bytes or None when the key is missing.
+
+    Lives in the production module (rather than tests/) so test code in other
+    suites can use it without import gymnastics.
+    """
+
+    def __init__(self):
+        self._store: dict[str, bytes] = {}
+
+    def upload(self, local_path: Path, key: str) -> None:
+        self._store[key] = Path(local_path).read_bytes()
+
+    def download(self, key: str, local_path: Path) -> None:
+        if local_path.exists():
+            return
+        if key not in self._store:
+            return
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        self.client.download_file(settings.s3_bucket, key, str(local_path))
+        local_path.write_bytes(self._store[key])
+
+    def delete(self, key: str) -> None:
+        self._store.pop(key, None)
 
     def delete_prefix(self, prefix: str) -> None:
-        """Delete all objects under a prefix."""
-        paginator = self.client.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
-            objects = page.get("Contents", [])
-            if not objects:
-                continue
-            delete_keys = [{"Key": obj["Key"]} for obj in objects]
-            self.client.delete_objects(
-                Bucket=settings.s3_bucket,
-                Delete={"Objects": delete_keys},
-            )
+        for key in list(self._store):
+            if key.startswith(prefix):
+                del self._store[key]
 
+    def stream(self, key: str, range_header: str | None = None):
+        from starlette.responses import Response, StreamingResponse
 
-def get_storage():
-    if settings.storage_backend == "s3":
-        return S3Storage()
-    return LocalStorage()
-
-
-# Singleton for R2/S3 storage (lazy-initialized)
-_s3_instance: S3Storage | None = None
-
-
-def _get_s3() -> S3Storage:
-    global _s3_instance
-    if _s3_instance is None:
-        _s3_instance = S3Storage()
-    return _s3_instance
-
-
-def is_r2_enabled() -> bool:
-    """Check if R2/S3 storage is enabled."""
-    return settings.storage_backend == "s3"
-
-
-def r2_upload(local_path: Path, key: str) -> None:
-    """Upload a local file to R2. No-op if R2 is disabled."""
-    if not is_r2_enabled():
-        return
-    try:
-        _get_s3().upload_file(local_path, key)
-        logger.debug("Uploaded %s to R2 key %s", local_path, key)
-    except Exception:
-        logger.exception("Failed to upload %s to R2 key %s", local_path, key)
-
-
-def r2_download_if_missing(key: str, local_path: Path) -> None:
-    """Download from R2 if the local file doesn't exist. No-op if R2 is disabled."""
-    if not is_r2_enabled():
-        return
-    if local_path.exists():
-        return
-
-    s3 = _get_s3()
-
-    # Check if file exists in R2 before attempting download
-    if not s3.exists(Path(key)):
-        logger.debug("R2 key %s does not exist, skipping download", key)
-        return
-
-    try:
-        s3.download_file(key, local_path)
-        logger.debug("Downloaded R2 key %s to %s", key, local_path)
-    except Exception:
-        logger.exception("Failed to download R2 key %s to %s", key, local_path)
-
-
-def r2_delete(key: str) -> None:
-    """Delete a single object from R2. No-op if R2 is disabled."""
-    if not is_r2_enabled():
-        return
-    try:
-        _get_s3().client.delete_object(Bucket=settings.s3_bucket, Key=key)
-    except Exception:
-        logger.exception("Failed to delete R2 key %s", key)
-
-
-def r2_delete_prefix(prefix: str) -> None:
-    """Delete all objects under a prefix from R2. No-op if R2 is disabled."""
-    if not is_r2_enabled():
-        return
-    try:
-        _get_s3().delete_prefix(prefix)
-        logger.debug("Deleted R2 prefix %s", prefix)
-    except Exception:
-        logger.exception("Failed to delete R2 prefix %s", prefix)
-
-
-def r2_stream(key: str, range_header: str | None = None):
-    """Stream an S3 object as a Response (forwarding Range for 206), or None if disabled/missing."""
-    from botocore.exceptions import ClientError
-    from starlette.responses import Response, StreamingResponse
-
-    if not is_r2_enabled():
-        return None
-    s3 = _get_s3()
-    kwargs = {"Bucket": settings.s3_bucket, "Key": key}
-    if range_header:
-        kwargs["Range"] = range_header
-    try:
-        resp = s3.client.get_object(**kwargs)
-    except ClientError as e:
-        code = e.response.get("Error", {}).get("Code")
-        if code == "NoSuchKey":
+        if key not in self._store:
             return None
-        if code == "InvalidRange":
-            return Response(status_code=416)
-        logger.exception("Unexpected S3 error streaming key %s", key)
-        return None
-    body = resp["Body"]
-    headers = {
-        "content-length": str(resp["ContentLength"]),
-        "accept-ranges": "bytes",
-        # Per-version filenames make these objects effectively immutable; cap
-        # at 5 min so a same-name re-export is invisible for at most that long.
-        "cache-control": "private, max-age=300",
-    }
-    if etag := resp.get("ETag"):
-        headers["etag"] = etag
-    if last_modified := resp.get("LastModified"):
-        headers["last-modified"] = last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT")
-    if "ContentRange" in resp:
-        headers["content-range"] = resp["ContentRange"]
-        status = 206
-    else:
-        status = 200
-    return StreamingResponse(
-        body.iter_chunks(),
-        status_code=status,
-        media_type=resp.get("ContentType"),
-        headers=headers,
-    )
+        body = self._store[key]
+
+        if range_header:
+            # Minimal HTTP Range parser: "bytes=start-end" or "bytes=start-".
+            try:
+                spec = range_header.removeprefix("bytes=")
+                start_str, end_str = spec.split("-", 1)
+                start = int(start_str)
+                end = int(end_str) if end_str else len(body) - 1
+            except (ValueError, AttributeError):
+                return Response(status_code=416)
+            if start >= len(body) or end >= len(body) or start > end:
+                return Response(status_code=416)
+            slice_ = body[start : end + 1]
+            return StreamingResponse(
+                iter([slice_]),
+                status_code=206,
+                headers={
+                    "content-length": str(len(slice_)),
+                    "content-range": f"bytes {start}-{end}/{len(body)}",
+                    "accept-ranges": "bytes",
+                },
+            )
+        return StreamingResponse(
+            iter([body]),
+            status_code=200,
+            headers={
+                "content-length": str(len(body)),
+                "accept-ranges": "bytes",
+            },
+        )
+
+
+# Singleton for the StorageBackend protocol. Lazy-initialised on first call
+# to get_storage_backend(); reused thereafter. Tests reset this to None to
+# exercise both branches.
+_backend_instance: "StorageBackend | None" = None
+
+
+def get_storage_backend() -> "StorageBackend":
+    """Return the configured storage backend, constructing it once and caching
+    it. The single decision site for which adapter to use — call sites never
+    branch on `settings.storage_backend` directly."""
+    global _backend_instance
+    if _backend_instance is None:
+        if settings.storage_backend == "s3":
+            _backend_instance = S3StorageBackend()
+        else:
+            _backend_instance = LocalStorageBackend()
+    return _backend_instance

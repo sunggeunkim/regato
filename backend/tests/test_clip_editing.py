@@ -146,14 +146,12 @@ def _mock_extract_frame(source_path, t, output_path):
     output_path.write_bytes(b"frame-jpeg-data")
 
 
-# Patches for all pipeline services
+# Patches for all pipeline services. Storage operations are no-ops in test
+# mode (storage_backend=local), so the storage layer doesn't need patching.
 _service_patches = {
     "app.routes.clips.extractor.extract_clip": _mock_extract_clip,
     "app.routes.clips.cropper.crop_to_vertical": _mock_crop_to_vertical,
     "app.routes.clips.exporter.export_for_platform": _mock_export_for_platform,
-    "app.routes.clips.r2_upload": lambda *a, **kw: None,
-    "app.routes.clips.r2_download_if_missing": lambda *a, **kw: None,
-    "app.routes.clips.r2_stream": lambda *a, **kw: None,
 }
 
 
@@ -497,8 +495,15 @@ async def test_source_video_streamed_from_r2(user_client, db):
         yield b"streamed-mp4-bytes"
 
     fake_response = StreamingResponse(_fake_chunks(), status_code=200, media_type="video/mp4")
-    with patch("app.routes.clips.r2_stream", return_value=fake_response), \
-         patch("app.routes.clips.r2_download_if_missing"):
+
+    class _StubBackend:
+        def stream(self, key, range_header=None):
+            return fake_response
+
+        def download(self, key, local_path):
+            return None
+
+    with patch("app.routes.clips.get_storage_backend", return_value=_StubBackend()):
         res = await user_client.get("/api/jobs/sv-job-3/source-video", follow_redirects=False)
         assert res.status_code == 200
         assert res.content == b"streamed-mp4-bytes"
@@ -510,8 +515,7 @@ async def test_source_video_streamed_from_r2(user_client, db):
 async def test_get_frame_success(user_client, db):
     await _setup_job_with_clip(db, project_id="fr-proj-1", job_id="fr-job-1", clip_id="fr-clip-1")
     _make_source_video("fr-job-1")
-    with patch("app.routes.clips.r2_download_if_missing"), \
-         patch("app.routes.clips._extract_frame", side_effect=_mock_extract_frame):
+    with patch("app.routes.clips._extract_frame", side_effect=_mock_extract_frame):
         res = await user_client.get("/api/jobs/fr-job-1/frame?t=5.0")
         assert res.status_code == 200
         assert res.headers["content-type"] == "image/jpeg"
@@ -521,19 +525,17 @@ async def test_get_frame_success(user_client, db):
 async def test_get_frame_negative_time(user_client, db):
     await _setup_job_with_clip(db, project_id="fr-proj-2", job_id="fr-job-2", clip_id="fr-clip-2")
     _make_source_video("fr-job-2")
-    with patch("app.routes.clips.r2_download_if_missing"):
-        res = await user_client.get("/api/jobs/fr-job-2/frame?t=-1")
-        assert res.status_code == 400
-        assert "non-negative" in res.json()["detail"]
+    res = await user_client.get("/api/jobs/fr-job-2/frame?t=-1")
+    assert res.status_code == 400
+    assert "non-negative" in res.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_get_frame_no_source(user_client, db):
     await _setup_job_with_clip(db, project_id="fr-proj-3", job_id="fr-job-3", clip_id="fr-clip-3")
-    with patch("app.routes.clips.r2_download_if_missing"):
-        res = await user_client.get("/api/jobs/fr-job-3/frame?t=5.0")
-        assert res.status_code == 404
-        assert "Source video" in res.json()["detail"]
+    res = await user_client.get("/api/jobs/fr-job-3/frame?t=5.0")
+    assert res.status_code == 404
+    assert "Source video" in res.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -767,9 +769,7 @@ async def test_trim_only_includes_words_in_range(user_client, db):
 
     with patch("app.routes.clips.extractor.extract_clip", side_effect=_mock_extract_clip), \
          patch("app.routes.clips.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
-         patch("app.routes.clips.exporter.export_for_platform", side_effect=_mock_export_for_platform), \
-         patch("app.routes.clips.r2_upload"), \
-         patch("app.routes.clips.r2_download_if_missing"):
+         patch("app.routes.clips.exporter.export_for_platform", side_effect=_mock_export_for_platform):
 
         res = await user_client.post(
             "/api/clips/tw-clip-1/trim",

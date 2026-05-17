@@ -22,7 +22,8 @@ from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
 from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
 from app.models import Word
 from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
-from app.services.storage import r2_delete, r2_delete_prefix, r2_download_if_missing, r2_stream, r2_upload
+from app.services import storage_keys
+from app.services.storage import get_storage_backend
 from app.worker import run_in_thread
 
 router = APIRouter()
@@ -39,7 +40,7 @@ def _get_version_metadata_path(job_id: str, clip_name: str) -> Path:
 def _load_version_metadata(job_id: str, clip_name: str) -> dict:
     """Load version metadata, return empty structure if doesn't exist."""
     path = _get_version_metadata_path(job_id, clip_name)
-    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_versions.json", path)
+    get_storage_backend().download(storage_keys.clip_versions(job_id, clip_name), path)
 
     if path.exists():
         return json.loads(path.read_text())
@@ -56,7 +57,7 @@ def _save_version_metadata(job_id: str, clip_name: str, metadata: dict):
     path = _get_version_metadata_path(job_id, clip_name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(metadata, indent=2))
-    r2_upload(path, f"jobs/{job_id}/clips/{clip_name}_versions.json")
+    get_storage_backend().upload(path, storage_keys.clip_versions(job_id, clip_name))
 
 
 def _sanitize_version_name(name: str) -> str:
@@ -145,10 +146,7 @@ async def batch_download_clips(
                     continue
 
                 file_path = clips_dir / export.filename
-                r2_download_if_missing(
-                    f"jobs/{job_id}/clips/{export.filename}",
-                    file_path,
-                )
+                get_storage_backend().download(storage_keys.clip_export(job_id, export.filename), file_path)
                 if file_path.exists():
                     archive_name = f"{safe_title}_{export.platform}.mp4"
                     zf.write(file_path, archive_name)
@@ -204,7 +202,7 @@ async def delete_clips_endpoint(
                 f.unlink(missing_ok=True)
 
         # Delete all R2 objects matching the clip prefix
-        r2_delete_prefix(f"jobs/{job_id}/clips/{clip_name}")
+        get_storage_backend().delete_prefix(storage_keys.clip_prefix(job_id, clip_name))
 
     return {"ok": True, "deleted": len(clip_records)}
 
@@ -322,10 +320,7 @@ async def _run_merge_pipeline(
             # Prefer captioned, fall back to cropped, fall back to raw clip
             for suffix in ["_captioned.mp4", "_cropped.mp4", ".mp4"]:
                 candidate = settings.data_dir / "jobs" / source_job_id / "clips" / f"{clip_name}{suffix}"
-                r2_download_if_missing(
-                    f"jobs/{source_job_id}/clips/{clip_name}{suffix}",
-                    candidate,
-                )
+                get_storage_backend().download(f"jobs/{source_job_id}/clips/{clip_name}{suffix}", candidate)
                 if candidate.exists():
                     clip_paths.append(candidate)
                     break
@@ -344,7 +339,7 @@ async def _run_merge_pipeline(
         await run_in_thread(
             merger.merge_clips, clip_paths, merged_path, transition, fade_duration
         )
-        r2_upload(merged_path, f"jobs/{job_id}/clips/merged.mp4")
+        get_storage_backend().upload(merged_path, storage_keys.clip_merged(job_id))
 
         # Export for each platform
         async with AsyncSessionLocal() as db:
@@ -361,7 +356,7 @@ async def _run_merge_pipeline(
                 exporter.export_for_platform, merged_path, platform, export_path
             )
             file_size = export_path.stat().st_size if export_path.exists() else 0
-            r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+            get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
             exports_data.append({
                 "platform": platform,
                 "filename": export_filename,
@@ -472,7 +467,7 @@ async def trim_clip_endpoint(
 
     # Find source video
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+    get_storage_backend().download(storage_keys.job_source(job_id), source_path)
     if not source_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
@@ -481,12 +476,12 @@ async def trim_clip_endpoint(
     await run_in_thread(
         extractor.extract_clip, source_path, start_time, end_time, extracted_path
     )
-    r2_upload(extracted_path, f"jobs/{job_id}/clips/{clip_name}.mp4")
+    get_storage_backend().upload(extracted_path, storage_keys.clip_extracted(job_id, clip_name))
 
     # Re-crop to vertical
     cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
     await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
-    r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
+    get_storage_backend().upload(cropped_path, storage_keys.clip_cropped(job_id, clip_name))
 
     # Skip caption burning - subtitles available as separate download
 
@@ -500,7 +495,7 @@ async def trim_clip_endpoint(
             exporter.export_for_platform, cropped_path, platform, export_path
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
-        r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+        get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         existing = None
         for e in clip.exports:
@@ -554,10 +549,7 @@ def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float,
 
     # Check for clip-specific transcript override
     clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-    r2_download_if_missing(
-        f"jobs/{job_id}/clips/{clip_name}_transcript.json",
-        clip_transcript_path,
-    )
+    get_storage_backend().download(storage_keys.clip_transcript(job_id, clip_name), clip_transcript_path)
 
     if clip_transcript_path.exists():
         # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
@@ -570,7 +562,7 @@ def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float,
 
     # Fall back to original transcript
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
 
     if not transcript_path.exists():
         return []
@@ -648,11 +640,11 @@ async def edit_clip_transcript(
     clip_transcript_data = {"words": words}
     clip_transcript_path.write_text(json.dumps(clip_transcript_data, indent=2))
     logger.info(f"Saved clip transcript to {clip_transcript_path} ({len(words)} words)")
-    r2_upload(clip_transcript_path, f"jobs/{job_id}/clips/{clip_name}_transcript.json")
+    get_storage_backend().upload(clip_transcript_path, storage_keys.clip_transcript(job_id, clip_name))
 
     # Find the cropped source file
     cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+    get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video file not found")
 
@@ -669,7 +661,7 @@ async def edit_clip_transcript(
             exporter.export_for_platform, cropped_path, platform, export_path
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
-        r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+        get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         # Update existing export record or create new one
         existing = None
@@ -729,7 +721,7 @@ async def re_caption_clip(
 
     # Find the cropped source file
     cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+    get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video file not found")
 
@@ -747,7 +739,7 @@ async def re_caption_clip(
             cropped_path, platform, export_path,
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
-        r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+        get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         # Update existing export record or create new one
         existing = None
@@ -869,13 +861,13 @@ async def split_clip_endpoint(
 
     # Find source video
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+    get_storage_backend().download(storage_keys.job_source(job_id), source_path)
     if not source_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
     # Load transcript words
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
     transcript_data = None
     if transcript_path.exists():
         transcript_data = json.loads(transcript_path.read_text())
@@ -909,12 +901,12 @@ async def split_clip_endpoint(
         await run_in_thread(
             extractor.extract_clip, source_path, h_start, h_end, extracted_path
         )
-        r2_upload(extracted_path, f"jobs/{job_id}/clips/{clip_name}.mp4")
+        get_storage_backend().upload(extracted_path, storage_keys.clip_extracted(job_id, clip_name))
 
         # Crop
         cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
         await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
-        r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
+        get_storage_backend().upload(cropped_path, storage_keys.clip_cropped(job_id, clip_name))
 
         # Skip caption burning - subtitles available as separate download
 
@@ -927,7 +919,7 @@ async def split_clip_endpoint(
                 exporter.export_for_platform, cropped_path, platform, export_path
             )
             file_size = export_path.stat().st_size if export_path.exists() else 0
-            r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+            get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
             exports_data.append({
                 "platform": platform,
                 "filename": export_filename,
@@ -1012,14 +1004,14 @@ async def get_source_video(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
-    r2_key = f"jobs/{job_id}/source.mp4"
-    streamed = r2_stream(r2_key, request.headers.get("range"))
+    source_key = storage_keys.job_source(job_id)
+    streamed = get_storage_backend().stream(source_key, request.headers.get("range"))
     if streamed is not None:
         return streamed
 
     # Fall back to local file
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    r2_download_if_missing(r2_key, source_path)
+    get_storage_backend().download(source_key, source_path)
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
 
@@ -1042,7 +1034,7 @@ async def get_frame(
         raise HTTPException(status_code=404, detail="Job not found")
 
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/source.mp4", source_path)
+    get_storage_backend().download(storage_keys.job_source(job_id), source_path)
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
 
@@ -1105,7 +1097,7 @@ async def get_clip_caption_style(
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
     style_path = clips_dir / f"{clip_name}_caption_style.json"
 
-    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", style_path)
+    get_storage_backend().download(storage_keys.clip_caption_style(job_id, clip_name), style_path)
 
     if style_path.exists():
         caption_style = json.loads(style_path.read_text())
@@ -1155,7 +1147,7 @@ async def save_clip_caption_style(
 
     style_path = clips_dir / f"{clip_name}_caption_style.json"
     style_path.write_text(json.dumps(caption_style, indent=2))
-    r2_upload(style_path, f"jobs/{job_id}/clips/{clip_name}_caption_style.json")
+    get_storage_backend().upload(style_path, storage_keys.clip_caption_style(job_id, clip_name))
 
     logger.info(f"Saved caption style for {clip_name}")
     return {"ok": True}
@@ -1201,7 +1193,7 @@ async def generate_captioned_edit(
 
     # Load cropped video
     cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+    get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video not found")
 
@@ -1218,7 +1210,7 @@ async def generate_captioned_edit(
 
     # Load caption style (clip-specific or job default)
     clip_style_path = clips_dir / f"{clip_name}_caption_style.json"
-    r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", clip_style_path)
+    get_storage_backend().download(storage_keys.clip_caption_style(job_id, clip_name), clip_style_path)
 
     if clip_style_path.exists():
         caption_style = json.loads(clip_style_path.read_text())
@@ -1238,20 +1230,20 @@ async def generate_captioned_edit(
         captioned_path,
         caption_style,
     )
-    r2_upload(captioned_path, f"jobs/{job_id}/clips/{captioned_filename}")
+    get_storage_backend().upload(captioned_path, storage_keys.clip_export(job_id, captioned_filename))
     logger.info(f"Created captioned version '{version_name}' for {clip_name}")
 
     # Generate clean version (copy of cropped video)
     clean_path = clips_dir / clean_filename
     shutil.copy(cropped_path, clean_path)
-    r2_upload(clean_path, f"jobs/{job_id}/clips/{clean_filename}")
+    get_storage_backend().upload(clean_path, storage_keys.clip_export(job_id, clean_filename))
     logger.info(f"Created clean version '{version_name}' for {clip_name}")
 
     # Save versioned transcript
     transcript_filename = f"{clip_name}_transcript_{safe_name}.json"
     transcript_path = clips_dir / transcript_filename
     transcript_path.write_text(json.dumps({"words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]}, indent=2))
-    r2_upload(transcript_path, f"jobs/{job_id}/clips/{transcript_filename}")
+    get_storage_backend().upload(transcript_path, storage_keys.clip_export(job_id, transcript_filename))
 
     # Save versioned caption style if exists
     style_filename = None
@@ -1259,7 +1251,7 @@ async def generate_captioned_edit(
         style_filename = f"{clip_name}_caption_style_{safe_name}.json"
         style_versioned_path = clips_dir / style_filename
         style_versioned_path.write_text(clip_style_path.read_text())
-        r2_upload(style_versioned_path, f"jobs/{job_id}/clips/{style_filename}")
+        get_storage_backend().upload(style_versioned_path, storage_keys.clip_export(job_id, style_filename))
 
     # Add to version metadata
     version_entry = {
@@ -1314,14 +1306,14 @@ async def list_clip_versions(
     # Auto-migrate original captioned version if no versions exist yet
     if len(metadata["versions"]) == 0:
         original_captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-        r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_captioned.mp4", original_captioned_path)
+        get_storage_backend().download(storage_keys.clip_captioned(job_id, clip_name), original_captioned_path)
 
         if original_captioned_path.exists():
             logger.info(f"Auto-migrating original captioned version for {clip_name}")
 
             # Check if original transcript exists (clip-specific edited version)
             original_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-            r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_transcript.json", original_transcript_path)
+            get_storage_backend().download(storage_keys.clip_transcript(job_id, clip_name), original_transcript_path)
 
             # If no clip-specific transcript, we'll reference the original job transcript
             # but we need to save it as a versioned file for consistency
@@ -1338,18 +1330,18 @@ async def list_clip_versions(
                     "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]
                 }, indent=2))
 
-            r2_upload(transcript_version_path, f"jobs/{job_id}/clips/{transcript_filename}")
+            get_storage_backend().upload(transcript_version_path, storage_keys.clip_export(job_id, transcript_filename))
 
             # Check if original caption style exists
             style_filename = None
             original_style_path = clips_dir / f"{clip_name}_caption_style.json"
-            r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_caption_style.json", original_style_path)
+            get_storage_backend().download(storage_keys.clip_caption_style(job_id, clip_name), original_style_path)
 
             if original_style_path.exists():
                 style_filename = f"{clip_name}_caption_style_original.json"
                 style_version_path = clips_dir / style_filename
                 shutil.copy(original_style_path, style_version_path)
-                r2_upload(style_version_path, f"jobs/{job_id}/clips/{style_filename}")
+                get_storage_backend().upload(style_version_path, storage_keys.clip_export(job_id, style_filename))
 
             # Get file creation time or use current time
             try:
@@ -1361,11 +1353,11 @@ async def list_clip_versions(
             original_clean_filename = f"{clip_name}_clean_original.mp4"
             original_clean_path = clips_dir / original_clean_filename
             cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-            r2_download_if_missing(f"jobs/{job_id}/clips/{clip_name}_cropped.mp4", cropped_path)
+            get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
 
             if cropped_path.exists():
                 shutil.copy(cropped_path, original_clean_path)
-                r2_upload(original_clean_path, f"jobs/{job_id}/clips/{original_clean_filename}")
+                get_storage_backend().upload(original_clean_path, storage_keys.clip_export(job_id, original_clean_filename))
 
             # Create version entry for original
             original_version = {
@@ -1458,14 +1450,14 @@ async def get_clip_version_data(
 
     # Load transcript
     transcript_path = clips_dir / version["transcript_filename"]
-    r2_download_if_missing(f"jobs/{job_id}/clips/{version['transcript_filename']}", transcript_path)
+    get_storage_backend().download(storage_keys.clip_export(job_id, version['transcript_filename']), transcript_path)
     words = json.loads(transcript_path.read_text())["words"] if transcript_path.exists() else []
 
     # Load caption style
     caption_style = None
     if version["caption_style_filename"]:
         style_path = clips_dir / version["caption_style_filename"]
-        r2_download_if_missing(f"jobs/{job_id}/clips/{version['caption_style_filename']}", style_path)
+        get_storage_backend().download(storage_keys.clip_export(job_id, version['caption_style_filename']), style_path)
         if style_path.exists():
             caption_style = json.loads(style_path.read_text())
 
@@ -1512,7 +1504,7 @@ async def delete_clip_version(
         if filename:
             local_path = clips_dir / filename
             local_path.unlink(missing_ok=True)
-            r2_delete(f"jobs/{job_id}/clips/{filename}")
+            get_storage_backend().delete(storage_keys.clip_export(job_id, filename))
 
     # Remove version from list
     metadata["versions"] = [v for v in metadata["versions"] if v["name"] != version_name]
@@ -1570,7 +1562,7 @@ async def download_clip_subtitle(
     else:
         # Fall back to original transcript
         transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-        r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+        get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
 
         if not transcript_path.exists():
             raise HTTPException(status_code=404, detail="Transcript not found")
@@ -1627,8 +1619,8 @@ async def download_clip(
     if ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    r2_key = f"jobs/{job_id}/clips/{filename}"
-    streamed = r2_stream(r2_key, request.headers.get("range"))
+    clip_key = storage_keys.clip_export(job_id, filename)
+    streamed = get_storage_backend().stream(clip_key, request.headers.get("range"))
     if streamed is not None:
         return streamed
 

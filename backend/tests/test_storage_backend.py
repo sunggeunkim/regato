@@ -1,0 +1,411 @@
+"""Tests for the StorageBackend protocol and its adapters.
+
+The protocol has five methods (upload, download, delete, delete_prefix, stream).
+The LocalStorageBackend is no-op for the first four and returns None from
+stream() so route handlers fall through to serving the local file. The
+S3StorageBackend wraps boto3 and is exercised via moto.
+"""
+from pathlib import Path
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from app.config import settings
+
+
+TEST_BUCKET = "test-backend-bucket"
+
+
+@pytest.fixture
+def s3_backend(monkeypatch):
+    """Spin up an in-process S3 mock, point settings at it, yield a fresh
+    S3StorageBackend wired against the mock plus a `seed(key, body)` helper
+    for putting objects directly into the bucket inside a test."""
+    monkeypatch.setattr(settings, "storage_backend", "s3")
+    monkeypatch.setattr(settings, "s3_bucket", TEST_BUCKET)
+    monkeypatch.setattr(settings, "s3_region", "us-east-1")
+    monkeypatch.setattr(settings, "s3_access_key", "test-access")
+    monkeypatch.setattr(settings, "s3_secret_key", "test-secret")
+    monkeypatch.setattr(settings, "s3_endpoint_url", "")
+
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket=TEST_BUCKET)
+
+        from app.services.storage import S3StorageBackend
+        backend = S3StorageBackend()
+
+        def seed(key: str, body: bytes) -> None:
+            client.put_object(Bucket=TEST_BUCKET, Key=key, Body=body)
+
+        def read(key: str) -> bytes:
+            return client.get_object(Bucket=TEST_BUCKET, Key=key)["Body"].read()
+
+        def exists(key: str) -> bool:
+            try:
+                client.head_object(Bucket=TEST_BUCKET, Key=key)
+                return True
+            except Exception:
+                return False
+
+        yield backend, seed, read, exists
+
+
+def test_local_backend_stream_returns_none_for_route_fallthrough():
+    """Routes call stream() and fall through to serving the local file when it
+    returns None. LocalStorageBackend is the source of that behaviour in local
+    mode."""
+    from app.services.storage import LocalStorageBackend
+
+    backend = LocalStorageBackend()
+
+    assert backend.stream("jobs/abc/source.mp4") is None
+    assert backend.stream("jobs/abc/source.mp4", range_header="bytes=0-100") is None
+
+
+def test_local_backend_mutations_are_noops(tmp_path):
+    """In local mode, upload/download/delete/delete_prefix are no-ops because
+    the file already lives at its canonical local path. The methods must accept
+    the same arguments as the S3 adapter without raising — that's the protocol."""
+    from app.services.storage import LocalStorageBackend
+
+    backend = LocalStorageBackend()
+    src = tmp_path / "video.mp4"
+    src.write_bytes(b"some bytes")
+    dest = tmp_path / "elsewhere" / "video.mp4"
+
+    backend.upload(src, "jobs/abc/source.mp4")
+    backend.download("jobs/abc/source.mp4", dest)
+    backend.delete("jobs/abc/source.mp4")
+    backend.delete_prefix("jobs/abc/")
+
+    # The source file the caller put there is untouched.
+    assert src.read_bytes() == b"some bytes"
+    # The "remote" download didn't materialise anything locally.
+    assert not dest.exists()
+
+
+def test_s3_backend_upload_puts_bytes_at_key(s3_backend, tmp_path):
+    backend, _seed, read, exists = s3_backend
+    src = tmp_path / "video.mp4"
+    src.write_bytes(b"video bytes here")
+
+    backend.upload(src, "jobs/abc/source.mp4")
+
+    assert exists("jobs/abc/source.mp4")
+    assert read("jobs/abc/source.mp4") == b"video bytes here"
+
+
+def test_s3_backend_download_writes_bytes_and_creates_parent_dirs(s3_backend, tmp_path):
+    backend, seed, _read, _exists = s3_backend
+    seed("jobs/abc/source.mp4", b"downloaded video bytes")
+    dest = tmp_path / "nested" / "deeper" / "source.mp4"
+
+    backend.download("jobs/abc/source.mp4", dest)
+
+    assert dest.exists()
+    assert dest.read_bytes() == b"downloaded video bytes"
+
+
+def test_s3_backend_download_is_idempotent_when_local_file_exists(s3_backend, tmp_path):
+    """download() skips when the local file already exists. This matches today's
+    r2_download_if_missing semantic so call sites don't need to check."""
+    backend, seed, _read, _exists = s3_backend
+    seed("jobs/abc/source.mp4", b"remote bytes that should NOT overwrite")
+    dest = tmp_path / "source.mp4"
+    dest.write_bytes(b"already-local bytes")
+
+    backend.download("jobs/abc/source.mp4", dest)
+
+    assert dest.read_bytes() == b"already-local bytes"
+
+
+def test_s3_backend_download_silently_skips_missing_key(s3_backend, tmp_path):
+    """If the key isn't in the bucket, download() must not raise and must not
+    create the local file. Pipeline stages depend on this to handle 'remote
+    might not have the file yet' gracefully."""
+    backend, _seed, _read, _exists = s3_backend
+    dest = tmp_path / "source.mp4"
+
+    backend.download("jobs/abc/missing.mp4", dest)
+
+    assert not dest.exists()
+
+
+def test_s3_backend_delete_removes_the_key(s3_backend):
+    backend, seed, _read, exists = s3_backend
+    seed("jobs/abc/source.mp4", b"bytes")
+    assert exists("jobs/abc/source.mp4")
+
+    backend.delete("jobs/abc/source.mp4")
+
+    assert not exists("jobs/abc/source.mp4")
+
+
+def test_s3_backend_delete_prefix_removes_everything_under_prefix(s3_backend):
+    backend, seed, _read, exists = s3_backend
+    seed("jobs/abc/source.mp4", b"a")
+    seed("jobs/abc/transcript.json", b"b")
+    seed("jobs/abc/clips/clip_001.mp4", b"c")
+    seed("jobs/other/source.mp4", b"d")  # sibling, must NOT be deleted
+
+    backend.delete_prefix("jobs/abc/")
+
+    assert not exists("jobs/abc/source.mp4")
+    assert not exists("jobs/abc/transcript.json")
+    assert not exists("jobs/abc/clips/clip_001.mp4")
+    assert exists("jobs/other/source.mp4")
+
+
+async def _read_body(response) -> bytes:
+    chunks = []
+    async for chunk in response.body_iterator:
+        chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode())
+    return b"".join(chunks)
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_full_object_returns_200(s3_backend):
+    backend, seed, _read, _exists = s3_backend
+    seed("clips/full.mp4", b"hello world video bytes")
+
+    response = backend.stream("clips/full.mp4")
+
+    assert response is not None
+    assert response.status_code == 200
+    assert await _read_body(response) == b"hello world video bytes"
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_range_returns_206_with_correct_slice(s3_backend):
+    backend, seed, _read, _exists = s3_backend
+    body = b"0123456789abcdefghij"  # 20 bytes
+    seed("clips/range.mp4", body)
+
+    response = backend.stream("clips/range.mp4", "bytes=10-19")
+
+    assert response is not None
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 10-19/20"
+    assert response.headers["content-length"] == "10"
+    assert await _read_body(response) == b"abcdefghij"
+
+
+def test_s3_backend_stream_missing_key_returns_none(s3_backend):
+    backend, _seed, _read, _exists = s3_backend
+
+    assert backend.stream("does/not/exist.mp4") is None
+
+
+def test_s3_backend_stream_invalid_range_returns_416(s3_backend):
+    backend, seed, _read, _exists = s3_backend
+    seed("clips/short.mp4", b"only-10-by")  # 10 bytes
+
+    response = backend.stream("clips/short.mp4", "bytes=100-200")
+
+    assert response is not None
+    assert response.status_code == 416
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_open_ended_range_returns_206_to_end(s3_backend):
+    """`bytes=10-` (open-ended) must return 206 from offset to end-of-file.
+    Browser video players issue this shape when scrubbing."""
+    backend, seed, _read, _exists = s3_backend
+    body = b"0123456789abcdefghij"  # 20 bytes
+    seed("clips/openrange.mp4", body)
+
+    response = backend.stream("clips/openrange.mp4", "bytes=10-")
+
+    assert response is not None
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 10-19/20"
+    assert response.headers["content-length"] == "10"
+    assert await _read_body(response) == b"abcdefghij"
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_forwards_caching_headers(s3_backend):
+    backend, seed, _read, _exists = s3_backend
+    seed("clips/cached.mp4", b"some bytes")
+
+    response = backend.stream("clips/cached.mp4")
+
+    assert response is not None
+    assert response.headers.get("etag"), "ETag must be forwarded so browsers can revalidate"
+    assert response.headers.get("last-modified"), "Last-Modified must be forwarded for heuristic caching"
+    assert response.headers.get("accept-ranges") == "bytes"
+    assert "max-age" in response.headers.get("cache-control", "")
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_forwards_content_type(s3_backend):
+    backend, _seed, _read, _exists = s3_backend
+    # Put directly with a ContentType the moto seed helper doesn't support.
+    boto3.client("s3", region_name="us-east-1").put_object(
+        Bucket=TEST_BUCKET,
+        Key="clips/typed.mp4",
+        Body=b"fake mp4",
+        ContentType="video/mp4",
+    )
+
+    response = backend.stream("clips/typed.mp4")
+
+    assert response is not None
+    assert response.media_type == "video/mp4"
+
+
+def test_s3_backend_stream_swallows_unexpected_errors(s3_backend, monkeypatch):
+    """On any S3 client error other than NoSuchKey/InvalidRange, stream()
+    returns None so routes degrade gracefully rather than 500."""
+    from botocore.exceptions import ClientError
+
+    backend, _seed, _read, _exists = s3_backend
+
+    def boom(**_kwargs):
+        raise ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "nope"}}, "GetObject"
+        )
+
+    monkeypatch.setattr(backend.client, "get_object", boom)
+
+    assert backend.stream("anything.mp4") is None
+
+
+@pytest.fixture
+def reset_backend_singleton(monkeypatch):
+    """get_storage_backend() caches the chosen adapter the first time it's
+    called. Reset that cache so each test can exercise the branch fresh."""
+    from app.services import storage as storage_module
+    monkeypatch.setattr(storage_module, "_backend_instance", None)
+
+
+def test_get_storage_backend_returns_local_in_local_mode(monkeypatch, reset_backend_singleton):
+    monkeypatch.setattr(settings, "storage_backend", "local")
+    from app.services.storage import get_storage_backend, LocalStorageBackend
+
+    assert isinstance(get_storage_backend(), LocalStorageBackend)
+
+
+def test_get_storage_backend_returns_s3_in_s3_mode(monkeypatch, reset_backend_singleton):
+    monkeypatch.setattr(settings, "storage_backend", "s3")
+    monkeypatch.setattr(settings, "s3_bucket", TEST_BUCKET)
+    monkeypatch.setattr(settings, "s3_region", "us-east-1")
+    monkeypatch.setattr(settings, "s3_access_key", "test-access")
+    monkeypatch.setattr(settings, "s3_secret_key", "test-secret")
+    monkeypatch.setattr(settings, "s3_endpoint_url", "")
+    from app.services.storage import get_storage_backend, S3StorageBackend
+
+    with mock_aws():
+        assert isinstance(get_storage_backend(), S3StorageBackend)
+
+
+def test_get_storage_backend_caches_singleton(monkeypatch, reset_backend_singleton):
+    monkeypatch.setattr(settings, "storage_backend", "local")
+    from app.services.storage import get_storage_backend
+
+    first = get_storage_backend()
+    second = get_storage_backend()
+
+    assert first is second
+
+
+# ---------------------------------------------------------------------------
+# Shared contract for remote-semantics adapters (S3 + Fake).
+#
+# Local backend is deliberately no-op so it has its own dedicated tests above
+# rather than sharing this contract.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_backend():
+    from app.services.storage import FakeStorageBackend
+    yield FakeStorageBackend()
+
+
+@pytest.fixture(params=["s3", "fake"])
+def remote_backend(request, s3_backend, fake_backend):
+    """Parametrise over S3StorageBackend (moto-backed) and FakeStorageBackend
+    so they provably honour the same observable contract."""
+    if request.param == "s3":
+        backend, _seed, _read, _exists = s3_backend
+        return backend
+    return fake_backend
+
+
+def test_remote_backend_upload_then_download_round_trips(remote_backend, tmp_path):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"original bytes")
+    dest = tmp_path / "elsewhere" / "dest.mp4"
+
+    remote_backend.upload(src, "jobs/abc/source.mp4")
+    remote_backend.download("jobs/abc/source.mp4", dest)
+
+    assert dest.read_bytes() == b"original bytes"
+
+
+def test_remote_backend_download_is_idempotent(remote_backend, tmp_path):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"remote bytes")
+    dest = tmp_path / "dest.mp4"
+    dest.write_bytes(b"already-local")
+
+    remote_backend.upload(src, "jobs/abc/source.mp4")
+    remote_backend.download("jobs/abc/source.mp4", dest)
+
+    assert dest.read_bytes() == b"already-local"
+
+
+def test_remote_backend_delete_removes_the_key(remote_backend, tmp_path):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"bytes")
+    dest = tmp_path / "dest.mp4"
+
+    remote_backend.upload(src, "jobs/abc/source.mp4")
+    remote_backend.delete("jobs/abc/source.mp4")
+    remote_backend.download("jobs/abc/source.mp4", dest)
+
+    assert not dest.exists()
+
+
+def test_remote_backend_delete_prefix_removes_subtree(remote_backend, tmp_path):
+    a = tmp_path / "a"
+    a.write_bytes(b"a")
+    b = tmp_path / "b"
+    b.write_bytes(b"b")
+    sibling = tmp_path / "c"
+    sibling.write_bytes(b"c")
+
+    remote_backend.upload(a, "jobs/abc/source.mp4")
+    remote_backend.upload(b, "jobs/abc/clips/clip_1.mp4")
+    remote_backend.upload(sibling, "jobs/other/source.mp4")
+
+    remote_backend.delete_prefix("jobs/abc/")
+
+    out = tmp_path / "out"
+    remote_backend.download("jobs/abc/source.mp4", out / "a")
+    remote_backend.download("jobs/abc/clips/clip_1.mp4", out / "b")
+    remote_backend.download("jobs/other/source.mp4", out / "c")
+
+    assert not (out / "a").exists()
+    assert not (out / "b").exists()
+    assert (out / "c").read_bytes() == b"c"
+
+
+@pytest.mark.asyncio
+async def test_remote_backend_stream_returns_object(remote_backend, tmp_path):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"streamable bytes")
+    remote_backend.upload(src, "clips/streamable.mp4")
+
+    response = remote_backend.stream("clips/streamable.mp4")
+
+    assert response is not None
+    assert response.status_code == 200
+    assert await _read_body(response) == b"streamable bytes"
+
+
+def test_remote_backend_stream_missing_key_returns_none(remote_backend):
+    assert remote_backend.stream("does/not/exist.mp4") is None
