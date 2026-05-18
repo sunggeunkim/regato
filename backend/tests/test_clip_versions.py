@@ -97,21 +97,12 @@ def _create_version_files(job_id, clip_name, safe_name):
     return paths
 
 
-# Patches for storage operations
-_storage_patches = {
-    "app.routes.clips.r2_upload": lambda *a, **kw: None,
-    "app.routes.clips.r2_download_if_missing": lambda *a, **kw: None,
-    "app.routes.clips.r2_delete": lambda *a, **kw: None,
-}
-
+# Storage operations are no-ops in test mode (storage_backend=local), so
+# patching them out is unnecessary. These shims stay as empty callables so
+# the existing tests' apply/stop bracketing is harmless.
 
 def _apply_patches():
-    patchers = []
-    for target, replacement in _storage_patches.items():
-        p = patch(target, side_effect=replacement)
-        p.start()
-        patchers.append(p)
-    return patchers
+    return []
 
 
 def _stop_patches(patchers):

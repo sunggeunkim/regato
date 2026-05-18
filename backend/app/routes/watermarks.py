@@ -9,7 +9,8 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import User, Watermark
-from app.services.storage import r2_delete, r2_stream, r2_upload
+from app.services import storage_keys
+from app.services.storage import get_storage_backend
 
 router = APIRouter()
 
@@ -51,7 +52,7 @@ async def upload_watermark(
 
     content = await file.read()
     file_path.write_bytes(content)
-    r2_upload(file_path, f"projects/{project_id}/watermarks/{filename}")
+    get_storage_backend().upload(file_path, storage_keys.project_watermark(project_id, filename))
 
     # Remove any existing watermark for this project
     result = await db.execute(
@@ -62,7 +63,7 @@ async def upload_watermark(
         old_path = settings.data_dir / "projects" / project_id / "watermarks" / existing.filename
         if old_path.exists():
             old_path.unlink()
-        r2_delete(f"projects/{project_id}/watermarks/{existing.filename}")
+        get_storage_backend().delete(storage_keys.project_watermark(project_id, existing.filename))
         await db.delete(existing)
         await db.flush()
 
@@ -139,7 +140,7 @@ async def delete_watermark(
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
     if file_path.exists():
         file_path.unlink()
-    r2_delete(f"projects/{watermark.project_id}/watermarks/{watermark.filename}")
+    get_storage_backend().delete(storage_keys.project_watermark(watermark.project_id, watermark.filename))
 
     await db.delete(watermark)
     await db.commit()
@@ -163,8 +164,8 @@ async def preview_watermark(
     if not project:
         raise HTTPException(status_code=404, detail="Watermark not found")
 
-    r2_key = f"projects/{watermark.project_id}/watermarks/{watermark.filename}"
-    streamed = r2_stream(r2_key, request.headers.get("range"))
+    watermark_key = storage_keys.project_watermark(watermark.project_id, watermark.filename)
+    streamed = get_storage_backend().stream(watermark_key, request.headers.get("range"))
     if streamed is not None:
         return streamed
 

@@ -10,7 +10,8 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import AudioTrack, User
-from app.services.storage import r2_delete, r2_stream, r2_upload
+from app.services import storage_keys
+from app.services.storage import get_storage_backend
 
 router = APIRouter()
 
@@ -54,7 +55,7 @@ async def upload_audio(
 
     content = await file.read()
     file_path.write_bytes(content)
-    r2_upload(file_path, f"projects/{project_id}/audio/{filename}")
+    get_storage_backend().upload(file_path, storage_keys.project_audio(project_id, filename))
 
     duration = _probe_duration(file_path)
 
@@ -128,7 +129,7 @@ async def delete_audio(
     file_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
     if file_path.exists():
         file_path.unlink()
-    r2_delete(f"projects/{track.project_id}/audio/{track.filename}")
+    get_storage_backend().delete(storage_keys.project_audio(track.project_id, track.filename))
 
     await db.delete(track)
     await db.commit()
@@ -152,8 +153,8 @@ async def preview_audio(
     if not project:
         raise HTTPException(status_code=404, detail="Audio track not found")
 
-    r2_key = f"projects/{track.project_id}/audio/{track.filename}"
-    streamed = r2_stream(r2_key, request.headers.get("range"))
+    audio_key = storage_keys.project_audio(track.project_id, track.filename)
+    streamed = get_storage_backend().stream(audio_key, request.headers.get("range"))
     if streamed is not None:
         return streamed
 

@@ -14,7 +14,8 @@ from app.job_repository import add_clip, get_job, update_job
 from app.models import Clip, ClipExport, ClipSuggestion, Platform, StorySuggestion
 from app.services import analyzer, audio_mixer, captioner, cropper, downloader, extractor, exporter, merger, overlay as overlay_service
 from app.services import transcriber as transcriber_service
-from app.services.storage import r2_download_if_missing, r2_upload
+from app.services import storage_keys
+from app.services.storage import get_storage_backend
 from app.worker import run_in_thread, run_transcription_in_thread
 
 # Cancellation registry: set of job IDs that should be cancelled
@@ -77,10 +78,7 @@ async def _resolve_audio_track(track_id: str) -> Path | None:
         track = result.scalar_one_or_none()
         if track:
             local_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
-            r2_download_if_missing(
-                f"projects/{track.project_id}/audio/{track.filename}",
-                local_path,
-            )
+            get_storage_backend().download(storage_keys.project_audio(track.project_id, track.filename), local_path)
             return local_path
     return None
 
@@ -96,10 +94,7 @@ async def _resolve_overlay(overlay_id: str | None, duration: float) -> tuple[Pat
         ov = result.scalar_one_or_none()
         if ov:
             path = settings.data_dir / "projects" / ov.project_id / "overlays" / ov.filename
-            r2_download_if_missing(
-                f"projects/{ov.project_id}/overlays/{ov.filename}",
-                path,
-            )
+            get_storage_backend().download(storage_keys.project_overlay(ov.project_id, ov.filename), path)
             return path, ov.media_type, ov.duration if ov.media_type == "video" else duration
     return None, None, duration
 
@@ -156,7 +151,7 @@ async def run_pipeline(job_id: str, source: str):
 
         if source.startswith("http"):
             # Skip download if source video already exists (retry optimization)
-            r2_download_if_missing(f"jobs/{job_id}/source.mp4", video_path)
+            get_storage_backend().download(storage_keys.job_source(job_id), video_path)
 
             if video_path.exists():
                 file_size_bytes = video_path.stat().st_size
@@ -185,7 +180,7 @@ async def run_pipeline(job_id: str, source: str):
                             await update_job(db, job_id, title=video_title)
                             await db.commit()
 
-                r2_upload(video_path, f"jobs/{job_id}/source.mp4")
+                get_storage_backend().upload(video_path, storage_keys.job_source(job_id))
 
                 _emit(job_id, "progress", {
                     "step": "download", "percent": 100,
@@ -197,7 +192,7 @@ async def run_pipeline(job_id: str, source: str):
         transcript_path = job_dir / "transcript.json"
 
         # Skip transcription if transcript already exists (retry optimization)
-        r2_download_if_missing(f"jobs/{job_id}/transcript.json", transcript_path)
+        get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
 
         if transcript_path.exists():
             # Load existing transcript
@@ -218,7 +213,7 @@ async def run_pipeline(job_id: str, source: str):
                 transcriber_service.transcribe, video_path, job_dir
             )
             transcript_path.write_text(transcript.model_dump_json(indent=2))
-            r2_upload(transcript_path, f"jobs/{job_id}/transcript.json")
+            get_storage_backend().upload(transcript_path, storage_keys.job_transcript(job_id))
             _emit(job_id, "progress", {
                 "step": "transcribe", "percent": 35,
                 "message": f"Transcription complete ({len(transcript.segments)} segments)",
@@ -263,7 +258,7 @@ async def run_pipeline(job_id: str, source: str):
                     await run_in_thread(
                         extract_scene_thumbnail, video_path, mid_time, thumb_path
                     )
-                    r2_upload(thumb_path, f"jobs/{job_id}/scenes/scene_{i:03d}.jpg")
+                    get_storage_backend().upload(thumb_path, storage_keys.job_scene_thumb(job_id, i))
                 except Exception:
                     pass  # Thumbnail generation is best-effort
 
@@ -412,7 +407,7 @@ async def run_pipeline(job_id: str, source: str):
                 else:
                     export_source = segment_captioned_paths[0]
 
-                r2_upload(export_source, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+                get_storage_backend().upload(export_source, storage_keys.clip_captioned(job_id, clip_name))
 
                 # Mix background music (if configured)
                 if audio_config and audio_config.get("audio_track_id"):
@@ -484,7 +479,7 @@ async def run_pipeline(job_id: str, source: str):
                         story_max_dur,
                     )
                     file_size = export_path.stat().st_size if export_path.exists() else 0
-                    r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+                    get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
                     exports.append({
                         "platform": platform,
                         "filename": export_filename,
@@ -551,7 +546,7 @@ async def run_pipeline(job_id: str, source: str):
                 await run_in_thread(
                     cropper.crop_to_vertical, raw_path, cropped_path
                 )
-                r2_upload(cropped_path, f"jobs/{job_id}/clips/{clip_name}_cropped.mp4")
+                get_storage_backend().upload(cropped_path, storage_keys.clip_cropped(job_id, clip_name))
 
                 # Generate captioned version (optional burn-in for download)
                 captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
@@ -571,7 +566,7 @@ async def run_pipeline(job_id: str, source: str):
                         captioner.burn_captions, cropped_path, clip_words, captioned_path,
                         caption_style,
                     )
-                    r2_upload(captioned_path, f"jobs/{job_id}/clips/{clip_name}_captioned.mp4")
+                    get_storage_backend().upload(captioned_path, storage_keys.clip_captioned(job_id, clip_name))
                 else:
                     _emit(job_id, "progress", {
                         "step": "caption",
@@ -650,7 +645,7 @@ async def run_pipeline(job_id: str, source: str):
                         export_source, platform, export_path,
                     )
                     file_size = export_path.stat().st_size if export_path.exists() else 0
-                    r2_upload(export_path, f"jobs/{job_id}/clips/{export_filename}")
+                    get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
                     exports.append({
                         "platform": platform,
                         "filename": export_filename,
