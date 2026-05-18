@@ -1,0 +1,63 @@
+from typing import Any, Awaitable, Callable, Protocol
+
+
+class JobCancelledError(Exception):
+    """Raised when a job has been cancelled by the user."""
+
+
+class Stage(Protocol):
+    name: str
+
+    async def run(self, ctx) -> None: ...
+
+
+def _noop_cancel_check() -> None:
+    return None
+
+
+async def run_stages(
+    stages: list[Stage],
+    ctx,
+    *,
+    check_cancelled: Callable[[], None] = _noop_cancel_check,
+) -> None:
+    for stage in stages:
+        check_cancelled()
+        await stage.run(ctx)
+
+
+class ProgressReporter:
+    """One seam for the dual emit-to-event-bus + save-to-db pattern.
+
+    Why: the old pipeline open-coded ~60 emit/save pairs inline. Centralising
+    here means a future change (e.g., add a webhook fanout) edits one place.
+    """
+
+    def __init__(
+        self,
+        job_id: str,
+        *,
+        publish: Callable[[str, str, dict], None],
+        save: Callable[..., Awaitable[None]],
+    ):
+        self._job_id = job_id
+        self._publish = publish
+        self._save = save
+
+    async def progress(self, *, step: str, percent: int, message: str) -> None:
+        await self._save(
+            self._job_id,
+            progress_percent=percent,
+            progress_message=message,
+        )
+        self._publish(
+            self._job_id,
+            "progress",
+            {"step": step, "percent": percent, "message": message},
+        )
+
+    async def set_status(self, status: str, **extras: Any) -> None:
+        await self._save(self._job_id, status=status, **extras)
+
+    def emit(self, event: str, data: dict) -> None:
+        self._publish(self._job_id, event, data)
