@@ -273,22 +273,14 @@ def test_s3_backend_stream_swallows_unexpected_errors(s3_backend, monkeypatch):
     assert backend.stream("anything.mp4") is None
 
 
-@pytest.fixture
-def reset_backend_singleton(monkeypatch):
-    """get_storage_backend() caches the chosen adapter the first time it's
-    called. Reset that cache so each test can exercise the branch fresh."""
-    from app.services import storage as storage_module
-    monkeypatch.setattr(storage_module, "_backend_instance", None)
-
-
-def test_get_storage_backend_returns_local_in_local_mode(monkeypatch, reset_backend_singleton):
+def test_get_storage_backend_returns_local_in_local_mode(monkeypatch):
     monkeypatch.setattr(settings, "storage_backend", "local")
     from app.services.storage import get_storage_backend, LocalStorageBackend
 
     assert isinstance(get_storage_backend(), LocalStorageBackend)
 
 
-def test_get_storage_backend_returns_s3_in_s3_mode(monkeypatch, reset_backend_singleton):
+def test_get_storage_backend_returns_s3_in_s3_mode(monkeypatch):
     monkeypatch.setattr(settings, "storage_backend", "s3")
     monkeypatch.setattr(settings, "s3_bucket", TEST_BUCKET)
     monkeypatch.setattr(settings, "s3_region", "us-east-1")
@@ -301,7 +293,7 @@ def test_get_storage_backend_returns_s3_in_s3_mode(monkeypatch, reset_backend_si
         assert isinstance(get_storage_backend(), S3StorageBackend)
 
 
-def test_get_storage_backend_caches_singleton(monkeypatch, reset_backend_singleton):
+def test_get_storage_backend_caches_singleton(monkeypatch):
     monkeypatch.setattr(settings, "storage_backend", "local")
     from app.services.storage import get_storage_backend
 
@@ -405,6 +397,41 @@ async def test_remote_backend_stream_returns_object(remote_backend, tmp_path):
     assert response is not None
     assert response.status_code == 200
     assert await _read_body(response) == b"streamable bytes"
+
+
+def test_remote_backend_stream_emits_shared_response_shape(remote_backend, tmp_path):
+    """Both remote adapters must emit the headers route handlers rely on:
+    accept-ranges (so browsers know they can issue Range requests) and a
+    bounded cache-control max-age (so a same-name re-export becomes visible
+    in bounded time). If the test double diverges from real-S3 shape, a
+    header bug can slip through tests."""
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"some bytes")
+    remote_backend.upload(src, "clips/shape.mp4")
+
+    response = remote_backend.stream("clips/shape.mp4")
+
+    assert response is not None
+    assert response.headers.get("accept-ranges") == "bytes"
+    assert "max-age" in response.headers.get("cache-control", "")
+
+
+def test_remote_backend_stream_206_emits_content_range_header(remote_backend, tmp_path):
+    """When a Range request hits, both adapters must emit a content-range
+    header in the standard `bytes start-end/total` shape. Browsers need this
+    to know where in the file the chunk lives."""
+    body = b"0123456789abcdefghij"  # 20 bytes
+    src = tmp_path / "src.mp4"
+    src.write_bytes(body)
+    remote_backend.upload(src, "clips/ranged.mp4")
+
+    response = remote_backend.stream("clips/ranged.mp4", "bytes=10-19")
+
+    assert response is not None
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 10-19/20"
+    assert response.headers["content-length"] == "10"
+    assert response.headers.get("accept-ranges") == "bytes"
 
 
 def test_remote_backend_stream_missing_key_returns_none(remote_backend):

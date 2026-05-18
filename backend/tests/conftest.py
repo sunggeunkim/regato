@@ -37,6 +37,18 @@ async def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 
 
+@pytest.fixture(autouse=True)
+def _reset_storage_backend_singleton():
+    """The storage backend singleton is module-level and survives across tests.
+    Reset it before each test so that one test's cached backend doesn't leak
+    into the next (e.g., an S3 instance from a moto-backed test surviving into
+    a default-mode test)."""
+    from app.services import storage
+    storage._backend_instance = None
+    yield
+    storage._backend_instance = None
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     loop = asyncio.new_event_loop()

@@ -215,6 +215,13 @@ class FakeStorageBackend:
             return None
         body = self._store[key]
 
+        # Keep the response-shape parity with S3StorageBackend so contract
+        # tests parametrised over both adapters exercise the same headers.
+        base_headers = {
+            "accept-ranges": "bytes",
+            "cache-control": "private, max-age=300",
+        }
+
         if range_header:
             # Minimal HTTP Range parser: "bytes=start-end" or "bytes=start-".
             try:
@@ -231,17 +238,17 @@ class FakeStorageBackend:
                 iter([slice_]),
                 status_code=206,
                 headers={
+                    **base_headers,
                     "content-length": str(len(slice_)),
                     "content-range": f"bytes {start}-{end}/{len(body)}",
-                    "accept-ranges": "bytes",
                 },
             )
         return StreamingResponse(
             iter([body]),
             status_code=200,
             headers={
+                **base_headers,
                 "content-length": str(len(body)),
-                "accept-ranges": "bytes",
             },
         )
 
