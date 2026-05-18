@@ -1,8 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import { useAuth } from "../contexts/AuthContext";
-import { listProjects, createProject, updateProject, listJobs, createJobFromURL } from "../api";
+import {
+  listProjects,
+  createProject,
+  updateProject,
+  listJobs,
+  createJobFromURL,
+} from "../api";
 
 function timeAgo(dateStr) {
   if (!dateStr) return null;
@@ -34,10 +40,11 @@ const STATUS_COLORS = {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const [projects, setProjects] = useState([]);
   const [recentJobs, setRecentJobs] = useState([]);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(searchParams.get("new") === "project");
   const [newName, setNewName] = useState("");
 
   // Quick create state
@@ -64,12 +71,22 @@ export default function DashboardPage() {
     } catch {
       setRecentJobs([]);
     }
-  }, [activeTenantId]);
+  }, []);
 
   useEffect(() => {
     fetchProjects();
     fetchRecentJobs();
   }, [fetchProjects, fetchRecentJobs]);
+
+  // Consume the ?new=project hint from the ProjectSwitcher "+ New project" link.
+  useEffect(() => {
+    if (searchParams.get("new") === "project") {
+      setCreating(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("new");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -101,7 +118,7 @@ export default function DashboardPage() {
   };
 
   const startEditingProject = (e, project) => {
-    e.stopPropagation(); // Prevent navigation
+    e.stopPropagation();
     setEditingProjectId(project.id);
     setEditProjectName(project.name);
   };
@@ -155,14 +172,14 @@ export default function DashboardPage() {
           <h2 className="text-lg font-semibold text-gray-900 mb-3">Quick Create</h2>
           <form
             onSubmit={handleQuickCreate}
-            className="bg-white border border-gray-200 rounded-lg px-4 py-3 flex items-center gap-3"
+            className="bg-white border border-gray-200 rounded-lg px-4 py-3 flex flex-wrap items-center gap-3"
           >
             <input
               type="url"
               value={quickUrl}
               onChange={(e) => setQuickUrl(e.target.value)}
               placeholder="Paste a YouTube URL..."
-              className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500"
+              className="flex-1 min-w-[240px] border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500"
               required
             />
             <select
@@ -175,6 +192,14 @@ export default function DashboardPage() {
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="text-sm text-blue-600 hover:text-blue-700 px-2 py-2"
+              title="Create a new project"
+            >
+              + New project
+            </button>
             <button
               type="submit"
               disabled={quickSubmitting}
