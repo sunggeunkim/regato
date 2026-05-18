@@ -79,6 +79,58 @@ npm run dev
 
 Open **http://localhost:5173** and paste a YouTube URL to get started.
 
+## Local development
+
+For day-to-day work, run both servers with a single command:
+
+```bash
+./start.sh
+```
+
+This launches the backend on `:8000` and the frontend on `:5173`, wires up
+hot reload for both, and shuts them both down on Ctrl+C.
+
+### Pointing local at separate infra (recommended)
+
+`backend/.env` typically points at production (TrueNAS Postgres + Garage S3),
+which means running `./start.sh` as-is would read and write production data.
+To isolate local work, layer overrides on top via `backend/.env.local`:
+
+```bash
+cp backend/.env.local.example backend/.env.local
+$EDITOR backend/.env.local
+```
+
+The example file lists the three keys you typically separate:
+
+| Override        | Why                                                              |
+|-----------------|------------------------------------------------------------------|
+| `DATABASE_URL`  | Point at a separate dev database (e.g. `regato_dev`)             |
+| `S3_BUCKET`     | Point at a separate dev bucket (e.g. `regato-dev`)               |
+| `DATA_DIR`      | Local filesystem path so jobs don't write into prod's data dir   |
+
+Everything else — `OPENAI_API_KEY`, `GOOGLE_CLIENT_ID/SECRET`,
+`SESSION_SECRET_KEY`, `ADMIN_EMAIL`, Whisper/OpenAI tuning — is inherited
+from `backend/.env`. Add overrides for any of those only if you want them
+to differ locally.
+
+**How it works:** `start.sh` sources `.env.local` with `set -a` so each key
+becomes a process env var. pydantic-settings reads env vars at higher
+priority than `.env`, so no code changes are needed — and `backend/.env`
+stays untouched as the prod reference.
+
+### One-time prerequisites for a separate dev stack
+
+- Create the dev database on TrueNAS Postgres (`CREATE DATABASE regato_dev;`).
+- Create the dev bucket on Garage (`garage bucket create regato-dev`, then
+  grant access to your existing keys).
+- In Google Cloud Console, add `http://localhost:8000/api/auth/callback`
+  to the OAuth client's Authorized redirect URIs — otherwise local sign-in
+  fails with `redirect_uri_mismatch`.
+
+`backend/.env.local` and `backend/data-dev/` are gitignored, so secrets
+and local artifacts stay off the remote.
+
 ## How It Works
 
 ```
