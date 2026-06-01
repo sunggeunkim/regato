@@ -8,6 +8,28 @@ logger = logging.getLogger(__name__)
 _use_nvenc: bool | None = None
 
 
+def run_ffmpeg(
+    args: list[str],
+    *,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess:
+    """Execute an ffmpeg/ffprobe argv — the single execution seam for command builders.
+
+    Output is captured so that on a non-zero exit the stderr is surfaced in the
+    raised ``RuntimeError``, giving callers one consistent, diagnosable failure
+    mode instead of a bare ``CalledProcessError`` per call site.
+    """
+    try:
+        return subprocess.run(args, check=True, capture_output=True, timeout=timeout)
+    except subprocess.CalledProcessError as e:
+        stderr = e.stderr
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        raise RuntimeError(
+            f"ffmpeg command failed (exit {e.returncode}): {(stderr or '')[-2000:]}"
+        ) from e
+
+
 def detect_nvenc() -> bool:
     """Check if h264_nvenc encoder is available in ffmpeg."""
     try:
