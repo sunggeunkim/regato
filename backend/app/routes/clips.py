@@ -30,7 +30,12 @@ from app.job_repository import create_job, get_job, update_job
 from app.models import ClipOut, Word
 from app.services import captioner, exporter, merger, subtitle_generator
 from app.services import storage_keys
-from app.services.clip_renderer import RenderRequest, default_render_deps, render_clip
+from app.services.clip_renderer import (
+    RenderRequest,
+    default_render_deps,
+    export_video,
+    render_clip,
+)
 from app.services.storage import get_storage_backend
 from app.worker import run_in_thread
 
@@ -301,14 +306,19 @@ async def _run_merge_pipeline(
             await db.commit()
         event_bus.publish(job_id, "progress", {"percent": 10, "message": "Collecting source clips..."})
 
-        # Collect clip file paths (use the captioned version for best quality)
+        # Collect clip file paths (prefer captioned, fall back to cropped, then
+        # the raw extracted clip). Keys come from the storage-keys builders.
         clip_paths = []
         for source_job_id, clip_index in clip_records:
             clip_name = f"clip_{clip_index + 1:03d}"
-            # Prefer captioned, fall back to cropped, fall back to raw clip
-            for suffix in ["_captioned.mp4", "_cropped.mp4", ".mp4"]:
+            candidates = [
+                ("_captioned.mp4", storage_keys.clip_captioned(source_job_id, clip_name)),
+                ("_cropped.mp4", storage_keys.clip_cropped(source_job_id, clip_name)),
+                (".mp4", storage_keys.clip_extracted(source_job_id, clip_name)),
+            ]
+            for suffix, key in candidates:
                 candidate = settings.data_dir / "jobs" / source_job_id / "clips" / f"{clip_name}{suffix}"
-                get_storage_backend().download(f"jobs/{source_job_id}/clips/{clip_name}{suffix}", candidate)
+                get_storage_backend().download(key, candidate)
                 if candidate.exists():
                     clip_paths.append(candidate)
                     break
@@ -336,21 +346,15 @@ async def _run_merge_pipeline(
             await db.commit()
         event_bus.publish(job_id, "progress", {"percent": 60, "message": "Exporting for platforms..."})
 
-        exports_data = []
-        for platform in platforms:
-            export_filename = f"merged_{platform}.mp4"
-            export_path = job_dir / "clips" / export_filename
-            await run_in_thread(
-                exporter.export_for_platform, merged_path, platform, export_path
-            )
-            file_size = export_path.stat().st_size if export_path.exists() else 0
-            get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
-            exports_data.append({
-                "platform": platform,
-                "filename": export_filename,
-                "file_size_bytes": file_size,
-                "download_url": f"/api/clips/{job_id}/{export_filename}",
-            })
+        # Export per platform + build export records via the shared rendering tail.
+        exports_data = await export_video(
+            default_render_deps(),
+            job_id=job_id,
+            name="merged",
+            clips_dir=job_dir / "clips",
+            source_video=merged_path,
+            platforms=platforms,
+        )
 
         # Calculate total duration from merged file
         total_duration = 0
