@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import tenant_scope
 from app.auth import can_access_project, can_write_project, require_approved
 from app.database import get_db
 from app.db_models import JobRecord, Project, TenantMembership, User
@@ -39,36 +40,21 @@ async def list_projects(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    if scope == "all":
-        # Return all accessible projects (personal + all tenants user belongs to)
-        tenant_ids_result = await db.execute(
-            select(TenantMembership.tenant_id).where(TenantMembership.user_id == user.id)
-        )
-        tenant_ids = [r for r in tenant_ids_result.scalars().all()]
+    # Tenants the user belongs to, fed to the shared tenant-scope seam which owns
+    # the personal / by-tenant / scope=all visibility rule.
+    member_ids_result = await db.execute(
+        select(TenantMembership.tenant_id).where(TenantMembership.user_id == user.id)
+    )
+    member_tenant_ids = list(member_ids_result.scalars().all())
 
-        conditions = [Project.user_id == user.id]
-        if tenant_ids:
-            conditions.append(Project.tenant_id.in_(tenant_ids))
-
-        query = select(Project).where(or_(*conditions))
-    elif tenant_id:
-        # Show only projects belonging to this tenant (user must be a member)
-        role = await db.execute(
-            select(TenantMembership.role).where(
-                TenantMembership.tenant_id == tenant_id,
-                TenantMembership.user_id == user.id,
-            )
-        )
-        if role.scalar_one_or_none() is None and user.role != "admin":
-            return {"projects": []}
-
-        query = select(Project).where(Project.tenant_id == tenant_id)
-    else:
-        # Personal mode: show only user's own projects with no tenant
-        query = select(Project).where(
-            Project.user_id == user.id,
-            Project.tenant_id.is_(None),
-        )
+    visibility = tenant_scope.visible_projects(
+        user.id,
+        is_admin=user.role == "admin",
+        scope=scope,
+        tenant_id=tenant_id,
+        member_tenant_ids=member_tenant_ids,
+    )
+    query = select(Project).where(visibility)
 
     result = await db.execute(query.order_by(Project.created_at.desc()))
     projects = result.scalars().all()
