@@ -1,9 +1,8 @@
 import re
-import subprocess
 from pathlib import Path
 
 from app.models import Word
-from app.services.ffmpeg_utils import video_encode_args
+from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args
 
 
 def _pick_font() -> str:
@@ -93,13 +92,18 @@ POSITION_MAP = {
 }
 
 
-def _generate_ass_file(
+def build_ass(
     words: list[Word],
     video_width: int = 1080,
     video_height: int = 1920,
     caption_style: dict | None = None,
 ) -> str:
-    """Generate ASS subtitle file with word-level karaoke-style highlighting."""
+    """Build the ASS subtitle document for word-level karaoke-style captions.
+
+    Pure given an explicit ``font_family`` — only the ``"auto"`` font path probes
+    ``fc-list`` (and gracefully falls back to Arial). This is the unit-test surface
+    for caption rendering: karaoke/pop/none animations, colours, outline, position.
+    """
     style = caption_style or {}
 
     # Font
@@ -209,6 +213,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(events)
 
 
+def build_caption_command(video_path: Path, ass_path: Path, output_path: Path) -> list[str]:
+    """Build the ffmpeg argv that burns an ASS subtitle file into the video."""
+    return [
+        "ffmpeg", "-y", "-i", str(video_path),
+        "-vf", f"ass={ass_path}",
+        *video_encode_args(),
+        "-c:a", "copy",
+        str(output_path),
+    ]
+
+
 def burn_captions(
     video_path: Path,
     words: list[Word],
@@ -217,26 +232,11 @@ def burn_captions(
 ) -> Path:
     """Burn word-level captions into the video using ASS subtitles."""
     if not words:
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)],
-            check=True,
-            capture_output=True,
-        )
+        run_ffmpeg(["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)])
         return output_path
 
     ass_path = output_path.with_suffix(".ass")
-    ass_content = _generate_ass_file(words, caption_style=caption_style)
-    ass_path.write_text(ass_content, encoding="utf-8")
+    ass_path.write_text(build_ass(words, caption_style=caption_style), encoding="utf-8")
 
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-i", str(video_path),
-            "-vf", f"ass={ass_path}",
-            *video_encode_args(),
-            "-c:a", "copy",
-            str(output_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    run_ffmpeg(build_caption_command(video_path, ass_path, output_path))
     return output_path
