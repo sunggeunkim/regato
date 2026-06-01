@@ -149,9 +149,9 @@ def _mock_extract_frame(source_path, t, output_path):
 # Patches for all pipeline services. Storage operations are no-ops in test
 # mode (storage_backend=local), so the storage layer doesn't need patching.
 _service_patches = {
-    "app.routes.clips.extractor.extract_clip": _mock_extract_clip,
-    "app.routes.clips.cropper.crop_to_vertical": _mock_crop_to_vertical,
-    "app.routes.clips.exporter.export_for_platform": _mock_export_for_platform,
+    "app.services.extractor.extract_clip": _mock_extract_clip,
+    "app.services.cropper.crop_to_vertical": _mock_crop_to_vertical,
+    "app.services.exporter.export_for_platform": _mock_export_for_platform,
 }
 
 
@@ -767,9 +767,9 @@ async def test_trim_only_includes_words_in_range(user_client, db):
     _make_source_video("tw-job-1")
     _make_transcript("tw-job-1")
 
-    with patch("app.routes.clips.extractor.extract_clip", side_effect=_mock_extract_clip), \
-         patch("app.routes.clips.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
-         patch("app.routes.clips.exporter.export_for_platform", side_effect=_mock_export_for_platform):
+    with patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip), \
+         patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
+         patch("app.services.exporter.export_for_platform", side_effect=_mock_export_for_platform):
 
         res = await user_client.post(
             "/api/clips/tw-clip-1/trim",
