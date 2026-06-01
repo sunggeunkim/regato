@@ -5,9 +5,10 @@ from sqlalchemy import or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app import tenant_scope
 from app.auth import require_approved
 from app.database import get_db
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project, User, job_tags
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User, job_tags
 
 router = APIRouter()
 
@@ -27,14 +28,9 @@ async def search_clips(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Base query: clips from completed jobs owned by user OR shared in tenant
-    ownership_conditions = [JobRecord.user_id == user.id]
-    if user.active_tenant_id:
-        tenant_project_ids_q = select(Project.id).where(Project.tenant_id == user.active_tenant_id)
-        ownership_conditions.append(
-            (JobRecord.shared_with_tenant == True) & JobRecord.project_id.in_(tenant_project_ids_q)
-        )
-    ownership_filter = or_(*ownership_conditions)
+    # Clips from completed jobs the user may see in their library (own jobs, plus
+    # jobs shared with the active tenant) — via the shared tenant-scope seam.
+    ownership_filter = tenant_scope.library_clips(user.id, user.active_tenant_id)
 
     query = (
         select(ClipRecord)

@@ -1,8 +1,9 @@
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project, Tag, TenantMembership, job_tags, PipelineMetric
+from app import tenant_scope
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
 
 
 async def create_job(
@@ -82,19 +83,8 @@ async def list_user_jobs(
         selectinload(JobRecord.user),  # Load creator info
     ]
 
-    # Scope jobs to the active tenant context
-    if active_tenant_id:
-        tenant_project_ids_q = select(Project.id).where(Project.tenant_id == active_tenant_id)
-        # All jobs in this tenant's projects (visible to all tenant members)
-        base_filter = JobRecord.project_id.in_(tenant_project_ids_q)
-    else:
-        # Personal mode: own jobs in personal projects (no tenant) or with no project
-        personal_project_ids_q = select(Project.id).where(
-            Project.user_id == user_id, Project.tenant_id.is_(None)
-        )
-        base_filter = (JobRecord.user_id == user_id) & (
-            JobRecord.project_id.is_(None) | JobRecord.project_id.in_(personal_project_ids_q)
-        )
+    # Scope jobs to the active tenant context via the shared tenant-scope seam
+    base_filter = tenant_scope.visible_jobs(user_id, active_tenant_id)
 
     query = select(JobRecord).options(*eager).where(base_filter)
     count_query = select(func.count(JobRecord.id)).where(base_filter)
