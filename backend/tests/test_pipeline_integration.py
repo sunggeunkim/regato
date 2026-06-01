@@ -1,0 +1,288 @@
+"""End-to-end pipeline test using fake services.
+
+This is the "integration test that catches wiring bugs unit tests can't"
+mentioned in the Stage-seam refactor. It assembles the real pipeline
+(run_pipeline + all stages + ProgressReporter) against fake collaborators that
+do not touch ffmpeg, Whisper, OpenAI, or remote storage. It proves the wiring:
+that download → transcribe → analyze → process-clips runs in order, that the
+job record reaches status="complete", that progress events flow, and that
+clip + export records persist."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import pytest_asyncio
+
+from app.event_bus import event_bus
+from app.job_repository import create_job, get_job
+from app.models import ClipSuggestion, Transcript, TranscriptSegment, Word
+from app.services.pipeline import PipelineDeps, request_cancel, run_pipeline
+
+
+# ---- fakes ----
+
+class FakeDownloader:
+    """Touches the output path to simulate a successful download."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def download_video(self, url: str, output_path: Path, job_id: str):
+        self.calls.append((url, output_path, job_id))
+        output_path.write_bytes(b"fake-video-bytes")
+        return output_path, "Fake Title", len(b"fake-video-bytes")
+
+
+class FakeTranscriber:
+    """Returns a small transcript with two words covering a known range."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:
+        self.calls.append((video_path, job_dir))
+        words = [
+            Word(start=0.0, end=1.0, text="Hello"),
+            Word(start=1.0, end=2.0, text="world"),
+        ]
+        seg = TranscriptSegment(start=0.0, end=2.0, text="Hello world", words=words)
+        return Transcript(duration=2.0, segments=[seg], language="en")
+
+
+class FakeAnalyzer:
+    """Returns two fixed clip suggestions for any transcript."""
+
+    def __init__(self):
+        self.analyze_transcript_calls: list[tuple] = []
+
+    def analyze_transcript(self, transcript, system_prompt, min_dur, max_dur, user_prompt):
+        self.analyze_transcript_calls.append(
+            (transcript, system_prompt, min_dur, max_dur, user_prompt)
+        )
+        return [
+            ClipSuggestion(
+                start_time=0.0,
+                end_time=1.0,
+                title="First Clip",
+                description="One",
+                virality_score=8,
+                reasoning="Snappy",
+            ),
+            ClipSuggestion(
+                start_time=1.0,
+                end_time=2.0,
+                title="Second Clip",
+                description="Two",
+                virality_score=6,
+                reasoning="Punchy",
+            ),
+        ]
+
+
+class FakeFfmpegService:
+    """Stands in for extractor / cropper / captioner / exporter.
+
+    Each call records its arguments and touches the output path so subsequent
+    pipeline stages see the file exists (`stat().st_size` is read by the
+    export step)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.calls: list[tuple] = []
+
+    def _touch(self, path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.name.encode())
+        return path
+
+    def extract_clip(self, source, start, end, output, padding=0.5):
+        self.calls.append(("extract", source, start, end, output))
+        return self._touch(output)
+
+    def crop_to_vertical(self, input_path, output_path):
+        self.calls.append(("crop", input_path, output_path))
+        return self._touch(output_path)
+
+    def burn_captions(self, video_path, words, output_path, caption_style):
+        self.calls.append(("caption", video_path, len(words), output_path))
+        return self._touch(output_path)
+
+    def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        self.calls.append(("export", input_path, platform, output_path, max_duration))
+        return self._touch(output_path)
+
+
+async def _run_in_thread(func, *args):
+    """Synchronous shim for run_in_thread: just call the function inline."""
+    return func(*args)
+
+
+# ---- fixtures ----
+
+@pytest_asyncio.fixture
+async def pipeline_user(db):
+    from app.db_models import User
+
+    user = User(
+        id="pipe-user",
+        email="pipe@test.com",
+        name="Pipe User",
+        google_id="google-pipe",
+        role="approved",
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]:
+    """Build a PipelineDeps wired to fakes plus a dict of the fakes for
+    assertions."""
+    from app.services.storage import get_storage_backend
+
+    fakes = {
+        "downloader": FakeDownloader(),
+        "transcriber": FakeTranscriber(),
+        "analyzer": FakeAnalyzer(),
+        "extractor": FakeFfmpegService("extractor"),
+        "cropper": FakeFfmpegService("cropper"),
+        "captioner": FakeFfmpegService("captioner"),
+        "exporter": FakeFfmpegService("exporter"),
+    }
+    deps = PipelineDeps(
+        downloader=fakes["downloader"],
+        transcriber=fakes["transcriber"],
+        analyzer=fakes["analyzer"],
+        extractor=fakes["extractor"],
+        cropper=fakes["cropper"],
+        captioner=fakes["captioner"],
+        audio_mixer=SimpleNamespace(),
+        overlay=SimpleNamespace(),
+        exporter=fakes["exporter"],
+        merger=SimpleNamespace(),
+        run_in_thread=_run_in_thread,
+        run_transcription_in_thread=_run_in_thread,
+        storage_backend_factory=get_storage_backend,
+        session_maker=session_maker,
+        publish=event_bus.publish,
+        data_dir=tmp_path,
+    )
+    return deps, fakes
+
+
+def _drain(queue) -> list[dict]:
+    """Pull every event currently queued without blocking."""
+    items = []
+    while not queue.empty():
+        items.append(queue.get_nowait())
+    return items
+
+
+# ---- the test ----
+
+@pytest.mark.asyncio
+async def test_run_pipeline_runs_end_to_end_with_fake_services(
+    db, pipeline_user, tmp_path
+):
+    """The assembled pipeline downloads, transcribes, analyzes, processes
+    clips for each suggestion + platform, persists clip records, and finishes
+    in status=complete."""
+    from tests.conftest import TestSessionLocal
+
+    job_id = "pipe-job-1"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=pipeline_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram,tiktok",
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+
+    queue = event_bus.subscribe(job_id)
+    try:
+        await run_pipeline(job_id, "https://example.com/v", deps=deps)
+    finally:
+        event_bus.unsubscribe(job_id, queue)
+
+    loaded_early = await get_job(db, job_id)
+    assert loaded_early.status == "complete", f"pipeline failed: {loaded_early.error}"
+
+    # Each fake service was called at least once.
+    assert len(fakes["downloader"].calls) == 1
+    assert len(fakes["transcriber"].calls) == 1
+    assert len(fakes["analyzer"].analyze_transcript_calls) == 1
+    # Two suggestions × {extract, crop, caption} = 6 ffmpeg-ish per-segment calls
+    assert len(fakes["extractor"].calls) == 2
+    assert len(fakes["cropper"].calls) == 2
+    assert len(fakes["captioner"].calls) == 2
+    # Two suggestions × two platforms = 4 platform exports
+    assert len(fakes["exporter"].calls) == 4
+
+    # The job record reflects a successful run with both clips persisted.
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete"
+    assert loaded.progress_percent == 100
+    assert loaded.finished_at is not None
+    assert len(loaded.clips) == 2
+    titles = sorted(c.title for c in loaded.clips)
+    assert titles == ["First Clip", "Second Clip"]
+    # Each clip has one export per requested platform.
+    for clip in loaded.clips:
+        exported_platforms = sorted(e.platform for e in clip.exports)
+        assert exported_platforms == ["instagram", "tiktok"]
+
+    # The event stream emitted a final "complete" with the clip count.
+    events = _drain(queue)
+    completes = [e for e in events if e["event"] == "complete"]
+    assert len(completes) == 1
+    assert completes[0]["data"] == {"total_clips": 2}
+    # Progress events fired at least once (we don't pin the exact count — that
+    # would couple the test to stage internals).
+    assert any(e["event"] == "progress" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_cancels_between_clips(db, pipeline_user, tmp_path):
+    """Requesting cancellation while clip N is processing halts the loop
+    before clip N+1 starts. The completed clip stays persisted; remaining
+    clips never reach the extractor."""
+    from tests.conftest import TestSessionLocal
+
+    job_id = "pipe-cancel-1"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=pipeline_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram,tiktok",
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+
+    # Request cancellation after the first clip's two platform exports finish.
+    # The next iteration of the per-clip loop must observe it before running.
+    original_export = fakes["exporter"].export_for_platform
+
+    def export_then_maybe_cancel(input_path, platform, output_path, max_duration=None):
+        result = original_export(input_path, platform, output_path, max_duration)
+        if len(fakes["exporter"].calls) == 2:
+            request_cancel(job_id)
+        return result
+
+    fakes["exporter"].export_for_platform = export_then_maybe_cancel
+
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "cancelled"
+    assert loaded.error == "Cancelled by user"
+    # Only the first clip persisted; the second never started.
+    assert len(loaded.clips) == 1
+    assert len(fakes["extractor"].calls) == 1
