@@ -27,7 +27,7 @@ from app.clip_repository import (
 )
 from app.db_models import User
 from app.job_repository import create_job, get_job, update_job
-from app.models import Word
+from app.models import ClipOut, Word
 from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
@@ -87,27 +87,7 @@ async def get_clips(
 
     return {
         "clips": [
-            {
-                "id": c.id,
-                "index": c.index,
-                "title": c.title,
-                "description": c.description,
-                "start_time": c.start_time,
-                "end_time": c.end_time,
-                "duration": c.duration,
-                "virality_score": c.virality_score,
-                "reasoning": c.reasoning,
-                "preview_url": c.preview_url,
-                "exports": [
-                    {
-                        "platform": e.platform,
-                        "filename": e.filename,
-                        "file_size_bytes": e.file_size_bytes,
-                        "download_url": e.download_url,
-                    }
-                    for e in c.exports
-                ],
-            }
+            ClipOut.from_record(c)
             for c in sorted(job.clips, key=lambda x: x.index)
         ]
     }

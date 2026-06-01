@@ -15,6 +15,7 @@ from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import create_job, get_job, list_user_jobs, update_job
+from app.models import JobOut
 from app.services.pipeline import request_cancel
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
@@ -37,74 +38,6 @@ def generate_version_title(original_title: str, new_version: int) -> str:
     # Strip copy prefix
     base_title = re.sub(r'^Copy\s*(\d+)?\s*-\s*', '', base_title)
     return f"v{new_version} - {base_title.strip()}"
-
-
-def _job_to_dict(job):
-    return {
-        "id": job.id,
-        "title": job.title,
-        "status": job.status,
-        "created_at": job.created_at.isoformat(),
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-        "created_by": {
-            "id": job.user.id,
-            "name": job.user.name,
-            "email": job.user.email,
-        } if job.user else None,
-        "source_type": job.source_type,
-        "source_url": job.source_url,
-        "source_filename": job.source_filename,
-        "progress_percent": job.progress_percent,
-        "progress_message": job.progress_message,
-        "error": job.error,
-        "platforms": job.platforms.split(",") if job.platforms else [],
-        "mode": getattr(job, "mode", None) or "ai",
-        "prompt_version": {
-            "id": job.prompt_version.id,
-            "version": job.prompt_version.version,
-            "min_clip_duration": job.prompt_version.min_clip_duration,
-            "max_clip_duration": job.prompt_version.max_clip_duration,
-        } if getattr(job, "prompt_version", None) else None,
-        "manual_segments": json.loads(job.manual_segments) if getattr(job, "manual_segments", None) else None,
-        "user_prompt": getattr(job, "user_prompt", None),
-        "scene_data": json.loads(job.scene_data) if getattr(job, "scene_data", None) else None,
-        "caption_style": json.loads(job.caption_style) if getattr(job, "caption_style", None) else None,
-        "audio_config": json.loads(job.audio_config) if getattr(job, "audio_config", None) else None,
-        "overlay_config": json.loads(job.overlay_config) if getattr(job, "overlay_config", None) else None,
-        "story_config": json.loads(job.story_config) if getattr(job, "story_config", None) else None,
-        "title_prefix": getattr(job, "title_prefix", None),
-        "shared_with_tenant": getattr(job, "shared_with_tenant", False),
-        "project": {
-            "id": job.project.id,
-            "name": job.project.name,
-        } if job.project else None,
-        "tags": [{"id": t.id, "name": t.name, "color": t.color} for t in job.tags],
-        "clips": [
-            {
-                "id": c.id,
-                "index": c.index,
-                "title": c.title,
-                "description": c.description,
-                "start_time": c.start_time,
-                "end_time": c.end_time,
-                "duration": c.duration,
-                "virality_score": c.virality_score,
-                "reasoning": c.reasoning,
-                "preview_url": c.preview_url,
-                "exports": [
-                    {
-                        "platform": e.platform,
-                        "filename": e.filename,
-                        "file_size_bytes": e.file_size_bytes,
-                        "download_url": e.download_url,
-                    }
-                    for e in c.exports
-                ],
-            }
-            for c in sorted(job.clips, key=lambda x: x.index)
-        ],
-    }
 
 
 @router.post("/jobs")
@@ -693,7 +626,7 @@ async def update_job_endpoint(
 
     await db.commit()
     job = await get_job(db, job_id)
-    return _job_to_dict(job)
+    return JobOut.from_record(job)
 
 
 @router.delete("/jobs/{job_id}")
@@ -729,7 +662,7 @@ async def get_job_endpoint(
     job = await get_job(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
-    return _job_to_dict(job)
+    return JobOut.from_record(job)
 
 
 @router.get("/jobs/{job_id}/events")
@@ -1100,7 +1033,7 @@ async def list_jobs(
         active_tenant_id=user.active_tenant_id,
     )
     return {
-        "jobs": [_job_to_dict(j) for j in jobs],
+        "jobs": [JobOut.from_record(j) for j in jobs],
         "total": total,
         "page": page,
         "per_page": per_page,
