@@ -61,6 +61,13 @@ def test_build_ass_position_top_alignment():
     assert ",8,40,40,100,0" in style_line
 
 
+def test_build_ass_auto_font_does_not_raise():
+    # The "auto" font path probes fc-list via subprocess; it must resolve (or fall
+    # back) without raising — guards against a dropped subprocess import.
+    ass = captioner.build_ass(_words(), caption_style={"font_family": "auto"})
+    assert "Style: Default," in ass
+
+
 def test_build_caption_command():
     argv = captioner.build_caption_command("in.mp4", "subs.ass", "out.mp4")
     assert argv[:4] == ["ffmpeg", "-y", "-i", "in.mp4"]

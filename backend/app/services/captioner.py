@@ -1,4 +1,5 @@
 import re
+import subprocess
 from pathlib import Path
 
 from app.models import Word
