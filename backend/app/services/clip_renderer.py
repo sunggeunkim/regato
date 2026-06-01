@@ -1,0 +1,290 @@
+"""The Clip-rendering module — the single home for turning source time ranges
+into a captioned, platform-exported clip.
+
+The sequence (extract → crop → optional caption per segment → optional multi-segment
+merge → optional audio mix → optional intro/outro overlays → export per platform →
+export records) lived inline in the pipeline's per-clip processing and was
+re-implemented across several clip-editing route handlers. It now lives here once.
+
+The module owns threading (``run_in_thread``) and storage-key construction. It does
+NOT own progress reporting or persistence — callers supply an optional ``on_step``
+hook for progress and persist the returned export records themselves.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from sqlalchemy import select
+
+from app.services import storage_keys
+
+OnStep = Callable[[str, str], Awaitable[None]]
+
+
+@dataclass
+class RenderDeps:
+    """Collaborators the renderer needs. ``PipelineDeps`` is structurally a
+    superset, so the pipeline can pass its own deps directly."""
+
+    extractor: Any
+    cropper: Any
+    captioner: Any
+    merger: Any
+    audio_mixer: Any
+    overlay: Any
+    exporter: Any
+    run_in_thread: Callable[..., Awaitable[Any]]
+    storage_backend_factory: Callable[[], Any]
+    session_maker: Any
+    data_dir: Path
+
+
+def default_render_deps() -> RenderDeps:
+    """Production deps wired to the real service modules — for route callers."""
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.services import audio_mixer, captioner, cropper, exporter, extractor, merger, overlay
+    from app.services.storage import get_storage_backend
+    from app.worker import run_in_thread
+
+    return RenderDeps(
+        extractor=extractor,
+        cropper=cropper,
+        captioner=captioner,
+        merger=merger,
+        audio_mixer=audio_mixer,
+        overlay=overlay,
+        exporter=exporter,
+        run_in_thread=run_in_thread,
+        storage_backend_factory=get_storage_backend,
+        session_maker=AsyncSessionLocal,
+        data_dir=settings.data_dir,
+    )
+
+
+@dataclass
+class RenderRequest:
+    job_id: str
+    name: str  # base clip filename stem, e.g. "clip_001"
+    clips_dir: Path
+    source_video: Path
+    segments: list[tuple[float, float]]
+    platforms: list[str]
+    transcript: Any | None = None
+    caption_enabled: bool = True
+    caption_style: dict | None = None
+    audio_config: dict | None = None
+    overlay_config: dict | None = None
+    transition: str = "cut"
+    max_export_duration: float | None = None
+
+
+@dataclass
+class RenderResult:
+    final_video: Path
+    exports: list[dict]
+    preview_url: str
+
+
+async def _noop(step: str, message: str) -> None:
+    return None
+
+
+async def _resolve_audio_track(deps: RenderDeps, track_id: str) -> Path | None:
+    from app.db_models import AudioTrack
+
+    async with deps.session_maker() as db:
+        result = await db.execute(select(AudioTrack).where(AudioTrack.id == track_id))
+        track = result.scalar_one_or_none()
+        if track:
+            local_path = deps.data_dir / "projects" / track.project_id / "audio" / track.filename
+            deps.storage_backend_factory().download(
+                storage_keys.project_audio(track.project_id, track.filename), local_path
+            )
+            return local_path
+    return None
+
+
+async def _resolve_overlay(
+    deps: RenderDeps, overlay_id: str | None, duration: float
+) -> tuple[Path | None, str | None, float]:
+    from app.db_models import Overlay
+
+    if not overlay_id:
+        return None, None, duration
+    async with deps.session_maker() as db:
+        result = await db.execute(select(Overlay).where(Overlay.id == overlay_id))
+        ov = result.scalar_one_or_none()
+        if ov:
+            path = deps.data_dir / "projects" / ov.project_id / "overlays" / ov.filename
+            deps.storage_backend_factory().download(
+                storage_keys.project_overlay(ov.project_id, ov.filename), path
+            )
+            return path, ov.media_type, (ov.duration if ov.media_type == "video" else duration)
+    return None, None, duration
+
+
+async def export_video(
+    deps: RenderDeps,
+    *,
+    job_id: str,
+    name: str,
+    clips_dir: Path,
+    source_video: Path,
+    platforms: list[str],
+    max_export_duration: float | None = None,
+    on_step: OnStep | None = None,
+) -> list[dict]:
+    """Export a finished video for each platform, upload it, and return the
+    export-record dicts. The shared tail used by ``render_clip`` and by merge."""
+    step = on_step or _noop
+    await step("export_start", "Starting export...")
+
+    exports: list[dict] = []
+    for platform in platforms:
+        await step("export", f"Exporting for {platform}...")
+        filename = f"{name}_{platform}.mp4"
+        export_path = clips_dir / filename
+        args = [deps.exporter.export_for_platform, source_video, platform, export_path]
+        if max_export_duration is not None:
+            args.append(max_export_duration)
+        await deps.run_in_thread(*args)
+        file_size = export_path.stat().st_size if export_path.exists() else 0
+        deps.storage_backend_factory().upload(
+            export_path, storage_keys.clip_export(job_id, filename)
+        )
+        exports.append(
+            {
+                "platform": platform,
+                "filename": filename,
+                "file_size_bytes": file_size,
+                "download_url": f"/api/clips/{job_id}/{filename}",
+            }
+        )
+    return exports
+
+
+async def render_clip(
+    deps: RenderDeps, request: RenderRequest, *, on_step: OnStep | None = None
+) -> RenderResult:
+    """Render one clip from its source segments and export it per platform.
+
+    Single-segment clips skip the merge step; multi-segment (story) clips stitch
+    their captioned segments together. Caption/audio/overlay are applied only when
+    requested. Returns the final video, the per-platform export records, and the
+    preview URL.
+    """
+    step = on_step or _noop
+    multi_segment = len(request.segments) > 1
+
+    # Step A: extract + crop + optional caption, per segment
+    segment_outputs: list[Path] = []
+    for seg_idx, (seg_start, seg_end) in enumerate(request.segments):
+        seg_suffix = f"_seg{seg_idx:02d}" if multi_segment else ""
+        seg_name = f"{request.name}{seg_suffix}"
+
+        await step("extract", f"Extracting segment {seg_idx + 1}...")
+        raw_path = request.clips_dir / f"{seg_name}_raw.mp4"
+        await deps.run_in_thread(
+            deps.extractor.extract_clip, request.source_video, seg_start, seg_end, raw_path
+        )
+
+        await step("crop", f"Cropping segment {seg_idx + 1}...")
+        cropped_path = request.clips_dir / f"{seg_name}_cropped.mp4"
+        await deps.run_in_thread(deps.cropper.crop_to_vertical, raw_path, cropped_path)
+        if not multi_segment:
+            deps.storage_backend_factory().upload(
+                cropped_path, storage_keys.clip_cropped(request.job_id, request.name)
+            )
+
+        if request.caption_enabled and request.transcript is not None:
+            await step("caption", f"Captioning segment {seg_idx + 1}...")
+            words = request.transcript.get_words_in_range(seg_start, seg_end)
+            captioned_path = request.clips_dir / f"{seg_name}_captioned.mp4"
+            await deps.run_in_thread(
+                deps.captioner.burn_captions,
+                cropped_path,
+                words,
+                captioned_path,
+                request.caption_style,
+            )
+            segment_outputs.append(captioned_path)
+        else:
+            await step("caption_skipped", "Skipping caption burn-in...")
+            segment_outputs.append(cropped_path)
+
+    # Step B: merge multi-segment, else use the single output
+    if multi_segment:
+        await step("merging", f"Merging {len(segment_outputs)} segments...")
+        merged_path = request.clips_dir / f"{request.name}_merged.mp4"
+        await deps.run_in_thread(
+            deps.merger.merge_clips, segment_outputs, merged_path, request.transition or "cut"
+        )
+        final_video = merged_path
+    else:
+        final_video = segment_outputs[0]
+
+    deps.storage_backend_factory().upload(
+        final_video, storage_keys.clip_captioned(request.job_id, request.name)
+    )
+
+    # Step C: optional background-music mix
+    if request.audio_config and request.audio_config.get("audio_track_id"):
+        audio_track_path = await _resolve_audio_track(deps, request.audio_config["audio_track_id"])
+        if audio_track_path and audio_track_path.exists():
+            await step("mixing", "Adding background music...")
+            mixed_path = request.clips_dir / f"{request.name}_mixed.mp4"
+            await deps.run_in_thread(
+                deps.audio_mixer.mix_audio,
+                final_video,
+                audio_track_path,
+                mixed_path,
+                request.audio_config.get("volume", 0.15),
+                request.audio_config.get("fade_in_seconds", 1.0),
+                request.audio_config.get("fade_out_seconds", 1.0),
+            )
+            final_video = mixed_path
+
+    # Step D: optional intro/outro overlays
+    if request.overlay_config:
+        intro_path, intro_media, intro_dur = await _resolve_overlay(
+            deps,
+            request.overlay_config.get("intro_overlay_id"),
+            request.overlay_config.get("intro_duration", 2.0),
+        )
+        outro_path, outro_media, outro_dur = await _resolve_overlay(
+            deps,
+            request.overlay_config.get("outro_overlay_id"),
+            request.overlay_config.get("outro_duration", 3.0),
+        )
+        if intro_path or outro_path:
+            await step("overlays", "Adding intro/outro...")
+            overlaid_path = request.clips_dir / f"{request.name}_overlaid.mp4"
+            await deps.run_in_thread(
+                deps.overlay.apply_overlays,
+                final_video,
+                overlaid_path,
+                intro_path,
+                intro_media,
+                intro_dur,
+                outro_path,
+                outro_media,
+                outro_dur,
+            )
+            final_video = overlaid_path
+
+    # Step E: export per platform (shared tail)
+    exports = await export_video(
+        deps,
+        job_id=request.job_id,
+        name=request.name,
+        clips_dir=request.clips_dir,
+        source_video=final_video,
+        platforms=request.platforms,
+        max_export_duration=request.max_export_duration,
+        on_step=step,
+    )
+
+    preview_url = f"/api/clips/{request.job_id}/{request.name}_captioned.mp4"
+    return RenderResult(final_video=final_video, exports=exports, preview_url=preview_url)
