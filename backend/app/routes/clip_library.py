@@ -1,14 +1,10 @@
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app import tenant_scope
+from app import clip_repository
 from app.auth import require_approved
 from app.database import get_db
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User, job_tags
+from app.db_models import User
 
 router = APIRouter()
 
@@ -28,101 +24,21 @@ async def search_clips(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    # Clips from completed jobs the user may see in their library (own jobs, plus
-    # jobs shared with the active tenant) — via the shared tenant-scope seam.
-    ownership_filter = tenant_scope.library_clips(user.id, user.active_tenant_id)
-
-    query = (
-        select(ClipRecord)
-        .join(JobRecord)
-        .options(
-            selectinload(ClipRecord.exports),
-            selectinload(ClipRecord.job).selectinload(JobRecord.project),
-            selectinload(ClipRecord.job).selectinload(JobRecord.tags),
-        )
-        .where(ownership_filter)
-        .where(JobRecord.status == "complete")
+    clips, total = await clip_repository.search_clips(
+        db,
+        user_id=user.id,
+        active_tenant_id=user.active_tenant_id,
+        search=search,
+        project_id=project_id,
+        tag_id=tag_id,
+        platform=platform,
+        date_from=date_from,
+        date_to=date_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=page,
+        per_page=per_page,
     )
-    count_query = (
-        select(func.count(ClipRecord.id))
-        .join(JobRecord)
-        .where(ownership_filter)
-        .where(JobRecord.status == "complete")
-    )
-
-    # Search filter
-    if search:
-        search_filter = or_(
-            ClipRecord.title.ilike(f"%{search}%"),
-            ClipRecord.description.ilike(f"%{search}%"),
-        )
-        query = query.where(search_filter)
-        count_query = count_query.where(search_filter)
-
-    # Project filter
-    if project_id:
-        query = query.where(JobRecord.project_id == project_id)
-        count_query = count_query.where(JobRecord.project_id == project_id)
-
-    # Tag filter
-    if tag_id:
-        query = query.join(job_tags, JobRecord.id == job_tags.c.job_id).where(
-            job_tags.c.tag_id == tag_id
-        )
-        count_query = count_query.join(job_tags, JobRecord.id == job_tags.c.job_id).where(
-            job_tags.c.tag_id == tag_id
-        )
-
-    # Platform filter
-    if platform:
-        query = query.where(
-            ClipRecord.id.in_(
-                select(ClipExportRecord.clip_id).where(ClipExportRecord.platform == platform)
-            )
-        )
-        count_query = count_query.where(
-            ClipRecord.id.in_(
-                select(ClipExportRecord.clip_id).where(ClipExportRecord.platform == platform)
-            )
-        )
-
-    # Date range
-    if date_from:
-        try:
-            dt = datetime.fromisoformat(date_from)
-            query = query.where(ClipRecord.created_at >= dt)
-            count_query = count_query.where(ClipRecord.created_at >= dt)
-        except ValueError:
-            pass
-    if date_to:
-        try:
-            dt = datetime.fromisoformat(date_to)
-            query = query.where(ClipRecord.created_at <= dt)
-            count_query = count_query.where(ClipRecord.created_at <= dt)
-        except ValueError:
-            pass
-
-    # Sort
-    sort_column = {
-        "date": ClipRecord.created_at,
-        "virality": ClipRecord.virality_score,
-        "duration": ClipRecord.duration,
-    }.get(sort_by, ClipRecord.created_at)
-
-    if sort_order == "asc":
-        query = query.order_by(sort_column.asc())
-    else:
-        query = query.order_by(sort_column.desc())
-
-    # Count
-    total_result = await db.execute(count_query)
-    total = total_result.scalar() or 0
-
-    # Paginate
-    query = query.offset((page - 1) * per_page).limit(per_page)
-
-    result = await db.execute(query)
-    clips = result.scalars().unique().all()
 
     return {
         "clips": [

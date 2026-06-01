@@ -13,7 +13,8 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
-from app.job_repository import clear_clips, create_job, get_job, list_user_jobs, update_job
+from app.clip_repository import clear_clips
+from app.job_repository import create_job, get_job, list_user_jobs, update_job
 from app.services.pipeline import request_cancel
 from app.services import storage_keys
 from app.services.storage import get_storage_backend

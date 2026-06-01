@@ -641,7 +641,7 @@ class ProcessClipsStage:
         base_progress: int,
     ) -> None:
         reporter = ctx.reporter
-        from app.job_repository import add_clip
+        from app.clip_repository import add_clip
         from app.services import storage_keys
 
         deps = ctx.deps

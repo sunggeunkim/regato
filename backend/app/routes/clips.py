@@ -18,8 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
-from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
+from app.clip_repository import (
+    add_clip,
+    delete_clip,
+    get_clip,
+    update_clip,
+    upsert_clip_export,
+)
+from app.db_models import User
+from app.job_repository import create_job, get_job, update_job
 from app.models import Word
 from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
 from app.services import storage_keys
@@ -187,7 +194,7 @@ async def delete_clips_endpoint(
 
     # Delete from database (CASCADE handles ClipExportRecord)
     for clip in clip_records:
-        await db.delete(clip)
+        await delete_clip(db, clip)
     await db.commit()
 
     # Clean up files for each clip
@@ -497,25 +504,13 @@ async def trim_clip_endpoint(
         file_size = export_path.stat().st_size if export_path.exists() else 0
         get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
-        existing = None
-        for e in clip.exports:
-            if e.platform == platform:
-                existing = e
-                break
-
-        if existing:
-            existing.filename = export_filename
-            existing.file_size_bytes = file_size
-            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
-        else:
-            new_export = ClipExportRecord(
-                clip_id=clip_id,
-                platform=platform,
-                filename=export_filename,
-                file_size_bytes=file_size,
-                download_url=f"/api/clips/{job_id}/{export_filename}",
-            )
-            db.add(new_export)
+        await upsert_clip_export(
+            db, clip,
+            platform=platform,
+            filename=export_filename,
+            file_size_bytes=file_size,
+            download_url=f"/api/clips/{job_id}/{export_filename}",
+        )
 
         exports.append({
             "platform": platform,
@@ -664,25 +659,13 @@ async def edit_clip_transcript(
         get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         # Update existing export record or create new one
-        existing = None
-        for e in clip.exports:
-            if e.platform == platform:
-                existing = e
-                break
-
-        if existing:
-            existing.filename = export_filename
-            existing.file_size_bytes = file_size
-            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
-        else:
-            new_export = ClipExportRecord(
-                clip_id=clip_id,
-                platform=platform,
-                filename=export_filename,
-                file_size_bytes=file_size,
-                download_url=f"/api/clips/{job_id}/{export_filename}",
-            )
-            db.add(new_export)
+        await upsert_clip_export(
+            db, clip,
+            platform=platform,
+            filename=export_filename,
+            file_size_bytes=file_size,
+            download_url=f"/api/clips/{job_id}/{export_filename}",
+        )
 
         exports.append({
             "platform": platform,
@@ -742,25 +725,13 @@ async def re_caption_clip(
         get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         # Update existing export record or create new one
-        existing = None
-        for e in clip.exports:
-            if e.platform == platform:
-                existing = e
-                break
-
-        if existing:
-            existing.filename = export_filename
-            existing.file_size_bytes = file_size
-            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
-        else:
-            new_export = ClipExportRecord(
-                clip_id=clip_id,
-                platform=platform,
-                filename=export_filename,
-                file_size_bytes=file_size,
-                download_url=f"/api/clips/{job_id}/{export_filename}",
-            )
-            db.add(new_export)
+        await upsert_clip_export(
+            db, clip,
+            platform=platform,
+            filename=export_filename,
+            file_size_bytes=file_size,
+            download_url=f"/api/clips/{job_id}/{export_filename}",
+        )
 
         exports.append({
             "platform": platform,
@@ -936,23 +907,13 @@ async def split_clip_endpoint(
             )
             # Update export records
             for exp_data in exports_data:
-                existing = None
-                for e in clip.exports:
-                    if e.platform == exp_data["platform"]:
-                        existing = e
-                        break
-                if existing:
-                    existing.filename = exp_data["filename"]
-                    existing.file_size_bytes = exp_data["file_size_bytes"]
-                    existing.download_url = exp_data["download_url"]
-                else:
-                    db.add(ClipExportRecord(
-                        clip_id=clip_id,
-                        platform=exp_data["platform"],
-                        filename=exp_data["filename"],
-                        file_size_bytes=exp_data["file_size_bytes"],
-                        download_url=exp_data["download_url"],
-                    ))
+                await upsert_clip_export(
+                    db, clip,
+                    platform=exp_data["platform"],
+                    filename=exp_data["filename"],
+                    file_size_bytes=exp_data["file_size_bytes"],
+                    download_url=exp_data["download_url"],
+                )
 
             result_clips.append({
                 "id": clip_id,
