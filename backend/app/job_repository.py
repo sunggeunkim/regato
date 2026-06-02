@@ -1,8 +1,9 @@
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project, Tag, TenantMembership, job_tags, PipelineMetric
+from app import tenant_scope
+from app.db_models import ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
 
 
 async def create_job(
@@ -82,19 +83,8 @@ async def list_user_jobs(
         selectinload(JobRecord.user),  # Load creator info
     ]
 
-    # Scope jobs to the active tenant context
-    if active_tenant_id:
-        tenant_project_ids_q = select(Project.id).where(Project.tenant_id == active_tenant_id)
-        # All jobs in this tenant's projects (visible to all tenant members)
-        base_filter = JobRecord.project_id.in_(tenant_project_ids_q)
-    else:
-        # Personal mode: own jobs in personal projects (no tenant) or with no project
-        personal_project_ids_q = select(Project.id).where(
-            Project.user_id == user_id, Project.tenant_id.is_(None)
-        )
-        base_filter = (JobRecord.user_id == user_id) & (
-            JobRecord.project_id.is_(None) | JobRecord.project_id.in_(personal_project_ids_q)
-        )
+    # Scope jobs to the active tenant context via the shared tenant-scope seam
+    base_filter = tenant_scope.visible_jobs(user_id, active_tenant_id)
 
     query = select(JobRecord).options(*eager).where(base_filter)
     count_query = select(func.count(JobRecord.id)).where(base_filter)
@@ -130,26 +120,6 @@ async def update_job(db: AsyncSession, job_id: str, **kwargs) -> None:
     await db.flush()
 
 
-async def clear_clips(db: AsyncSession, job_id: str) -> None:
-    result = await db.execute(select(ClipRecord).where(ClipRecord.job_id == job_id))
-    for clip in result.scalars().all():
-        await db.delete(clip)
-    await db.flush()
-
-
-async def add_clip(db: AsyncSession, job_id: str, clip_data: dict) -> ClipRecord:
-    exports_data = clip_data.pop("exports", [])
-    clip = ClipRecord(job_id=job_id, **clip_data)
-    db.add(clip)
-    await db.flush()
-
-    for exp in exports_data:
-        export = ClipExportRecord(clip_id=clip.id, **exp)
-        db.add(export)
-    await db.flush()
-    return clip
-
-
 async def add_tag_to_job(db: AsyncSession, job_id: str, tag_id: str) -> None:
     result = await db.execute(
         select(JobRecord).options(selectinload(JobRecord.tags)).where(JobRecord.id == job_id)
@@ -181,25 +151,6 @@ async def remove_tag_from_job(db: AsyncSession, job_id: str, tag_id: str) -> Non
     if tag and tag in job.tags:
         job.tags.remove(tag)
         await db.flush()
-
-
-async def get_clip(db: AsyncSession, clip_id: str) -> ClipRecord | None:
-    result = await db.execute(
-        select(ClipRecord)
-        .options(selectinload(ClipRecord.exports), selectinload(ClipRecord.job))
-        .where(ClipRecord.id == clip_id)
-    )
-    return result.scalar_one_or_none()
-
-
-async def update_clip(db: AsyncSession, clip_id: str, **kwargs) -> None:
-    result = await db.execute(select(ClipRecord).where(ClipRecord.id == clip_id))
-    clip = result.scalar_one_or_none()
-    if not clip:
-        return
-    for key, value in kwargs.items():
-        setattr(clip, key, value)
-    await db.flush()
 
 
 async def add_pipeline_metric(db: AsyncSession, job_id: str, stage: str, started_at, finished_at=None, duration_seconds=None) -> PipelineMetric:

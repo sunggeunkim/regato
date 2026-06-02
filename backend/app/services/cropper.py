@@ -1,10 +1,9 @@
-import subprocess
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from app.services.ffmpeg_utils import video_encode_args
+from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args
 
 
 def detect_face_center_x(video_path: Path, sample_interval: int = 30) -> int | None:
@@ -41,20 +40,30 @@ def detect_face_center_x(video_path: Path, sample_interval: int = 30) -> int | N
 
 def get_video_dimensions(video_path: Path) -> tuple[int, int]:
     """Get video width and height using ffprobe."""
-    result = subprocess.run(
+    result = run_ffmpeg(
         [
             "ffprobe", "-v", "error",
             "-select_streams", "v:0",
             "-show_entries", "stream=width,height",
             "-of", "csv=p=0",
             str(video_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+        ]
     )
-    width, height = map(int, result.stdout.strip().split(","))
+    width, height = map(int, result.stdout.decode().strip().split(","))
     return width, height
+
+
+def build_crop_command(
+    input_path: Path, output_path: Path, *, crop_w: int, height: int, x_offset: int
+) -> list[str]:
+    """Build the ffmpeg argv that crops to a 9:16 window and scales to 1080x1920."""
+    return [
+        "ffmpeg", "-y", "-i", str(input_path),
+        "-vf", f"crop={crop_w}:{height}:{x_offset}:0,scale=1080:1920:flags=lanczos",
+        *video_encode_args(),
+        "-c:a", "copy",
+        str(output_path),
+    ]
 
 
 def crop_to_vertical(input_path: Path, output_path: Path) -> Path:
@@ -73,15 +82,9 @@ def crop_to_vertical(input_path: Path, output_path: Path) -> Path:
     else:
         x_offset = (width - crop_w) // 2
 
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-i", str(input_path),
-            "-vf", f"crop={crop_w}:{height}:{x_offset}:0,scale=1080:1920:flags=lanczos",
-            *video_encode_args(),
-            "-c:a", "copy",
-            str(output_path),
-        ],
-        check=True,
-        capture_output=True,
+    run_ffmpeg(
+        build_crop_command(
+            input_path, output_path, crop_w=crop_w, height=height, x_offset=x_offset
+        )
     )
     return output_path

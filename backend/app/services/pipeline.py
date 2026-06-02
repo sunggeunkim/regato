@@ -233,46 +233,6 @@ def _build_reporter(ctx: PipelineContext) -> ProgressReporter:
     )
 
 
-async def _resolve_audio_track(deps: PipelineDeps, track_id: str) -> Path | None:
-    from app.db_models import AudioTrack
-    from app.services import storage_keys
-
-    async with deps.session_maker() as db:
-        result = await db.execute(select(AudioTrack).where(AudioTrack.id == track_id))
-        track = result.scalar_one_or_none()
-        if track:
-            local_path = (
-                deps.data_dir / "projects" / track.project_id / "audio" / track.filename
-            )
-            deps.storage_backend_factory().download(
-                storage_keys.project_audio(track.project_id, track.filename), local_path
-            )
-            return local_path
-    return None
-
-
-async def _resolve_overlay(
-    deps: PipelineDeps, overlay_id: str | None, duration: float
-) -> tuple[Path | None, str | None, float]:
-    from app.db_models import Overlay
-    from app.services import storage_keys
-
-    if not overlay_id:
-        return None, None, duration
-    async with deps.session_maker() as db:
-        result = await db.execute(select(Overlay).where(Overlay.id == overlay_id))
-        ov = result.scalar_one_or_none()
-        if ov:
-            path = deps.data_dir / "projects" / ov.project_id / "overlays" / ov.filename
-            deps.storage_backend_factory().download(
-                storage_keys.project_overlay(ov.project_id, ov.filename), path
-            )
-            return path, ov.media_type, (
-                ov.duration if ov.media_type == "video" else duration
-            )
-    return None, None, duration
-
-
 def _manual_segments_to_suggestions(segments_json: str) -> list[ClipSuggestion]:
     segments = json.loads(segments_json)
     suggestions = []
@@ -641,216 +601,69 @@ class ProcessClipsStage:
         base_progress: int,
     ) -> None:
         reporter = ctx.reporter
-        from app.job_repository import add_clip
-        from app.services import storage_keys
+        from app.clip_repository import add_clip
+        from app.services.clip_renderer import RenderRequest, render_clip
 
         deps = ctx.deps
         clip_num = source.index + 1
         multi_segment = len(source.segments) > 1
         kind_label = "story" if multi_segment else "clip"
 
-        # Step A: extract + crop + caption per segment
-        segment_outputs: list[Path] = []
-        for seg_idx, (seg_start, seg_end) in enumerate(source.segments):
-            seg_suffix = f"_seg{seg_idx:02d}" if multi_segment else ""
-            seg_name = f"{source.name}{seg_suffix}"
+        # Translate the renderer's semantic steps into pipeline progress: a DB
+        # status transition for the major phases plus an SSE progress event with
+        # this clip's percentage band.
+        status_for = {
+            "extract": "extracting",
+            "crop": "cropping",
+            "caption": "captioning",
+            "merging": "merging",
+            "export_start": "exporting",
+        }
+        percent_for = {
+            "extract": base_progress,
+            "crop": base_progress + 3,
+            "caption": base_progress + 5,
+            "caption_skipped": base_progress + 10,
+            "merging": base_progress + 8,
+            "mixing": base_progress + 10,
+            "overlays": base_progress + 11,
+            "export_start": base_progress + 12,
+            "export": base_progress + 13,
+        }
 
-            await reporter.set_status("extracting")
+        async def on_step(step: str, message: str) -> None:
+            status = status_for.get(step)
+            if status:
+                await reporter.set_status(status)
+            emit_step = "export" if step == "export_start" else step
+            emit_step = "caption" if emit_step == "caption_skipped" else emit_step
             reporter.emit(
                 "progress",
                 {
-                    "step": "extract",
-                    "percent": base_progress,
-                    "message": (
-                        f"Extracting {kind_label} {clip_num}/{total}"
-                        + (f", segment {seg_idx + 1}/{len(source.segments)}" if multi_segment else "")
-                        + "..."
-                    ),
+                    "step": emit_step,
+                    "percent": percent_for.get(step, base_progress),
+                    "message": f"{kind_label.capitalize()} {clip_num}/{total}: {message}",
                 },
             )
-            raw_path = ctx.clips_dir / f"{seg_name}_raw.mp4"
-            await deps.run_in_thread(
-                deps.extractor.extract_clip, ctx.video_path, seg_start, seg_end, raw_path,
-            )
 
-            await reporter.set_status("cropping")
-            reporter.emit(
-                "progress",
-                {
-                    "step": "crop",
-                    "percent": base_progress + 3,
-                    "message": f"Cropping {kind_label} {clip_num}"
-                    + (f", segment {seg_idx + 1}" if multi_segment else "")
-                    + "...",
-                },
-            )
-            cropped_path = ctx.clips_dir / f"{seg_name}_cropped.mp4"
-            await deps.run_in_thread(deps.cropper.crop_to_vertical, raw_path, cropped_path)
-            if not multi_segment:
-                deps.storage_backend_factory().upload(
-                    cropped_path, storage_keys.clip_cropped(ctx.job_id, source.name)
-                )
-
-            caption_enabled = not (ctx.caption_style and ctx.caption_style.get("disabled"))
-            if caption_enabled:
-                await reporter.set_status("captioning")
-                reporter.emit(
-                    "progress",
-                    {
-                        "step": "caption",
-                        "percent": base_progress + 5,
-                        "message": f"Captioning {kind_label} {clip_num}"
-                        + (f", segment {seg_idx + 1}" if multi_segment else "")
-                        + "...",
-                    },
-                )
-                words = ctx.transcript.get_words_in_range(seg_start, seg_end)
-                captioned_path = ctx.clips_dir / f"{seg_name}_captioned.mp4"
-                await deps.run_in_thread(
-                    deps.captioner.burn_captions,
-                    cropped_path,
-                    words,
-                    captioned_path,
-                    ctx.caption_style,
-                )
-                segment_outputs.append(captioned_path)
-            else:
-                reporter.emit(
-                    "progress",
-                    {
-                        "step": "caption",
-                        "percent": base_progress + 10,
-                        "message": f"Skipping caption burn-in for {kind_label} {clip_num} (disabled)...",
-                    },
-                )
-                segment_outputs.append(cropped_path)
-
-        # Step B: merge if multi-segment, otherwise use the single output
-        if multi_segment:
-            await reporter.set_status("merging")
-            reporter.emit(
-                "progress",
-                {
-                    "step": "merging",
-                    "percent": base_progress + 8,
-                    "message": f"Merging {len(segment_outputs)} segments for {kind_label} {clip_num}...",
-                },
-            )
-            merged_path = ctx.clips_dir / f"{source.name}_merged.mp4"
-            await deps.run_in_thread(
-                deps.merger.merge_clips, segment_outputs, merged_path, source.transition or "cut",
-            )
-            export_source_path = merged_path
-        else:
-            export_source_path = segment_outputs[0]
-
-        deps.storage_backend_factory().upload(
-            export_source_path, storage_keys.clip_captioned(ctx.job_id, source.name)
+        request = RenderRequest(
+            job_id=ctx.job_id,
+            name=source.name,
+            clips_dir=ctx.clips_dir,
+            source_video=ctx.video_path,
+            segments=source.segments,
+            platforms=ctx.target_platforms,
+            transcript=ctx.transcript,
+            caption_enabled=not (ctx.caption_style and ctx.caption_style.get("disabled")),
+            caption_style=ctx.caption_style,
+            audio_config=ctx.audio_config,
+            overlay_config=ctx.overlay_config,
+            transition=source.transition or "cut",
+            max_export_duration=source.max_export_duration,
         )
+        result = await render_clip(deps, request, on_step=on_step)
 
-        # Step C: optional background music mix
-        if ctx.audio_config and ctx.audio_config.get("audio_track_id"):
-            audio_track_path = await _resolve_audio_track(deps, ctx.audio_config["audio_track_id"])
-            if audio_track_path and audio_track_path.exists():
-                reporter.emit(
-                    "progress",
-                    {
-                        "step": "mixing",
-                        "percent": base_progress + 10,
-                        "message": f"Adding background music to {kind_label} {clip_num}...",
-                    },
-                )
-                mixed_path = ctx.clips_dir / f"{source.name}_mixed.mp4"
-                await deps.run_in_thread(
-                    deps.audio_mixer.mix_audio,
-                    export_source_path,
-                    audio_track_path,
-                    mixed_path,
-                    ctx.audio_config.get("volume", 0.15),
-                    ctx.audio_config.get("fade_in_seconds", 1.0),
-                    ctx.audio_config.get("fade_out_seconds", 1.0),
-                )
-                export_source_path = mixed_path
-
-        # Step D: optional intro/outro overlays
-        if ctx.overlay_config:
-            intro_path, intro_media, intro_dur = await _resolve_overlay(
-                deps,
-                ctx.overlay_config.get("intro_overlay_id"),
-                ctx.overlay_config.get("intro_duration", 2.0),
-            )
-            outro_path, outro_media, outro_dur = await _resolve_overlay(
-                deps,
-                ctx.overlay_config.get("outro_overlay_id"),
-                ctx.overlay_config.get("outro_duration", 3.0),
-            )
-            if intro_path or outro_path:
-                reporter.emit(
-                    "progress",
-                    {
-                        "step": "overlays",
-                        "percent": base_progress + 11,
-                        "message": f"Adding intro/outro to {kind_label} {clip_num}...",
-                    },
-                )
-                overlaid_path = ctx.clips_dir / f"{source.name}_overlaid.mp4"
-                await deps.run_in_thread(
-                    deps.overlay.apply_overlays,
-                    export_source_path,
-                    overlaid_path,
-                    intro_path,
-                    intro_media,
-                    intro_dur,
-                    outro_path,
-                    outro_media,
-                    outro_dur,
-                )
-                export_source_path = overlaid_path
-
-        # Step E: export per platform
-        await reporter.set_status(
-            "exporting",
-            progress_percent=base_progress + 12,
-            progress_message=f"Starting export for {kind_label} {clip_num}...",
-        )
-        reporter.emit(
-            "progress",
-            {
-                "step": "export",
-                "percent": base_progress + 12,
-                "message": f"Starting export for {kind_label} {clip_num}...",
-            },
-        )
-        exports: list[dict] = []
-        for platform in ctx.target_platforms:
-            reporter.emit(
-                "progress",
-                {
-                    "step": "export",
-                    "percent": base_progress + 13,
-                    "message": f"Exporting {kind_label} {clip_num} for {platform}...",
-                },
-            )
-            export_filename = f"{source.name}_{platform}.mp4"
-            export_path = ctx.clips_dir / export_filename
-            export_args = [deps.exporter.export_for_platform, export_source_path, platform, export_path]
-            if source.max_export_duration is not None:
-                export_args.append(source.max_export_duration)
-            await deps.run_in_thread(*export_args)
-            file_size = export_path.stat().st_size if export_path.exists() else 0
-            deps.storage_backend_factory().upload(
-                export_path, storage_keys.clip_export(ctx.job_id, export_filename)
-            )
-            exports.append(
-                {
-                    "platform": platform,
-                    "filename": export_filename,
-                    "file_size_bytes": file_size,
-                    "download_url": f"/api/clips/{ctx.job_id}/{export_filename}",
-                }
-            )
-
-        # Step F: persist the clip record
+        # Persist the clip record (persistence stays with the pipeline)
         clip_data = {
             "index": source.index,
             "title": source.title,
@@ -860,8 +673,8 @@ class ProcessClipsStage:
             "duration": source.total_duration,
             "virality_score": source.virality_score,
             "reasoning": source.reasoning,
-            "preview_url": f"/api/clips/{ctx.job_id}/{source.name}_captioned.mp4",
-            "exports": exports,
+            "preview_url": result.preview_url,
+            "exports": result.exports,
         }
         async with deps.session_maker() as db:
             await add_clip(db, ctx.job_id, clip_data)

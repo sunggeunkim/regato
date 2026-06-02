@@ -1,0 +1,180 @@
+"""Unit tests for the Clip-rendering module.
+
+The rendering module owns the extract→crop→[caption]→[merge]→export sequence.
+These exercise it through fake services (no ffmpeg), asserting which services are
+called, the produced export records, the final video chosen, and storage uploads.
+"""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.clip_renderer import (
+    RenderDeps,
+    RenderRequest,
+    export_video,
+    render_clip,
+)
+
+
+class _FakeFfmpeg:
+    """extractor / cropper / captioner / merger / exporter stand-in."""
+
+    def __init__(self, name):
+        self.name = name
+        self.calls = []
+
+    def _touch(self, path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.name.encode())
+        return path
+
+    def extract_clip(self, source, start, end, output, padding=0.5):
+        self.calls.append(("extract", source, start, end, output))
+        return self._touch(output)
+
+    def crop_to_vertical(self, input_path, output_path):
+        self.calls.append(("crop", input_path, output_path))
+        return self._touch(output_path)
+
+    def burn_captions(self, video_path, words, output_path, caption_style):
+        self.calls.append(("caption", video_path, len(words), output_path))
+        return self._touch(output_path)
+
+    def merge_clips(self, paths, output, transition="cut"):
+        self.calls.append(("merge", list(paths), output, transition))
+        return self._touch(output)
+
+    def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        self.calls.append(("export", input_path, platform, output_path, max_duration))
+        return self._touch(output_path)
+
+
+class _FakeStorage:
+    def __init__(self):
+        self.uploads = []
+
+    def upload(self, local_path, key):
+        self.uploads.append((Path(local_path).name, key))
+
+
+async def _run_in_thread(func, *args):
+    return func(*args)
+
+
+def _deps(svc, storage):
+    return RenderDeps(
+        extractor=svc, cropper=svc, captioner=svc, merger=svc,
+        audio_mixer=svc, overlay=svc, exporter=svc,
+        run_in_thread=_run_in_thread,
+        storage_backend_factory=lambda: storage,
+        session_maker=None,
+        data_dir=Path("/tmp"),
+    )
+
+
+def _request(tmp_path, **overrides):
+    base = dict(
+        job_id="job1",
+        name="clip_001",
+        clips_dir=tmp_path,
+        source_video=tmp_path / "source.mp4",
+        segments=[(0.0, 5.0)],
+        platforms=["instagram", "tiktok"],
+        transcript=SimpleNamespace(get_words_in_range=lambda s, e: []),
+        caption_enabled=True,
+        caption_style=None,
+        audio_config=None,
+        overlay_config=None,
+        transition="cut",
+        max_export_duration=None,
+    )
+    base.update(overrides)
+    return RenderRequest(**base)
+
+
+@pytest.mark.asyncio
+async def test_render_single_segment_with_caption(tmp_path):
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+    result = await render_clip(_deps(svc, storage), _request(tmp_path))
+
+    kinds = [c[0] for c in svc.calls]
+    assert kinds.count("extract") == 1
+    assert kinds.count("crop") == 1
+    assert kinds.count("caption") == 1
+    assert kinds.count("merge") == 0
+    assert kinds.count("export") == 2  # two platforms
+
+    assert [e["platform"] for e in result.exports] == ["instagram", "tiktok"]
+    assert result.exports[0]["filename"] == "clip_001_instagram.mp4"
+    assert result.exports[0]["download_url"] == "/api/clips/job1/clip_001_instagram.mp4"
+    assert result.final_video.name == "clip_001_captioned.mp4"
+    # cropped + captioned + two exports uploaded
+    keys = [k for _, k in storage.uploads]
+    assert any("cropped" in k for k in keys)
+    assert sum(1 for k in keys if "instagram" in k or "tiktok" in k) == 2
+
+
+@pytest.mark.asyncio
+async def test_render_multi_segment_merges(tmp_path):
+    svc = _FakeFfmpeg("svc")
+    result = await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)], transition="crossfade"),
+    )
+    kinds = [c[0] for c in svc.calls]
+    assert kinds.count("extract") == 2
+    assert kinds.count("crop") == 2
+    assert kinds.count("caption") == 2
+    assert kinds.count("merge") == 1
+    assert result.final_video.name == "clip_001_merged.mp4"
+    merge_call = next(c for c in svc.calls if c[0] == "merge")
+    assert merge_call[3] == "crossfade"
+
+
+@pytest.mark.asyncio
+async def test_render_caption_disabled_skips_caption(tmp_path):
+    svc = _FakeFfmpeg("svc")
+    result = await render_clip(
+        _deps(svc, _FakeStorage()), _request(tmp_path, caption_enabled=False)
+    )
+    kinds = [c[0] for c in svc.calls]
+    assert kinds.count("caption") == 0
+    assert result.final_video.name == "clip_001_cropped.mp4"
+
+
+@pytest.mark.asyncio
+async def test_render_emits_steps(tmp_path):
+    svc = _FakeFfmpeg("svc")
+    steps = []
+
+    async def on_step(step, message):
+        steps.append(step)
+
+    await render_clip(_deps(svc, _FakeStorage()), _request(tmp_path), on_step=on_step)
+    assert "extract" in steps
+    assert "crop" in steps
+    assert "caption" in steps
+    assert "export" in steps
+
+
+@pytest.mark.asyncio
+async def test_export_video_tail(tmp_path):
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+    final = tmp_path / "merged.mp4"
+    final.write_bytes(b"x")
+    exports = await export_video(
+        _deps(svc, storage),
+        job_id="job9",
+        name="merged",
+        clips_dir=tmp_path,
+        source_video=final,
+        platforms=["youtube"],
+    )
+    assert len(exports) == 1
+    assert exports[0]["platform"] == "youtube"
+    assert exports[0]["filename"] == "merged_youtube.mp4"
+    assert [c[0] for c in svc.calls] == ["export"]

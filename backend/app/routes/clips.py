@@ -18,11 +18,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, User
-from app.job_repository import add_clip, create_job, get_clip, get_job, update_clip, update_job
-from app.models import Word
-from app.services import captioner, cropper, exporter, extractor, merger, subtitle_generator
+from app.clip_repository import (
+    add_clip,
+    delete_clip,
+    get_clip,
+    update_clip,
+    upsert_clip_export,
+)
+from app.db_models import User
+from app.job_repository import create_job, get_job, update_job
+from app.models import ClipOut, Word
+from app.services import captioner, exporter, merger, subtitle_generator
 from app.services import storage_keys
+from app.services.clip_renderer import (
+    RenderRequest,
+    default_render_deps,
+    export_video,
+    render_clip,
+)
 from app.services.storage import get_storage_backend
 from app.worker import run_in_thread
 
@@ -80,27 +93,7 @@ async def get_clips(
 
     return {
         "clips": [
-            {
-                "id": c.id,
-                "index": c.index,
-                "title": c.title,
-                "description": c.description,
-                "start_time": c.start_time,
-                "end_time": c.end_time,
-                "duration": c.duration,
-                "virality_score": c.virality_score,
-                "reasoning": c.reasoning,
-                "preview_url": c.preview_url,
-                "exports": [
-                    {
-                        "platform": e.platform,
-                        "filename": e.filename,
-                        "file_size_bytes": e.file_size_bytes,
-                        "download_url": e.download_url,
-                    }
-                    for e in c.exports
-                ],
-            }
+            ClipOut.from_record(c)
             for c in sorted(job.clips, key=lambda x: x.index)
         ]
     }
@@ -187,7 +180,7 @@ async def delete_clips_endpoint(
 
     # Delete from database (CASCADE handles ClipExportRecord)
     for clip in clip_records:
-        await db.delete(clip)
+        await delete_clip(db, clip)
     await db.commit()
 
     # Clean up files for each clip
@@ -313,14 +306,19 @@ async def _run_merge_pipeline(
             await db.commit()
         event_bus.publish(job_id, "progress", {"percent": 10, "message": "Collecting source clips..."})
 
-        # Collect clip file paths (use the captioned version for best quality)
+        # Collect clip file paths (prefer captioned, fall back to cropped, then
+        # the raw extracted clip). Keys come from the storage-keys builders.
         clip_paths = []
         for source_job_id, clip_index in clip_records:
             clip_name = f"clip_{clip_index + 1:03d}"
-            # Prefer captioned, fall back to cropped, fall back to raw clip
-            for suffix in ["_captioned.mp4", "_cropped.mp4", ".mp4"]:
+            candidates = [
+                ("_captioned.mp4", storage_keys.clip_captioned(source_job_id, clip_name)),
+                ("_cropped.mp4", storage_keys.clip_cropped(source_job_id, clip_name)),
+                (".mp4", storage_keys.clip_extracted(source_job_id, clip_name)),
+            ]
+            for suffix, key in candidates:
                 candidate = settings.data_dir / "jobs" / source_job_id / "clips" / f"{clip_name}{suffix}"
-                get_storage_backend().download(f"jobs/{source_job_id}/clips/{clip_name}{suffix}", candidate)
+                get_storage_backend().download(key, candidate)
                 if candidate.exists():
                     clip_paths.append(candidate)
                     break
@@ -348,21 +346,15 @@ async def _run_merge_pipeline(
             await db.commit()
         event_bus.publish(job_id, "progress", {"percent": 60, "message": "Exporting for platforms..."})
 
-        exports_data = []
-        for platform in platforms:
-            export_filename = f"merged_{platform}.mp4"
-            export_path = job_dir / "clips" / export_filename
-            await run_in_thread(
-                exporter.export_for_platform, merged_path, platform, export_path
-            )
-            file_size = export_path.stat().st_size if export_path.exists() else 0
-            get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
-            exports_data.append({
-                "platform": platform,
-                "filename": export_filename,
-                "file_size_bytes": file_size,
-                "download_url": f"/api/clips/{job_id}/{export_filename}",
-            })
+        # Export per platform + build export records via the shared rendering tail.
+        exports_data = await export_video(
+            default_render_deps(),
+            job_id=job_id,
+            name="merged",
+            clips_dir=job_dir / "clips",
+            source_video=merged_path,
+            platforms=platforms,
+        )
 
         # Calculate total duration from merged file
         total_duration = 0
@@ -471,60 +463,31 @@ async def trim_clip_endpoint(
     if not source_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
-    # Re-extract clip from source video
-    extracted_path = clips_dir / f"{clip_name}.mp4"
-    await run_in_thread(
-        extractor.extract_clip, source_path, start_time, end_time, extracted_path
-    )
-    get_storage_backend().upload(extracted_path, storage_keys.clip_extracted(job_id, clip_name))
-
-    # Re-crop to vertical
-    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-    await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
-    get_storage_backend().upload(cropped_path, storage_keys.clip_cropped(job_id, clip_name))
-
-    # Skip caption burning - subtitles available as separate download
-
-    # Re-export for each platform (without burning captions)
+    # Re-render the trimmed clip (extract → crop → export per platform) via the
+    # shared rendering module. Captions are skipped — subtitles are a separate download.
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
-    exports = []
-    for platform in target_platforms:
-        export_filename = f"{clip_name}_{platform}.mp4"
-        export_path = clips_dir / export_filename
-        await run_in_thread(
-            exporter.export_for_platform, cropped_path, platform, export_path
+    result = await render_clip(
+        default_render_deps(),
+        RenderRequest(
+            job_id=job_id,
+            name=clip_name,
+            clips_dir=clips_dir,
+            source_video=source_path,
+            segments=[(start_time, end_time)],
+            platforms=target_platforms,
+            caption_enabled=False,
+        ),
+    )
+
+    for exp in result.exports:
+        await upsert_clip_export(
+            db, clip,
+            platform=exp["platform"],
+            filename=exp["filename"],
+            file_size_bytes=exp["file_size_bytes"],
+            download_url=exp["download_url"],
         )
-        file_size = export_path.stat().st_size if export_path.exists() else 0
-        get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
-        existing = None
-        for e in clip.exports:
-            if e.platform == platform:
-                existing = e
-                break
-
-        if existing:
-            existing.filename = export_filename
-            existing.file_size_bytes = file_size
-            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
-        else:
-            new_export = ClipExportRecord(
-                clip_id=clip_id,
-                platform=platform,
-                filename=export_filename,
-                file_size_bytes=file_size,
-                download_url=f"/api/clips/{job_id}/{export_filename}",
-            )
-            db.add(new_export)
-
-        exports.append({
-            "platform": platform,
-            "filename": export_filename,
-            "file_size_bytes": file_size,
-            "download_url": f"/api/clips/{job_id}/{export_filename}",
-        })
-
-    # Update clip metadata
     await update_clip(db, clip_id,
         start_time=start_time,
         end_time=end_time,
@@ -538,7 +501,7 @@ async def trim_clip_endpoint(
         "end_time": end_time,
         "duration": end_time - start_time,
         "status": "trimmed",
-        "exports": exports,
+        "exports": result.exports,
     }
 
 
@@ -664,25 +627,13 @@ async def edit_clip_transcript(
         get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         # Update existing export record or create new one
-        existing = None
-        for e in clip.exports:
-            if e.platform == platform:
-                existing = e
-                break
-
-        if existing:
-            existing.filename = export_filename
-            existing.file_size_bytes = file_size
-            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
-        else:
-            new_export = ClipExportRecord(
-                clip_id=clip_id,
-                platform=platform,
-                filename=export_filename,
-                file_size_bytes=file_size,
-                download_url=f"/api/clips/{job_id}/{export_filename}",
-            )
-            db.add(new_export)
+        await upsert_clip_export(
+            db, clip,
+            platform=platform,
+            filename=export_filename,
+            file_size_bytes=file_size,
+            download_url=f"/api/clips/{job_id}/{export_filename}",
+        )
 
         exports.append({
             "platform": platform,
@@ -742,25 +693,13 @@ async def re_caption_clip(
         get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
 
         # Update existing export record or create new one
-        existing = None
-        for e in clip.exports:
-            if e.platform == platform:
-                existing = e
-                break
-
-        if existing:
-            existing.filename = export_filename
-            existing.file_size_bytes = file_size
-            existing.download_url = f"/api/clips/{job_id}/{export_filename}"
-        else:
-            new_export = ClipExportRecord(
-                clip_id=clip_id,
-                platform=platform,
-                filename=export_filename,
-                file_size_bytes=file_size,
-                download_url=f"/api/clips/{job_id}/{export_filename}",
-            )
-            db.add(new_export)
+        await upsert_clip_export(
+            db, clip,
+            platform=platform,
+            filename=export_filename,
+            file_size_bytes=file_size,
+            download_url=f"/api/clips/{job_id}/{export_filename}",
+        )
 
         exports.append({
             "platform": platform,
@@ -865,17 +804,6 @@ async def split_clip_endpoint(
     if not source_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
-    # Load transcript words
-    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
-    transcript_data = None
-    if transcript_path.exists():
-        transcript_data = json.loads(transcript_path.read_text())
-
-    caption_style = None
-    if job.caption_style:
-        caption_style = json.loads(job.caption_style)
-
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
 
     # Determine new clip index (max existing index + 1)
@@ -888,6 +816,7 @@ async def split_clip_endpoint(
         {"start": split_time, "end": clip.end_time, "index": new_index, "clip_id": None, "is_original": False},
     ]
 
+    deps = default_render_deps()
     result_clips = []
 
     for half in halves:
@@ -896,36 +825,21 @@ async def split_clip_endpoint(
         h_index = half["index"]
         clip_name = f"clip_{h_index + 1:03d}"
 
-        # Extract
-        extracted_path = clips_dir / f"{clip_name}.mp4"
-        await run_in_thread(
-            extractor.extract_clip, source_path, h_start, h_end, extracted_path
+        # Render this half (extract → crop → export per platform) via the shared
+        # rendering module. Captions skipped — subtitles are a separate download.
+        render_result = await render_clip(
+            deps,
+            RenderRequest(
+                job_id=job_id,
+                name=clip_name,
+                clips_dir=clips_dir,
+                source_video=source_path,
+                segments=[(h_start, h_end)],
+                platforms=target_platforms,
+                caption_enabled=False,
+            ),
         )
-        get_storage_backend().upload(extracted_path, storage_keys.clip_extracted(job_id, clip_name))
-
-        # Crop
-        cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-        await run_in_thread(cropper.crop_to_vertical, extracted_path, cropped_path)
-        get_storage_backend().upload(cropped_path, storage_keys.clip_cropped(job_id, clip_name))
-
-        # Skip caption burning - subtitles available as separate download
-
-        # Export
-        exports_data = []
-        for platform in target_platforms:
-            export_filename = f"{clip_name}_{platform}.mp4"
-            export_path = clips_dir / export_filename
-            await run_in_thread(
-                exporter.export_for_platform, cropped_path, platform, export_path
-            )
-            file_size = export_path.stat().st_size if export_path.exists() else 0
-            get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
-            exports_data.append({
-                "platform": platform,
-                "filename": export_filename,
-                "file_size_bytes": file_size,
-                "download_url": f"/api/clips/{job_id}/{export_filename}",
-            })
+        exports_data = render_result.exports
 
         if half["is_original"]:
             # Update the original clip
@@ -936,23 +850,13 @@ async def split_clip_endpoint(
             )
             # Update export records
             for exp_data in exports_data:
-                existing = None
-                for e in clip.exports:
-                    if e.platform == exp_data["platform"]:
-                        existing = e
-                        break
-                if existing:
-                    existing.filename = exp_data["filename"]
-                    existing.file_size_bytes = exp_data["file_size_bytes"]
-                    existing.download_url = exp_data["download_url"]
-                else:
-                    db.add(ClipExportRecord(
-                        clip_id=clip_id,
-                        platform=exp_data["platform"],
-                        filename=exp_data["filename"],
-                        file_size_bytes=exp_data["file_size_bytes"],
-                        download_url=exp_data["download_url"],
-                    ))
+                await upsert_clip_export(
+                    db, clip,
+                    platform=exp_data["platform"],
+                    filename=exp_data["filename"],
+                    file_size_bytes=exp_data["file_size_bytes"],
+                    download_url=exp_data["download_url"],
+                )
 
             result_clips.append({
                 "id": clip_id,

@@ -1,8 +1,48 @@
-import subprocess
 import tempfile
 from pathlib import Path
 
-from app.services.ffmpeg_utils import video_encode_args
+from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args
+
+
+def build_concat_command(clip_paths: list[Path], output: Path) -> list[str]:
+    """Build the ffmpeg argv that concatenates clips via the concat filter (re-encodes)."""
+    inputs = []
+    filter_parts = []
+    for i, path in enumerate(clip_paths):
+        inputs.extend(["-i", str(path)])
+        filter_parts.append(f"[{i}:v][{i}:a]")
+
+    filter_complex = "".join(filter_parts) + f"concat=n={len(clip_paths)}:v=1:a=1[outv][outa]"
+
+    return [
+        "ffmpeg", "-y",
+        *inputs,
+        "-filter_complex", filter_complex,
+        "-map", "[outv]", "-map", "[outa]",
+        *video_encode_args(),
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(output),
+    ]
+
+
+def build_crossfade_pair_command(
+    first: Path, second: Path, output: Path, fade_duration: float, offset: float
+) -> list[str]:
+    """Build the ffmpeg argv that crossfades two clips with the given fade/offset."""
+    return [
+        "ffmpeg", "-y",
+        "-i", str(first),
+        "-i", str(second),
+        "-filter_complex",
+        f"[0:v][1:v]xfade=transition=fade:duration={fade_duration}:offset={offset}[outv];"
+        f"[0:a][1:a]acrossfade=d={fade_duration}[outa]",
+        "-map", "[outv]", "-map", "[outa]",
+        *video_encode_args(),
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(output),
+    ]
 
 
 def merge_clips(
@@ -43,100 +83,45 @@ def merge_clips(
 
 def _merge_concat(clip_paths: list[Path], output: Path) -> None:
     """Merge clips using ffmpeg concat filter (re-encodes for consistent output)."""
-    inputs = []
-    filter_parts = []
-    for i, path in enumerate(clip_paths):
-        inputs.extend(["-i", str(path)])
-        filter_parts.append(f"[{i}:v][{i}:a]")
-
-    filter_complex = "".join(filter_parts) + f"concat=n={len(clip_paths)}:v=1:a=1[outv][outa]"
-
-    subprocess.run(
-        [
-            "ffmpeg", "-y",
-            *inputs,
-            "-filter_complex", filter_complex,
-            "-map", "[outv]", "-map", "[outa]",
-            *video_encode_args(),
-            "-c:a", "aac", "-b:a", "128k",
-            "-movflags", "+faststart",
-            str(output),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    run_ffmpeg(build_concat_command(clip_paths, output))
 
 
 def _merge_crossfade(clip_paths: list[Path], output: Path, fade_duration: float) -> None:
     """Merge clips with crossfade transitions using ffmpeg xfade filter."""
     if len(clip_paths) == 2:
         # Simple two-clip crossfade
-        duration = _get_duration(clip_paths[0])
-        offset = max(0, duration - fade_duration)
-        subprocess.run(
-            [
-                "ffmpeg", "-y",
-                "-i", str(clip_paths[0]),
-                "-i", str(clip_paths[1]),
-                "-filter_complex",
-                f"[0:v][1:v]xfade=transition=fade:duration={fade_duration}:offset={offset}[outv];"
-                f"[0:a][1:a]acrossfade=d={fade_duration}[outa]",
-                "-map", "[outv]", "-map", "[outa]",
-                *video_encode_args(),
-                "-c:a", "aac", "-b:a", "128k",
-                "-movflags", "+faststart",
-                str(output),
-            ],
-            check=True,
-            capture_output=True,
+        offset = max(0, _get_duration(clip_paths[0]) - fade_duration)
+        run_ffmpeg(
+            build_crossfade_pair_command(
+                clip_paths[0], clip_paths[1], output, fade_duration, offset
+            )
         )
     else:
-        # Chain crossfades for 3+ clips
-        # Build incrementally: merge first two, then merge result with next, etc.
+        # Chain crossfades for 3+ clips: merge first two, then fold in each next.
         with tempfile.TemporaryDirectory() as tmpdir:
             current = clip_paths[0]
             for i in range(1, len(clip_paths)):
                 temp_output = Path(tmpdir) / f"merge_step_{i}.mp4"
-                duration = _get_duration(current)
-                offset = max(0, duration - fade_duration)
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y",
-                        "-i", str(current),
-                        "-i", str(clip_paths[i]),
-                        "-filter_complex",
-                        f"[0:v][1:v]xfade=transition=fade:duration={fade_duration}:offset={offset}[outv];"
-                        f"[0:a][1:a]acrossfade=d={fade_duration}[outa]",
-                        "-map", "[outv]", "-map", "[outa]",
-                        *video_encode_args(),
-                        "-c:a", "aac", "-b:a", "128k",
-                        "-movflags", "+faststart",
-                        str(temp_output),
-                    ],
-                    check=True,
-                    capture_output=True,
+                offset = max(0, _get_duration(current) - fade_duration)
+                run_ffmpeg(
+                    build_crossfade_pair_command(
+                        current, clip_paths[i], temp_output, fade_duration, offset
+                    )
                 )
                 current = temp_output
 
             # Copy final result to output
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", str(current), "-c", "copy", str(output)],
-                check=True,
-                capture_output=True,
-            )
+            run_ffmpeg(["ffmpeg", "-y", "-i", str(current), "-c", "copy", str(output)])
 
 
 def _get_duration(video_path: Path) -> float:
     """Get video duration in seconds using ffprobe."""
-    result = subprocess.run(
+    result = run_ffmpeg(
         [
             "ffprobe", "-v", "error",
             "-show_entries", "format=duration",
             "-of", "csv=p=0",
             str(video_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+        ]
     )
-    return float(result.stdout.strip())
+    return float(result.stdout.decode().strip())

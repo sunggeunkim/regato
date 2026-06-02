@@ -6,9 +6,10 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import tenant_scope
 from app.config import settings
 from app.database import get_db
-from app.db_models import JobRecord, Project, Session, Tenant, TenantMembership, User
+from app.db_models import JobRecord, Project, Session, TenantMembership, User
 
 oauth = OAuth()
 oauth.register(
@@ -97,15 +98,8 @@ async def can_access_project(db: AsyncSession, project_id: str, user: User) -> P
     project = result.scalar_one_or_none()
     if not project:
         return None
-    if project.user_id == user.id:
-        return project
-    if user.role == "admin":
-        return project
-    if project.tenant_id:
-        role = await get_tenant_role(db, project.tenant_id, user.id)
-        if role is not None:
-            return project
-    return None
+    role = await get_tenant_role(db, project.tenant_id, user.id) if project.tenant_id else None
+    return project if tenant_scope.can_read_project(project, user, role) else None
 
 
 async def can_write_project(db: AsyncSession, project_id: str, user: User) -> Project | None:
@@ -113,27 +107,15 @@ async def can_write_project(db: AsyncSession, project_id: str, user: User) -> Pr
     project = result.scalar_one_or_none()
     if not project:
         return None
-    if project.user_id == user.id:
-        return project
-    if user.role == "admin":
-        return project
-    if project.tenant_id:
-        role = await get_tenant_role(db, project.tenant_id, user.id)
-        if role in ("owner", "admin", "member"):
-            return project
-    return None
+    role = await get_tenant_role(db, project.tenant_id, user.id) if project.tenant_id else None
+    return project if tenant_scope.can_write_project(project, user, role) else None
 
 
 async def can_access_job(db: AsyncSession, job: JobRecord, user: User) -> bool:
-    if job.user_id == user.id:
-        return True
-    if user.role == "admin":
-        return True
-    # If job is in a tenant project, all tenant members can access it
+    # Resolve the user's role in the job's project's tenant (if any), then defer
+    # the grant decision to the shared tenant-scope seam.
+    role = None
     if job.project_id:
         project = await db.get(Project, job.project_id)
-        if project and project.tenant_id:
-            role = await get_tenant_role(db, project.tenant_id, user.id)
-            if role is not None:
-                return True
-    return False
+        role = await get_tenant_role(db, project.tenant_id, user.id) if project and project.tenant_id else None
+    return tenant_scope.can_read_job(job, user, role)

@@ -1,12 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
+from app import tenant_repository
 from app.auth import get_tenant_role, require_approved
 from app.database import get_db
-from app.db_models import Tenant, TenantMembership, User
+from app.db_models import User
 
 router = APIRouter(tags=["tenants"])
 
@@ -34,11 +33,9 @@ async def create_tenant(
     user: User = Depends(require_approved),
     db: AsyncSession = Depends(get_db),
 ):
-    tenant = Tenant(name=body.name)
-    db.add(tenant)
-    await db.flush()
-    membership = TenantMembership(tenant_id=tenant.id, user_id=user.id, role="owner")
-    db.add(membership)
+    tenant = await tenant_repository.create_tenant_with_owner(
+        db, name=body.name, owner_user_id=user.id
+    )
     await db.commit()
     return {"id": tenant.id, "name": tenant.name}
 
@@ -48,22 +45,8 @@ async def list_tenants(
     user: User = Depends(require_approved),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(Tenant)
-        .join(TenantMembership)
-        .where(TenantMembership.user_id == user.id)
-    )
-    tenants = result.scalars().all()
-    out = []
-    for t in tenants:
-        role_result = await db.execute(
-            select(TenantMembership.role).where(
-                TenantMembership.tenant_id == t.id,
-                TenantMembership.user_id == user.id,
-            )
-        )
-        out.append({"id": t.id, "name": t.name, "role": role_result.scalar_one()})
-    return {"tenants": out}
+    rows = await tenant_repository.list_member_tenants_with_roles(db, user.id)
+    return {"tenants": [{"id": t.id, "name": t.name, "role": role} for t, role in rows]}
 
 
 @router.get("/tenants/{tenant_id}")
@@ -76,12 +59,7 @@ async def get_tenant(
     if role is None and user.role != "admin":
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    result = await db.execute(
-        select(Tenant)
-        .where(Tenant.id == tenant_id)
-        .options(selectinload(Tenant.memberships).selectinload(TenantMembership.user))
-    )
-    tenant = result.scalar_one_or_none()
+    tenant = await tenant_repository.get_tenant_with_members(db, tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
@@ -110,8 +88,7 @@ async def update_tenant(
     if role not in ("owner", "admin"):
         raise HTTPException(status_code=403, detail="Not authorized")
 
-    result = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
-    tenant = result.scalar_one_or_none()
+    tenant = await tenant_repository.get_tenant(db, tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
@@ -130,12 +107,11 @@ async def delete_tenant(
     if role != "owner":
         raise HTTPException(status_code=403, detail="Only the owner can delete the tenant")
 
-    result = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
-    tenant = result.scalar_one_or_none()
+    tenant = await tenant_repository.get_tenant(db, tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    await db.delete(tenant)
+    await tenant_repository.delete_tenant(db, tenant)
     await db.commit()
     return {"ok": True}
 
@@ -154,8 +130,7 @@ async def invite_member(
     if body.role not in ("admin", "member", "viewer"):
         raise HTTPException(status_code=400, detail="Invalid role")
 
-    result = await db.execute(select(User).where(User.email == body.email))
-    target_user = result.scalar_one_or_none()
+    target_user = await tenant_repository.find_user_by_email(db, body.email)
     if not target_user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -163,10 +138,9 @@ async def invite_member(
     if existing is not None:
         raise HTTPException(status_code=400, detail="User is already a member")
 
-    membership = TenantMembership(
-        tenant_id=tenant_id, user_id=target_user.id, role=body.role
+    await tenant_repository.add_membership(
+        db, tenant_id=tenant_id, user_id=target_user.id, role=body.role
     )
-    db.add(membership)
     await db.commit()
     return {
         "user_id": target_user.id,
@@ -191,13 +165,7 @@ async def update_member_role(
     if body.role not in ("admin", "member", "viewer"):
         raise HTTPException(status_code=400, detail="Invalid role")
 
-    result = await db.execute(
-        select(TenantMembership).where(
-            TenantMembership.tenant_id == tenant_id,
-            TenantMembership.user_id == member_user_id,
-        )
-    )
-    membership = result.scalar_one_or_none()
+    membership = await tenant_repository.get_membership(db, tenant_id, member_user_id)
     if not membership:
         raise HTTPException(status_code=404, detail="Member not found")
 
@@ -226,13 +194,7 @@ async def remove_member(
         if caller_role not in ("owner", "admin"):
             raise HTTPException(status_code=403, detail="Not authorized")
 
-    result = await db.execute(
-        select(TenantMembership).where(
-            TenantMembership.tenant_id == tenant_id,
-            TenantMembership.user_id == member_user_id,
-        )
-    )
-    membership = result.scalar_one_or_none()
+    membership = await tenant_repository.get_membership(db, tenant_id, member_user_id)
     if not membership:
         raise HTTPException(status_code=404, detail="Member not found")
 
@@ -244,7 +206,7 @@ async def remove_member(
     if target and target.active_tenant_id == tenant_id:
         target.active_tenant_id = None
 
-    await db.delete(membership)
+    await tenant_repository.delete_membership(db, membership)
     await db.commit()
     return {"ok": True}
 

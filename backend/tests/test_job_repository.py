@@ -1,9 +1,9 @@
 import pytest
 import pytest_asyncio
 
+from app.clip_repository import add_clip
 from app.db_models import JobRecord, Tag, User
 from app.job_repository import (
-    add_clip,
     add_tag_to_job,
     create_job,
     get_job,

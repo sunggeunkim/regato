@@ -184,3 +184,139 @@ class JobStore:
             if d.is_dir() and (d / "job.json").exists():
                 jobs.append(Job.model_validate_json((d / "job.json").read_text()))
         return jobs
+
+
+# ---------------------------------------------------------------------------
+# ORM -> wire response schemas
+#
+# The single home for the JSON shape of a Job / Clip returned by the API. The
+# from_record classmethods own the ORM->wire transforms (TEXT-column JSON parsing,
+# comma-split platforms, nested relations, sorted clips). Timestamps are stored as
+# pre-formatted isoformat strings so output is identical regardless of serializer.
+# ---------------------------------------------------------------------------
+
+def _parse_json_column(value: str | None):
+    return json.loads(value) if value else None
+
+
+class ClipExportOut(BaseModel):
+    platform: str
+    filename: str
+    file_size_bytes: int
+    download_url: str
+
+    @classmethod
+    def from_record(cls, export) -> "ClipExportOut":
+        return cls(
+            platform=export.platform,
+            filename=export.filename,
+            file_size_bytes=export.file_size_bytes,
+            download_url=export.download_url,
+        )
+
+
+class ClipOut(BaseModel):
+    id: str
+    index: int
+    title: str
+    description: str
+    start_time: float
+    end_time: float
+    duration: float
+    virality_score: int
+    reasoning: str
+    preview_url: str
+    exports: list[ClipExportOut] = []
+
+    @classmethod
+    def from_record(cls, clip) -> "ClipOut":
+        return cls(
+            id=clip.id,
+            index=clip.index,
+            title=clip.title,
+            description=clip.description,
+            start_time=clip.start_time,
+            end_time=clip.end_time,
+            duration=clip.duration,
+            virality_score=clip.virality_score,
+            reasoning=clip.reasoning,
+            preview_url=clip.preview_url,
+            exports=[ClipExportOut.from_record(e) for e in clip.exports],
+        )
+
+
+class JobOut(BaseModel):
+    id: str
+    title: str | None
+    status: str
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+    created_by: dict | None
+    source_type: str
+    source_url: str | None
+    source_filename: str | None
+    progress_percent: int
+    progress_message: str | None
+    error: str | None
+    platforms: list[str]
+    mode: str
+    prompt_version: dict | None
+    manual_segments: object | None
+    user_prompt: str | None
+    scene_data: object | None
+    caption_style: object | None
+    audio_config: object | None
+    overlay_config: object | None
+    story_config: object | None
+    title_prefix: str | None
+    shared_with_tenant: bool
+    project: dict | None
+    tags: list[dict]
+    clips: list[ClipOut]
+
+    @classmethod
+    def from_record(cls, job) -> "JobOut":
+        return cls(
+            id=job.id,
+            title=job.title,
+            status=job.status,
+            created_at=job.created_at.isoformat(),
+            started_at=job.started_at.isoformat() if job.started_at else None,
+            finished_at=job.finished_at.isoformat() if job.finished_at else None,
+            created_by=(
+                {"id": job.user.id, "name": job.user.name, "email": job.user.email}
+                if job.user else None
+            ),
+            source_type=job.source_type,
+            source_url=job.source_url,
+            source_filename=job.source_filename,
+            progress_percent=job.progress_percent,
+            progress_message=job.progress_message,
+            error=job.error,
+            platforms=job.platforms.split(",") if job.platforms else [],
+            mode=getattr(job, "mode", None) or "ai",
+            prompt_version=(
+                {
+                    "id": job.prompt_version.id,
+                    "version": job.prompt_version.version,
+                    "min_clip_duration": job.prompt_version.min_clip_duration,
+                    "max_clip_duration": job.prompt_version.max_clip_duration,
+                }
+                if getattr(job, "prompt_version", None) else None
+            ),
+            manual_segments=_parse_json_column(getattr(job, "manual_segments", None)),
+            user_prompt=getattr(job, "user_prompt", None),
+            scene_data=_parse_json_column(getattr(job, "scene_data", None)),
+            caption_style=_parse_json_column(getattr(job, "caption_style", None)),
+            audio_config=_parse_json_column(getattr(job, "audio_config", None)),
+            overlay_config=_parse_json_column(getattr(job, "overlay_config", None)),
+            story_config=_parse_json_column(getattr(job, "story_config", None)),
+            title_prefix=getattr(job, "title_prefix", None),
+            shared_with_tenant=getattr(job, "shared_with_tenant", False),
+            project=(
+                {"id": job.project.id, "name": job.project.name} if job.project else None
+            ),
+            tags=[{"id": t.id, "name": t.name, "color": t.color} for t in job.tags],
+            clips=[ClipOut.from_record(c) for c in sorted(job.clips, key=lambda x: x.index)],
+        )
