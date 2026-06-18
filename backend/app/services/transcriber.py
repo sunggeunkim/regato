@@ -1,3 +1,4 @@
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -11,17 +12,35 @@ from faster_whisper import WhisperModel
 from app.config import settings
 from app.models import Transcript, TranscriptSegment, Word
 
+logger = logging.getLogger(__name__)
+
 _model: WhisperModel | None = None
 
 
 def _get_model() -> WhisperModel:
     global _model
     if _model is None:
-        _model = WhisperModel(
-            settings.whisper_model_size,
-            device=settings.whisper_device,
-            compute_type=settings.whisper_compute_type,
-        )
+        try:
+            _model = WhisperModel(
+                settings.whisper_model_size,
+                device=settings.whisper_device,
+                compute_type=settings.whisper_compute_type,
+            )
+        except Exception as exc:
+            if settings.whisper_device == "cpu":
+                raise
+            logger.warning(
+                "Whisper failed to initialize on device=%r (%s); falling back "
+                "to CPU (compute_type=int8). Transcription will be slower until "
+                "the GPU is restored and the backend restarted.",
+                settings.whisper_device,
+                exc,
+            )
+            _model = WhisperModel(
+                settings.whisper_model_size,
+                device="cpu",
+                compute_type="int8",
+            )
     return _model
 
 
