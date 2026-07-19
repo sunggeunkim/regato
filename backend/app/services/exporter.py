@@ -28,7 +28,7 @@ PLATFORM_PRESETS = {
         "video_bitrate": "8000k",
         "audio_bitrate": "192k",
         "audio_sample_rate": "48000",
-        "max_duration": 60,
+        "max_duration": 180,
         "fps": 30,
     },
 }

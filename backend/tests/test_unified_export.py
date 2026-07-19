@@ -165,3 +165,20 @@ async def test_job_detail_universal_clips_have_exports(user_client, db):
     assert len(clip_data["exports"]) == 1
     assert clip_data["exports"][0]["platform"] == "universal"
     assert "universal" in clip_data["exports"][0]["filename"]
+
+
+def _args_after(argv, flag):
+    return argv[argv.index(flag) + 1]
+
+
+def test_universal_preset_allows_long_clips():
+    # universal targets no real platform; its cap is only a safety net and must
+    # not truncate 1-3 minute clips (other presets cap at real platform limits).
+    assert PLATFORM_PRESETS["universal"]["max_duration"] == 180
+
+
+def test_universal_export_command_uses_180s_cap():
+    from app.services.exporter import build_export_command
+
+    argv = build_export_command("in.mp4", "universal", "out.mp4")
+    assert _args_after(argv, "-t") == "180"
