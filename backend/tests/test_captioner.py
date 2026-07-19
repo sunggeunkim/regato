@@ -74,3 +74,53 @@ def test_build_caption_command():
     assert argv[argv.index("-vf") + 1] == "ass=subs.ass"
     assert argv[argv.index("-c:a") + 1] == "copy"
     assert argv[-1] == "out.mp4"
+
+
+class _FcListResult:
+    def __init__(self, stdout: str):
+        self.stdout = stdout
+
+
+def _mock_fc_list(monkeypatch, stdout: str):
+    def fake_run(cmd, **kwargs):
+        assert cmd[0] == "fc-list"
+        return _FcListResult(stdout)
+
+    monkeypatch.setattr(captioner.subprocess, "run", fake_run)
+
+
+def test_pick_font_prefers_noto_sans_cjk_kr(monkeypatch):
+    # Debian's fonts-noto-cjk (installed in the backend image) exposes the
+    # family "Noto Sans CJK KR" — it must win over lower-priority entries.
+    _mock_fc_list(monkeypatch, "NanumGothic\nNoto Sans CJK KR\nGulim\n")
+    assert captioner._pick_font() == "Noto Sans CJK KR"
+
+
+def test_pick_font_walks_priority_order(monkeypatch):
+    _mock_fc_list(monkeypatch, "Gulim\nNanumGothic\n")
+    assert captioner._pick_font() == "NanumGothic"
+
+
+def test_pick_font_multi_family_line_uses_first_family(monkeypatch):
+    # fc-list emits comma-separated family aliases on one line.
+    _mock_fc_list(monkeypatch, "Noto Sans CJK KR,Noto Sans CJK KR Regular\n")
+    assert captioner._pick_font() == "Noto Sans CJK KR"
+
+
+def test_pick_font_unknown_korean_font_still_used(monkeypatch):
+    # Any lang=ko font beats the Arial fallback, even if not in the list.
+    _mock_fc_list(monkeypatch, "Some Hangul Font\n")
+    assert captioner._pick_font() == "Some Hangul Font"
+
+
+def test_pick_font_no_korean_fonts_falls_back_to_arial(monkeypatch):
+    _mock_fc_list(monkeypatch, "")
+    assert captioner._pick_font() == "Arial"
+
+
+def test_pick_font_missing_fc_list_falls_back_to_arial(monkeypatch):
+    def raise_missing(cmd, **kwargs):
+        raise FileNotFoundError("fc-list not installed")
+
+    monkeypatch.setattr(captioner.subprocess, "run", raise_missing)
+    assert captioner._pick_font() == "Arial"
