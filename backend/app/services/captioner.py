@@ -10,6 +10,7 @@ def _pick_font() -> str:
     """Pick a font that supports CJK characters, falling back to Arial."""
     # Priority list of Korean fonts (most common/reliable first)
     korean_fonts = [
+        "Noto Sans CJK KR",  # Debian fonts-noto-cjk (installed in the backend image)
         "Noto Sans KR",
         "Noto Serif KR",
         "Nanum Gothic",
