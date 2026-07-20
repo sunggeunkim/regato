@@ -8,8 +8,8 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
 
     # Whisper
-    whisper_model_size: str = "base"
-    whisper_device: str = "cpu"
+    whisper_model_size: str = "large-v3-turbo"
+    whisper_device: str = "cuda"
     whisper_compute_type: str = "int8"
 
     # Paths
