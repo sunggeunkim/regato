@@ -113,8 +113,15 @@ class FakeFfmpegService:
         return self._touch(output_path)
 
 
-async def _run_in_thread(func, *args):
-    """Synchronous shim for run_in_thread: just call the function inline."""
+async def _run_in_thread(func, *args, check_cancelled=None):
+    """Synchronous shim for run_in_thread: just call the function inline.
+
+    Mirrors run_transcription_in_thread's contract: if a cancellation check is
+    supplied it runs at the point the real GPU slot would have been acquired,
+    before any work.
+    """
+    if check_cancelled is not None:
+        check_cancelled()
     return func(*args)
 
 

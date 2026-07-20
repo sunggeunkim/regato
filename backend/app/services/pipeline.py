@@ -385,7 +385,10 @@ class TranscribeStage:
             },
         )
         ctx.transcript = await ctx.deps.run_transcription_in_thread(
-            ctx.deps.transcriber.transcribe, ctx.video_path, ctx.job_dir
+            ctx.deps.transcriber.transcribe,
+            ctx.video_path,
+            ctx.job_dir,
+            check_cancelled=ctx.check_cancelled,
         )
         ctx.transcript_path.write_text(ctx.transcript.model_dump_json(indent=2))
         ctx.deps.storage_backend_factory().upload(
