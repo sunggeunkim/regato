@@ -5,7 +5,7 @@ from pathlib import Path
 class Settings(BaseSettings):
     # OpenAI
     openai_api_key: str = ""
-    openai_model: str = "gpt-4o-mini"
+    openai_model: str = "gpt-5.4-nano"
 
     # Whisper
     whisper_model_size: str = "large-v3-turbo"

@@ -57,7 +57,8 @@ FastAPI application. All commands run from `backend/` directory.
 - `database.py` — Async SQLAlchemy engine, `AsyncSessionLocal`, `Base`, `get_db` dependency
 - `db_models.py` — All ORM models: `Tenant`, `TenantMembership`, `User`, `Session`, `Project`, `JobRecord`, `ClipRecord`, `Tag`, and more
 - `models.py` — Pydantic request/response models
-- `job_repository.py` — Async query functions for job CRUD (replaces old `JobStore`)
+- `job_repository.py`, `clip_repository.py`, `project_repository.py`, `tenant_repository.py` — Aggregate persistence modules. Async query/mutation functions that flush; callers own the transaction boundary (`db.commit()`). Scoped reads compose the tenant-scope seam.
+- `tenant_scope.py` — The one home for tenant visibility + access rules. Query predicates (`visible_jobs`, `library_clips`, `visible_projects`) return SQLAlchemy boolean expressions for `.where(...)`; access grants (`can_read_project`, `can_write_project`, `can_read_job`) are pure decisions given a tenant role (async DB wrappers live in `auth.py` and delegate here).
 - `auth.py` — Google OAuth via Authlib, session-based auth, dependency functions (`get_current_user`, `require_approved`, `require_admin`)
 - `seed.py` — On startup, promotes `ADMIN_EMAIL` user to admin role
 - `event_bus.py` — In-process asyncio pub/sub for SSE progress events
@@ -66,7 +67,9 @@ FastAPI application. All commands run from `backend/` directory.
 **Routes** (`backend/app/routes/`): All under `/api`. Major routers: `auth`, `admin`, `jobs`, `clips`, `clip_library`, `projects`, `prompts`, `tags`, `tenants`, `templates`, `audio`, `overlays`, `watermarks`, `social`, `tts`, `notifications`, `health`.
 
 **Services** (`backend/app/services/`): Stateless functions, each wrapping one pipeline stage:
-- `pipeline.py` — Orchestrator: chains all stages, emits progress via `event_bus`, saves state via `job_repository`. Entry point is `run_pipeline(job_id, source)`, launched as `asyncio.create_task`.
+- `pipeline.py` — Orchestrator: a fold over `Stage` objects, each carrying the dual emit-to-`event_bus` + save-to-job-record pattern. Story mode and standard mode share one per-clip path (both are `ClipSource` instances: 1 segment vs N). External surface (don't change without updating `routes/jobs.py`): `run_pipeline(job_id, source)` (launched as `asyncio.create_task`), `request_cancel(job_id)`, `JobCancelledError`.
+- `pipeline_runner.py` — Stage-execution primitives shared by the pipeline: `Stage` protocol, `run_stages` (with cancellation checks), `ProgressReporter`, and `JobCancelledError`.
+- `clip_renderer.py` — The Clip-rendering module: the single home for turning source time ranges into a captioned, platform-exported clip (extract → crop → optional caption → optional multi-segment merge → optional audio mix → optional intro/outro overlays → export per platform → export records). Owns threading and storage-key construction; callers supply an optional `on_step` progress hook and persist the returned export records. Used by both `pipeline.py` and the clip-editing route handlers.
 - `downloader.py` — `yt-dlp` Python API
 - `transcriber.py` — `ffmpeg` audio extraction → `faster-whisper` with word-level timestamps (model is a cached singleton)
 - `analyzer.py` — OpenAI structured outputs (`beta.chat.completions.parse`) with `AnalysisResponse` Pydantic model
@@ -75,7 +78,7 @@ FastAPI application. All commands run from `backend/` directory.
 - `captioner.py` — Generates ASS subtitle file with `\kf` karaoke tags → `ffmpeg` burn-in
 - `exporter.py` — Platform-specific ffmpeg encoding presets (bitrate/audio/fps differ per platform)
 - `storage.py` — Pluggable local/S3 storage behind a single `StorageBackend` protocol. Two adapters: `LocalStorageBackend` (no-op for upload/download/delete/delete_prefix, returns `None` from `stream()` so route handlers fall through to local file responses) and `S3StorageBackend` (boto3 with path-style addressing — works against AWS S3, Cloudflare R2, self-hosted Garage on TrueNAS, MinIO, or any S3-compatible store). Callers use `get_storage_backend()` to fetch a lazily-initialised singleton; object keys come from the `storage_keys` builder module rather than inline f-strings. A `FakeStorageBackend` in-memory adapter is provided for tests. The backend is currently configured for Garage on TrueNAS.
-- Additional: `queue_manager.py`, `audio_mixer.py`, `tts.py`, `overlay.py`, `watermark.py`, `translator.py`, `scene_detector.py`, `caption_generator.py`, `subtitle_generator.py`, `merger.py`, `ffmpeg_utils.py`, `notifier.py`
+- Additional: `queue_manager.py`, `audio_mixer.py`, `tts.py`, `overlay.py`, `watermark.py`, `translator.py`, `scene_detector.py`, `caption_generator.py`, `subtitle_generator.py`, `merger.py`, `ffmpeg_utils.py`, `notifier.py`, `storage_keys.py`
 
 ### Frontend (`frontend/src/`)
 
@@ -85,7 +88,7 @@ React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
 - `api.js` — Fetch wrappers + `EventSource` subscription
 - `hooks/useSSE.js` — React hook managing SSE connection state
 
-**Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`
+**Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
 
 No lint, format, or test scripts are configured for the frontend.
 
@@ -114,11 +117,25 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 - `ADMIN_EMAIL` — user with this email is auto-promoted to admin
 
 **Optional (with defaults):**
-- `OPENAI_MODEL` (`gpt-4o-mini`)
-- `WHISPER_MODEL_SIZE` (`base`), `WHISPER_DEVICE` (`cpu`), `WHISPER_COMPUTE_TYPE` (`int8`)
+- `OPENAI_MODEL` (`gpt-5.4-nano`)
+- `WHISPER_MODEL_SIZE` (`large-v3-turbo`), `WHISPER_DEVICE` (`cuda`), `WHISPER_COMPUTE_TYPE` (`int8`)
 - `DATA_DIR` (`./data`), `UPLOAD_MAX_SIZE_MB` (`2048`)
 - `HOST` (`0.0.0.0`), `PORT` (`8000`)
 - `SESSION_MAX_AGE_DAYS` (`7`)
 - `STORAGE_BACKEND` (`local` or `s3`), `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT_URL` (required for any non-AWS S3 backend, e.g., Garage or R2)
 - `TTS_PROVIDER` (`openai`)
 - `FFMPEG_HWACCEL` (`auto`) — `none` forces libx264, `cuda` forces h264_nvenc, `auto` detects NVENC at startup
+
+## Agent skills
+
+### Issue tracker
+
+Issues and PRDs live as GitHub issues in `sunggeunkim/regato`, managed via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical triage roles using default label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.

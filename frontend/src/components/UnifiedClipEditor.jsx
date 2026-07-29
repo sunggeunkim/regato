@@ -5,7 +5,7 @@ import WordTimeline from "./WordTimeline";
 import WordEditorSidebar from "./WordEditorSidebar";
 import BottomSheet from "./BottomSheet";
 import CaptionStyleEditor from "./CaptionStyleEditor";
-import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle, getClipVersionData } from "../api";
+import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
 
 // Utility functions from ClipEditor
 function formatTimeInput(s) {
@@ -24,7 +24,7 @@ function parseTimeInput(str) {
   return parseFloat(str) || 0;
 }
 
-export default function UnifiedClipEditor({ clip, activeVersion = null, onSave, onClose }) {
+export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const videoRef = useRef(null);
 
   // Context window: show ±60s around the clip (or until video boundaries)
@@ -106,52 +106,41 @@ export default function UnifiedClipEditor({ clip, activeVersion = null, onSave, 
     return () => { cancelled = true; };
   }, [sourceVideoUrl]);
 
-  // Load transcript and caption style on mount (or when active version changes)
+  // Load transcript and caption style on mount. The editor always opens on the
+  // clip's latest saved state (DB boundaries + latest edited transcript +
+  // latest caption style). Saved versions are export snapshots and do not
+  // drive what the editor loads.
   useEffect(() => {
-    console.log('🎬 UnifiedClipEditor mounted, clip.id:', clip.id, 'job_id:', clip.job_id, 'activeVersion:', activeVersion);
+    console.log('🎬 UnifiedClipEditor mounted, clip.id:', clip.id, 'job_id:', clip.job_id);
     loadAll();
-  }, [clip.id, activeVersion]);
+  }, [clip.id]);
 
   const loadAll = async () => {
     setLoadingWords(true);
     setIsLoadingStyle(true);
     setWordsError(null);
 
-    // Step 1: if a version is active, fetch its data first
-    let versionData = null;
-    if (activeVersion) {
-      try {
-        versionData = await getClipVersionData(clip.id, activeVersion);
-        console.log('📦 Loaded version data for', activeVersion, '— words:', versionData.words?.length, 'has_style:', !!versionData.caption_style);
-        if (versionData.boundaries) {
-          setTrimStart(versionData.boundaries.start_time);
-          setTrimEnd(versionData.boundaries.end_time);
-        }
-      } catch (err) {
-        console.error('❌ Failed to load version data:', err);
-      }
-    }
-
-    // Step 2: load transcript words for the context window
+    // Step 1: load transcript words for the context window
     try {
       const jobData = await getTranscript(clip.job_id);
-      let allWords = jobData.segments?.flatMap((seg) => seg.words || []) || [];
+      const jobWords = jobData.segments?.flatMap((seg) => seg.words || []) || [];
+      let allWords = jobWords;
 
-      // Overlay version words if available; otherwise fall back to clip-specific edits
-      if (versionData?.words?.length) {
-        const versionMap = new Map(versionData.words.map((w) => [`${w.start}-${w.end}`, w]));
-        allWords = allWords.map((w) => versionMap.get(`${w.start}-${w.end}`) || w);
-      } else {
-        try {
-          const clipData = await getClipTranscript(clip.id);
-          const editedWords = clipData.words || [];
-          if (editedWords.length > 0) {
-            const editedMap = new Map(editedWords.map((w) => [`${w.start}-${w.end}`, w]));
-            allWords = allWords.map((w) => editedMap.get(`${w.start}-${w.end}`) || w);
-          }
-        } catch (clipErr) {
-          // No clip-specific transcript, use full transcript as-is
+      // Splice the clip's edited words over the clip's time range. The backend
+      // returns exactly the words inside the clip boundaries, so the surrounding
+      // job words line up without overlap, and words the user deleted stay deleted.
+      try {
+        const clipData = await getClipTranscript(clip.id);
+        const editedWords = clipData.words || [];
+        if (editedWords.length > 0) {
+          allWords = [
+            ...jobWords.filter((w) => w.end <= clip.start_time),
+            ...editedWords,
+            ...jobWords.filter((w) => w.start >= clip.end_time),
+          ];
         }
+      } catch (clipErr) {
+        // No clip-specific transcript, use full transcript as-is
       }
 
       const contextWords = allWords.filter((w) => w.end >= contextStart && w.start <= contextEnd);
@@ -163,18 +152,12 @@ export default function UnifiedClipEditor({ clip, activeVersion = null, onSave, 
       setLoadingWords(false);
     }
 
-    // Step 3: caption style (version > clip > job > default)
+    // Step 2: caption style (clip > job > default)
     try {
-      if (versionData?.caption_style) {
-        setOriginalCaptionStyle(versionData.caption_style);
-        setCaptionStyle(versionData.caption_style);
-        setCaptionStyleSource("version");
-      } else {
-        const { style, source } = await getClipCaptionStyle(clip.id);
-        setOriginalCaptionStyle(style);
-        setCaptionStyle(style);
-        setCaptionStyleSource(source); // "clip" or "job"
-      }
+      const { style, source } = await getClipCaptionStyle(clip.id);
+      setOriginalCaptionStyle(style);
+      setCaptionStyle(style);
+      setCaptionStyleSource(source); // "clip" or "job"
     } catch (err) {
       const defaultStyle = {
         font_family: "auto",
@@ -398,9 +381,10 @@ export default function UnifiedClipEditor({ clip, activeVersion = null, onSave, 
     setEditedWordIndices(new Set());
     setDeletedWordCount(0);
     setError(null);
-    // Reload everything (transcript, caption style, boundaries) from the
-    // current version (or original if no version selected). loadAll resets
-    // trimStart/trimEnd from the version's boundaries when applicable.
+    // Reload transcript and caption style from the clip's latest saved state,
+    // and drop any unsaved boundary drag.
+    setTrimStart(clip.start_time);
+    setTrimEnd(clip.end_time);
     loadAll();
   };
 
@@ -622,8 +606,6 @@ export default function UnifiedClipEditor({ clip, activeVersion = null, onSave, 
                 <span className="font-medium">Caption Style</span>
                 {isLoadingStyle ? (
                   <span className="text-xs text-gray-400">Loading...</span>
-                ) : captionStyleSource === "version" ? (
-                  <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">From "{activeVersion}"</span>
                 ) : captionStyleSource === "clip" ? (
                   <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded">Customized</span>
                 ) : (

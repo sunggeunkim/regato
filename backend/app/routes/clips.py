@@ -1106,8 +1106,10 @@ async def generate_captioned_edit(
     if not words:
         raise HTTPException(status_code=400, detail="No transcript available")
 
-    # Adjust timestamps relative to clip start (cropped video starts at 0:00)
-    words = [
+    # Captions burn onto the cropped video, which starts at 0:00, so the burn-in
+    # needs clip-relative timestamps. `words` stays absolute - that is the timebase
+    # every persisted transcript uses.
+    relative_words = [
         Word(text=w.text, start=w.start - clip.start_time, end=w.end - clip.start_time)
         for w in words
     ]
@@ -1130,7 +1132,7 @@ async def generate_captioned_edit(
     await run_in_thread(
         captioner.burn_captions,
         cropped_path,
-        words,
+        relative_words,
         captioned_path,
         caption_style,
     )
@@ -1143,7 +1145,7 @@ async def generate_captioned_edit(
     get_storage_backend().upload(clean_path, storage_keys.clip_export(job_id, clean_filename))
     logger.info(f"Created clean version '{version_name}' for {clip_name}")
 
-    # Save versioned transcript
+    # Save versioned transcript (absolute source timestamps)
     transcript_filename = f"{clip_name}_transcript_{safe_name}.json"
     transcript_path = clips_dir / transcript_filename
     transcript_path.write_text(json.dumps({"words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]}, indent=2))
@@ -1165,6 +1167,7 @@ async def generate_captioned_edit(
         "clean_filename": clean_filename,  # Filename without captions
         "transcript_filename": transcript_filename,
         "caption_style_filename": style_filename,
+        "timebase": "absolute",
         "boundaries": {
             "start_time": clip.start_time,
             "end_time": clip.end_time
@@ -1271,6 +1274,7 @@ async def list_clip_versions(
                 "clean_filename": original_clean_filename,
                 "transcript_filename": transcript_filename,
                 "caption_style_filename": style_filename,
+                "timebase": "absolute",
                 "boundaries": {
                     "start_time": clip.start_time,
                     "end_time": clip.end_time
@@ -1325,6 +1329,73 @@ async def set_active_version(
     return {"ok": True, "active_version": version_name}
 
 
+def _job_word_starts(job_id: str) -> list[float]:
+    """Every word start in the job transcript, in absolute source time."""
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
+    if not transcript_path.exists():
+        return []
+
+    transcript_data = json.loads(transcript_path.read_text())
+    return [
+        w["start"]
+        for seg in transcript_data.get("segments", [])
+        for w in seg.get("words", [])
+    ]
+
+
+def _to_absolute_words(
+    words: list[dict], version: dict, boundaries: dict, job_id: str
+) -> list[dict]:
+    """Normalise a version transcript to absolute source timestamps.
+
+    Versions written before the `timebase` marker stored clip-relative times for
+    edited versions and absolute times for the auto-migrated `Original`, with
+    nothing on disk to tell the two apart. Both readings were produced by
+    filtering to the clip's own range, so start by asking which one lands inside
+    that range. When both do - a clip whose words all sit late enough that the
+    unshifted times also fall within the boundaries - fall back to the job
+    transcript: edits only ever changed word text, never timings, so the correct
+    reading is the one whose timestamps line up with real words.
+    """
+    if not words or version.get("timebase") == "absolute":
+        return words
+
+    start_time = boundaries["start_time"]
+    end_time = boundaries["end_time"]
+    shifted = [
+        {**w, "start": w["start"] + start_time, "end": w["end"] + start_time}
+        for w in words
+    ]
+
+    def fits_clip(candidate: list[dict]) -> bool:
+        return (
+            min(w["start"] for w in candidate) >= start_time - 1.0
+            and max(w["end"] for w in candidate) <= end_time + 1.0
+        )
+
+    as_is_fits = fits_clip(words)
+    shifted_fits = fits_clip(shifted)
+    if as_is_fits != shifted_fits:
+        return words if as_is_fits else shifted
+
+    if not as_is_fits:
+        return words  # neither reading fits; leave the file as written
+
+    job_starts = _job_word_starts(job_id)
+    if not job_starts:
+        return words
+
+    def alignment(candidate: list[dict]) -> int:
+        return sum(
+            1
+            for w in candidate
+            if any(abs(w["start"] - s) < 0.05 for s in job_starts)
+        )
+
+    return shifted if alignment(shifted) > alignment(words) else words
+
+
 @router.get("/clips/{clip_id}/version/{version_name}")
 async def get_clip_version_data(
     clip_id: str,
@@ -1352,10 +1423,17 @@ async def get_clip_version_data(
     if not version:
         raise HTTPException(status_code=404, detail=f"Version '{version_name}' not found")
 
-    # Load transcript
+    # Boundaries predate some metadata files; fall back to the clip's own range
+    boundaries = version.get("boundaries") or {
+        "start_time": clip.start_time,
+        "end_time": clip.end_time,
+    }
+
+    # Load transcript, normalised to absolute source timestamps
     transcript_path = clips_dir / version["transcript_filename"]
     get_storage_backend().download(storage_keys.clip_export(job_id, version['transcript_filename']), transcript_path)
     words = json.loads(transcript_path.read_text())["words"] if transcript_path.exists() else []
+    words = _to_absolute_words(words, version, boundaries, job_id)
 
     # Load caption style
     caption_style = None
@@ -1369,7 +1447,7 @@ async def get_clip_version_data(
         "version_name": version_name,
         "words": words,
         "caption_style": caption_style,
-        "boundaries": version["boundaries"],
+        "boundaries": boundaries,
         "created_at": version["created_at"]
     }
 

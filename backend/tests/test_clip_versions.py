@@ -110,6 +110,212 @@ def _stop_patches(patchers):
         p.stop()
 
 
+def _write_job_transcript(job_id, segments):
+    """Write a job transcript with absolute word timestamps."""
+    job_dir = settings.data_dir / "jobs" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "transcript.json").write_text(json.dumps({"segments": segments}))
+
+
+def _write_version_transcript(job_id, clip_name, safe_name, words):
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    path = clips_dir / f"{clip_name}_transcript_{safe_name}.json"
+    path.write_text(json.dumps({"words": words}))
+    return path
+
+
+# ==================== TIMEBASE TESTS ====================
+
+
+@pytest.mark.asyncio
+async def test_generate_version_persists_absolute_words_and_burns_relative(user_client, db):
+    """Version transcripts are absolute; caption burn-in gets clip-relative words."""
+    await _setup_job_with_clip(db, project_id="tb-proj-1", job_id="tb-job-1", clip_id="tb-clip-1")
+
+    _write_job_transcript("tb-job-1", [
+        {
+            "start": 10.0,
+            "end": 40.0,
+            "text": "hello world",
+            "words": [
+                {"text": "hello", "start": 12.0, "end": 12.5},
+                {"text": "world", "start": 30.0, "end": 30.5},
+            ],
+        },
+    ])
+
+    clips_dir = settings.data_dir / "jobs" / "tb-job-1" / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    (clips_dir / "clip_001_cropped.mp4").write_bytes(b"cropped-data")
+
+    burned = {}
+
+    def _fake_burn(video_path, words, output_path, caption_style=None):
+        burned["words"] = [(w.text, w.start, w.end) for w in words]
+        output_path.write_bytes(b"captioned-data")
+        return output_path
+
+    with patch("app.services.captioner.burn_captions", side_effect=_fake_burn):
+        res = await user_client.post(
+            "/api/clips/tb-clip-1/generate-captioned-edit",
+            json={"version_name": "v1"},
+        )
+    assert res.status_code == 200, res.text
+
+    # Burn-in receives clip-relative times (cropped video starts at 0:00)
+    assert burned["words"] == [("hello", 2.0, 2.5), ("world", 20.0, 20.5)]
+
+    # Persisted transcript keeps absolute source times
+    saved = json.loads((clips_dir / "clip_001_transcript_v1.json").read_text())
+    assert [(w["text"], w["start"], w["end"]) for w in saved["words"]] == [
+        ("hello", 12.0, 12.5),
+        ("world", 30.0, 30.5),
+    ]
+
+    metadata = json.loads((clips_dir / "clip_001_versions.json").read_text())
+    assert metadata["versions"][0]["timebase"] == "absolute"
+
+    # And the endpoint reads them back unchanged
+    res = await user_client.get("/api/clips/tb-clip-1/version/v1")
+    assert res.status_code == 200
+    assert [(w["text"], w["start"]) for w in res.json()["words"]] == [("hello", 12.0), ("world", 30.0)]
+
+
+@pytest.mark.asyncio
+async def test_version_data_shifts_legacy_relative_words(user_client, db):
+    """A legacy version file (no timebase, clip-relative) is returned as absolute."""
+    await _setup_job_with_clip(db, project_id="tb-proj-2", job_id="tb-job-2", clip_id="tb-clip-2")
+
+    versions = [
+        {
+            "name": "legacy",
+            "created_at": "2024-01-01T00:00:00Z",
+            "captioned_filename": "clip_001_captioned_legacy.mp4",
+            "clean_filename": "clip_001_clean_legacy.mp4",
+            "transcript_filename": "clip_001_transcript_legacy.json",
+            "caption_style_filename": None,
+            "boundaries": {"start_time": 10.0, "end_time": 40.0},
+        },
+    ]
+    _create_version_metadata("tb-job-2", "clip_001", versions, active_version="legacy")
+    _write_version_transcript("tb-job-2", "clip_001", "legacy", [
+        {"text": "hello", "start": 2.0, "end": 2.5},
+        {"text": "world", "start": 20.0, "end": 20.5},
+    ])
+
+    res = await user_client.get("/api/clips/tb-clip-2/version/legacy")
+    assert res.status_code == 200
+    assert [(w["text"], w["start"], w["end"]) for w in res.json()["words"]] == [
+        ("hello", 12.0, 12.5),
+        ("world", 30.0, 30.5),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_version_data_shifts_late_starting_legacy_relative_words(user_client, db):
+    """Relative words that also fit the clip range unshifted are resolved by the job transcript.
+
+    Clip 10-40 with a legacy relative transcript starting at 12s: both readings
+    (12s and 22s) sit inside the boundaries, so containment alone cannot tell
+    them apart. The job transcript has words at 22s/28s and none at 12s/18s.
+    """
+    await _setup_job_with_clip(db, project_id="tb-proj-5", job_id="tb-job-5", clip_id="tb-clip-5")
+
+    _write_job_transcript("tb-job-5", [
+        {
+            "start": 10.0,
+            "end": 40.0,
+            "text": "hello world",
+            "words": [
+                {"text": "hello", "start": 22.0, "end": 22.5},
+                {"text": "world", "start": 28.0, "end": 28.5},
+            ],
+        },
+    ])
+
+    versions = [
+        {
+            "name": "legacy-late",
+            "created_at": "2024-01-01T00:00:00Z",
+            "captioned_filename": "clip_001_captioned_legacy_late.mp4",
+            "clean_filename": "clip_001_clean_legacy_late.mp4",
+            "transcript_filename": "clip_001_transcript_legacy_late.json",
+            "caption_style_filename": None,
+            "boundaries": {"start_time": 10.0, "end_time": 40.0},
+        },
+    ]
+    _create_version_metadata("tb-job-5", "clip_001", versions, active_version="legacy-late")
+    _write_version_transcript("tb-job-5", "clip_001", "legacy_late", [
+        {"text": "HELLO", "start": 12.0, "end": 12.5},
+        {"text": "world", "start": 18.0, "end": 18.5},
+    ])
+
+    res = await user_client.get("/api/clips/tb-clip-5/version/legacy-late")
+    assert res.status_code == 200
+    assert [(w["text"], w["start"], w["end"]) for w in res.json()["words"]] == [
+        ("HELLO", 22.0, 22.5),
+        ("world", 28.0, 28.5),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_version_data_leaves_legacy_absolute_words_alone(user_client, db):
+    """A legacy file already in absolute time (e.g. auto-migrated Original) is untouched."""
+    await _setup_job_with_clip(db, project_id="tb-proj-3", job_id="tb-job-3", clip_id="tb-clip-3")
+
+    versions = [
+        {
+            "name": "Original",
+            "created_at": "2024-01-01T00:00:00Z",
+            "captioned_filename": "clip_001_captioned.mp4",
+            "clean_filename": "clip_001_clean_original.mp4",
+            "transcript_filename": "clip_001_transcript_original.json",
+            "caption_style_filename": None,
+            "boundaries": {"start_time": 10.0, "end_time": 40.0},
+        },
+    ]
+    _create_version_metadata("tb-job-3", "clip_001", versions, active_version="Original")
+    _write_version_transcript("tb-job-3", "clip_001", "original", [
+        {"text": "hello", "start": 12.0, "end": 12.5},
+        {"text": "world", "start": 30.0, "end": 30.5},
+    ])
+
+    res = await user_client.get("/api/clips/tb-clip-3/version/Original")
+    assert res.status_code == 200
+    assert [(w["text"], w["start"], w["end"]) for w in res.json()["words"]] == [
+        ("hello", 12.0, 12.5),
+        ("world", 30.0, 30.5),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_version_data_without_boundaries_falls_back_to_clip(user_client, db):
+    """Metadata predating the boundaries field must not 500."""
+    await _setup_job_with_clip(db, project_id="tb-proj-4", job_id="tb-job-4", clip_id="tb-clip-4")
+
+    versions = [
+        {
+            "name": "old",
+            "created_at": "2024-01-01T00:00:00Z",
+            "captioned_filename": "clip_001_captioned_old.mp4",
+            "clean_filename": "clip_001_clean_old.mp4",
+            "transcript_filename": "clip_001_transcript_old.json",
+            "caption_style_filename": None,
+        },
+    ]
+    _create_version_metadata("tb-job-4", "clip_001", versions, active_version="old")
+    _write_version_transcript("tb-job-4", "clip_001", "old", [
+        {"text": "hello", "start": 2.0, "end": 2.5},
+    ])
+
+    res = await user_client.get("/api/clips/tb-clip-4/version/old")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["boundaries"] == {"start_time": 10.0, "end_time": 40.0}
+    assert data["words"][0]["start"] == 12.0
+
+
 # ==================== DELETE VERSION TESTS ====================
 
 

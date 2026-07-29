@@ -824,3 +824,45 @@ async def test_split_outside_clip_range(user_client, db):
         json={"split_time": 5.0},
     )
     assert res.status_code == 400
+
+
+# ==================== TRANSCRIPT RELOAD TESTS ====================
+
+@pytest.mark.asyncio
+async def test_edited_transcript_survives_reload(user_client, db):
+    """The editor's reload contract: typo fixes and deletions come back, not the original words."""
+    from app.config import settings
+
+    await _setup_job_with_clip(
+        db, project_id="rt-proj-1", job_id="rt-job-1", clip_id="rt-clip-1",
+        clip_start=10.0, clip_end=30.0,
+    )
+    _make_source_video("rt-job-1")
+    _make_transcript("rt-job-1")
+    clips_dir = settings.data_dir / "jobs" / "rt-job-1" / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    (clips_dir / "clip_001_cropped.mp4").write_bytes(b"cropped-data")
+
+    # The editor posts its whole context window: a fixed typo ("this" -> "THIS"),
+    # a deleted word ("is"), and context words outside the clip boundaries.
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/rt-clip-1/edit-transcript",
+            json={"words": [
+                {"text": "Hello", "start": 5.0, "end": 6.0},
+                {"text": "world", "start": 6.0, "end": 7.0},
+                {"text": "THIS", "start": 15.0, "end": 16.0},
+                {"text": "a", "start": 25.0, "end": 26.0},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
+
+    res = await user_client.get("/api/clips/rt-clip-1/transcript")
+    assert res.status_code == 200
+    assert [(w["text"], w["start"]) for w in res.json()["words"]] == [
+        ("THIS", 15.0),
+        ("a", 25.0),
+    ]
