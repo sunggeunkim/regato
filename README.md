@@ -154,9 +154,9 @@ All settings are in `backend/.env` (see [.env.example](.env.example)):
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OPENAI_API_KEY` | — | **Required.** Your OpenAI API key |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Model used for segment analysis |
-| `WHISPER_MODEL_SIZE` | `base` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v3` |
-| `WHISPER_DEVICE` | `cpu` | `cpu` or `cuda` (GPU) |
+| `OPENAI_MODEL` | `gpt-5.4-nano` | Model used for segment analysis |
+| `WHISPER_MODEL_SIZE` | `large-v3-turbo` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo` |
+| `WHISPER_DEVICE` | `cuda` | `cpu` or `cuda` (GPU) |
 | `WHISPER_COMPUTE_TYPE` | `int8` | `int8`, `float16`, or `float32` |
 | `DATA_DIR` | `./data` | Where uploads and generated clips are stored |
 | `STORAGE_BACKEND` | `local` | `local` or `s3` (enables Cloudflare R2 / S3 uploads) |
