@@ -1329,30 +1329,71 @@ async def set_active_version(
     return {"ok": True, "active_version": version_name}
 
 
-def _to_absolute_words(words: list[dict], version: dict, boundaries: dict) -> list[dict]:
+def _job_word_starts(job_id: str) -> list[float]:
+    """Every word start in the job transcript, in absolute source time."""
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
+    if not transcript_path.exists():
+        return []
+
+    transcript_data = json.loads(transcript_path.read_text())
+    return [
+        w["start"]
+        for seg in transcript_data.get("segments", [])
+        for w in seg.get("words", [])
+    ]
+
+
+def _to_absolute_words(
+    words: list[dict], version: dict, boundaries: dict, job_id: str
+) -> list[dict]:
     """Normalise a version transcript to absolute source timestamps.
 
     Versions written before the `timebase` marker stored clip-relative times for
-    edited versions and absolute times for the auto-migrated `Original`. A legacy
-    file reads as clip-relative when its words both fit inside the clip duration
-    and start before the clip does - an absolute transcript for this clip can do
-    neither. For clips starting near 0:00 the two readings coincide, so the shift
-    is a no-op there.
+    edited versions and absolute times for the auto-migrated `Original`, with
+    nothing on disk to tell the two apart. Both readings were produced by
+    filtering to the clip's own range, so start by asking which one lands inside
+    that range. When both do - a clip whose words all sit late enough that the
+    unshifted times also fall within the boundaries - fall back to the job
+    transcript: edits only ever changed word text, never timings, so the correct
+    reading is the one whose timestamps line up with real words.
     """
     if not words or version.get("timebase") == "absolute":
         return words
 
     start_time = boundaries["start_time"]
-    duration = boundaries["end_time"] - start_time
-    fits_in_clip = max(w["end"] for w in words) <= duration + 1.0
-    starts_before_clip = min(w["start"] for w in words) < start_time - 1.0
-    if not (fits_in_clip and starts_before_clip):
-        return words  # already absolute
-
-    return [
+    end_time = boundaries["end_time"]
+    shifted = [
         {**w, "start": w["start"] + start_time, "end": w["end"] + start_time}
         for w in words
     ]
+
+    def fits_clip(candidate: list[dict]) -> bool:
+        return (
+            min(w["start"] for w in candidate) >= start_time - 1.0
+            and max(w["end"] for w in candidate) <= end_time + 1.0
+        )
+
+    as_is_fits = fits_clip(words)
+    shifted_fits = fits_clip(shifted)
+    if as_is_fits != shifted_fits:
+        return words if as_is_fits else shifted
+
+    if not as_is_fits:
+        return words  # neither reading fits; leave the file as written
+
+    job_starts = _job_word_starts(job_id)
+    if not job_starts:
+        return words
+
+    def alignment(candidate: list[dict]) -> int:
+        return sum(
+            1
+            for w in candidate
+            if any(abs(w["start"] - s) < 0.05 for s in job_starts)
+        )
+
+    return shifted if alignment(shifted) > alignment(words) else words
 
 
 @router.get("/clips/{clip_id}/version/{version_name}")
@@ -1392,7 +1433,7 @@ async def get_clip_version_data(
     transcript_path = clips_dir / version["transcript_filename"]
     get_storage_backend().download(storage_keys.clip_export(job_id, version['transcript_filename']), transcript_path)
     words = json.loads(transcript_path.read_text())["words"] if transcript_path.exists() else []
-    words = _to_absolute_words(words, version, boundaries)
+    words = _to_absolute_words(words, version, boundaries, job_id)
 
     # Load caption style
     caption_style = None

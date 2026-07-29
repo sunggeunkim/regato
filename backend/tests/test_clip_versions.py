@@ -213,6 +213,53 @@ async def test_version_data_shifts_legacy_relative_words(user_client, db):
 
 
 @pytest.mark.asyncio
+async def test_version_data_shifts_late_starting_legacy_relative_words(user_client, db):
+    """Relative words that also fit the clip range unshifted are resolved by the job transcript.
+
+    Clip 10-40 with a legacy relative transcript starting at 12s: both readings
+    (12s and 22s) sit inside the boundaries, so containment alone cannot tell
+    them apart. The job transcript has words at 22s/28s and none at 12s/18s.
+    """
+    await _setup_job_with_clip(db, project_id="tb-proj-5", job_id="tb-job-5", clip_id="tb-clip-5")
+
+    _write_job_transcript("tb-job-5", [
+        {
+            "start": 10.0,
+            "end": 40.0,
+            "text": "hello world",
+            "words": [
+                {"text": "hello", "start": 22.0, "end": 22.5},
+                {"text": "world", "start": 28.0, "end": 28.5},
+            ],
+        },
+    ])
+
+    versions = [
+        {
+            "name": "legacy-late",
+            "created_at": "2024-01-01T00:00:00Z",
+            "captioned_filename": "clip_001_captioned_legacy_late.mp4",
+            "clean_filename": "clip_001_clean_legacy_late.mp4",
+            "transcript_filename": "clip_001_transcript_legacy_late.json",
+            "caption_style_filename": None,
+            "boundaries": {"start_time": 10.0, "end_time": 40.0},
+        },
+    ]
+    _create_version_metadata("tb-job-5", "clip_001", versions, active_version="legacy-late")
+    _write_version_transcript("tb-job-5", "clip_001", "legacy_late", [
+        {"text": "HELLO", "start": 12.0, "end": 12.5},
+        {"text": "world", "start": 18.0, "end": 18.5},
+    ])
+
+    res = await user_client.get("/api/clips/tb-clip-5/version/legacy-late")
+    assert res.status_code == 200
+    assert [(w["text"], w["start"], w["end"]) for w in res.json()["words"]] == [
+        ("HELLO", 22.0, 22.5),
+        ("world", 28.0, 28.5),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_version_data_leaves_legacy_absolute_words_alone(user_client, db):
     """A legacy file already in absolute time (e.g. auto-migrated Original) is untouched."""
     await _setup_job_with_clip(db, project_id="tb-proj-3", job_id="tb-job-3", clip_id="tb-clip-3")
