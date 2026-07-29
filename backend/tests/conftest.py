@@ -1,5 +1,12 @@
 import asyncio
 import os
+import shutil
+import tempfile
+
+# Route file writes to a throwaway directory. Without this, tests write into the
+# developer's real ./data and leftovers from one run leak into the next.
+_TEST_DATA_DIR = tempfile.mkdtemp(prefix="regato-tests-")
+os.environ["DATA_DIR"] = _TEST_DATA_DIR
 
 # Use SQLite for tests
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
@@ -47,6 +54,12 @@ def _reset_storage_backend_singleton():
     storage._backend_instance = None
     yield
     storage._backend_instance = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _cleanup_test_data_dir():
+    yield
+    shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)
 
 
 @pytest.fixture(scope="session")
