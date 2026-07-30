@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
-from app.database import get_db
+from app.database import get_db, get_session_maker
 from app.clip_repository import (
     add_clip,
     delete_clip,
@@ -186,7 +186,7 @@ async def delete_clips_endpoint(
     # Clean up files for each clip
     for clip in clip_records:
         job_id = clip.job_id
-        clip_name = f"clip_{clip.index + 1:03d}"
+        clip_name = clip.resolved_artifact_name
         clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
         # Delete all local files matching the clip prefix
@@ -205,6 +205,7 @@ async def merge_clips_endpoint(
     body: dict = Body(...),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
+    session_maker=Depends(get_session_maker),
 ):
     clip_ids = body.get("clip_ids", [])
     if not isinstance(clip_ids, list) or len(clip_ids) < 2:
@@ -277,10 +278,11 @@ async def merge_clips_endpoint(
     asyncio.create_task(
         _run_merge_pipeline(
             job_id=job_id,
-            clip_records=[(c.job_id, c.index) for c in clip_records],
+            clip_records=[(c.job_id, c.resolved_artifact_name) for c in clip_records],
             transition=merger_transition,
             fade_duration=float(fade_duration),
             platforms=platform_list,
+            session_maker=session_maker,
         )
     )
 
@@ -289,18 +291,27 @@ async def merge_clips_endpoint(
 
 async def _run_merge_pipeline(
     job_id: str,
-    clip_records: list[tuple[str, int]],
+    clip_records: list[tuple[str, str]],
     transition: str,
     fade_duration: float,
     platforms: list[str],
+    *,
+    session_maker=None,
 ):
-    """Background task that runs the merge pipeline."""
+    """Background task that runs the merge pipeline.
+
+    Takes its session factory rather than reaching for the module-level one, so
+    the task can be driven against any database - the same reason the main
+    pipeline receives its collaborators instead of importing them.
+    """
     from app.database import AsyncSessionLocal
     from app.event_bus import event_bus
 
+    session_maker = session_maker or AsyncSessionLocal
+
     try:
         # Update job status
-        async with AsyncSessionLocal() as db:
+        async with session_maker() as db:
             await update_job(db, job_id, status="processing", progress_percent=10,
                              progress_message="Collecting source clips...")
             await db.commit()
@@ -309,8 +320,7 @@ async def _run_merge_pipeline(
         # Collect clip file paths (prefer captioned, fall back to cropped, then
         # the raw extracted clip). Keys come from the storage-keys builders.
         clip_paths = []
-        for source_job_id, clip_index in clip_records:
-            clip_name = f"clip_{clip_index + 1:03d}"
+        for source_job_id, clip_name in clip_records:
             candidates = [
                 ("_captioned.mp4", storage_keys.clip_captioned(source_job_id, clip_name)),
                 ("_cropped.mp4", storage_keys.clip_cropped(source_job_id, clip_name)),
@@ -323,10 +333,10 @@ async def _run_merge_pipeline(
                     clip_paths.append(candidate)
                     break
             else:
-                raise FileNotFoundError(f"No clip file found for job {source_job_id} clip index {clip_index}")
+                raise FileNotFoundError(f"No clip file found for job {source_job_id} clip {clip_name}")
 
         # Run merge
-        async with AsyncSessionLocal() as db:
+        async with session_maker() as db:
             await update_job(db, job_id, progress_percent=30,
                              progress_message="Merging clips...")
             await db.commit()
@@ -340,7 +350,7 @@ async def _run_merge_pipeline(
         get_storage_backend().upload(merged_path, storage_keys.clip_merged(job_id))
 
         # Export for each platform
-        async with AsyncSessionLocal() as db:
+        async with session_maker() as db:
             await update_job(db, job_id, progress_percent=60,
                              progress_message="Exporting for platforms...")
             await db.commit()
@@ -364,7 +374,7 @@ async def _run_merge_pipeline(
             pass
 
         # Create clip record
-        async with AsyncSessionLocal() as db:
+        async with session_maker() as db:
             await add_clip(db, job_id, {
                 "index": 0,
                 "title": "Merged clip",
@@ -386,7 +396,7 @@ async def _run_merge_pipeline(
         event_bus.publish(job_id, "complete", {"percent": 100, "message": "Merge complete"})
 
     except Exception as e:
-        async with AsyncSessionLocal() as db:
+        async with session_maker() as db:
             await update_job(db, job_id, status="failed", error=str(e))
             await db.commit()
         event_bus.publish(job_id, "error", {"message": str(e)})
@@ -454,7 +464,7 @@ async def trim_clip_endpoint(
         raise HTTPException(status_code=400, detail="Minimum clip duration is 1 second")
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     # Find source video
@@ -594,7 +604,7 @@ async def edit_clip_transcript(
         logger.debug(f"First word: {words[0]}, Last word: {words[-1]}")
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
@@ -667,7 +677,7 @@ async def re_caption_clip(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     # Find the cropped source file
@@ -997,7 +1007,7 @@ async def get_clip_caption_style(
 
     # Check for clip-specific style
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
     style_path = clips_dir / f"{clip_name}_caption_style.json"
 
@@ -1045,7 +1055,7 @@ async def save_clip_caption_style(
 
     # Save to file: clip_XXX_caption_style.json
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1081,7 +1091,7 @@ async def generate_captioned_edit(
     burn_captions = body.get("burn_captions", True)  # Default to True for backward compatibility
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     # Load version metadata
@@ -1205,7 +1215,7 @@ async def list_clip_versions(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     metadata = _load_version_metadata(job_id, clip_name)
@@ -1315,7 +1325,7 @@ async def set_active_version(
     if not version_name:
         raise HTTPException(status_code=400, detail="version_name is required")
 
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     metadata = _load_version_metadata(clip.job_id, clip_name)
 
     # Validate version exists
@@ -1413,7 +1423,7 @@ async def get_clip_version_data(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     metadata = _load_version_metadata(job_id, clip_name)
@@ -1469,7 +1479,7 @@ async def delete_clip_version(
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     metadata = _load_version_metadata(job_id, clip_name)
@@ -1530,7 +1540,7 @@ async def download_clip_subtitle(
         raise HTTPException(status_code=400, detail="Format must be 'srt' or 'vtt'")
 
     # Load transcript words for this clip
-    clip_name = f"clip_{clip.index + 1:03d}"
+    clip_name = clip.resolved_artifact_name
     job_id = clip.job_id
 
     # Try clip-specific transcript first

@@ -11,6 +11,7 @@ NOT own progress reporting or persistence — callers supply an optional ``on_st
 hook for progress and persist the returned export records themselves.
 """
 
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -225,6 +226,13 @@ async def render_clip(
     else:
         final_video = segment_outputs[0]
 
+    # This is the file the clip's preview URL resolves to. The object store gets
+    # it under the preview key; local mode has no upload step, so the local file
+    # has to be sitting at that name too or the preview serves whatever stale
+    # render happens to be there - or nothing at all.
+    preview_path = request.clips_dir / f"{request.name}_captioned.mp4"
+    if final_video != preview_path:
+        shutil.copyfile(final_video, preview_path)
     deps.storage_backend_factory().upload(
         final_video, storage_keys.clip_captioned(request.job_id, request.name)
     )

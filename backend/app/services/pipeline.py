@@ -669,6 +669,10 @@ class ProcessClipsStage:
         # Persist the clip record (persistence stays with the pipeline)
         clip_data = {
             "index": source.index,
+            "artifact_name": source.name,
+            "segments": json.dumps(
+                [{"start": s, "end": e} for s, e in source.segments]
+            ),
             "title": source.title,
             "description": source.description,
             "start_time": source.overall_start,

@@ -282,6 +282,11 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           <p className="text-xs text-gray-400 mt-2">
             {formatTime(clip.start_time)} - {formatTime(clip.end_time)} (
             {Math.round(clip.duration)}s)
+            {clip.segments?.length > 1 && (
+              <span className="ml-2 bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded">
+                {clip.segments.length} segments
+              </span>
+            )}
           </p>
 
           <p className="text-xs text-gray-400 mt-1 italic">{clip.reasoning}</p>

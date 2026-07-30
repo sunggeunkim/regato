@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -202,6 +203,12 @@ class ClipRecord(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     job_id: Mapped[str] = mapped_column(String, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
     index: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Base name of this clip's files on disk and in the object store. Recorded
+    # when the clip is rendered rather than recomputed per call site: the naming
+    # convention differs by mode ("clip_001" vs "story_001"), and reconstructing
+    # it is how re-renders ended up writing where nothing pointed. NULL for
+    # clips created before this was stored; those fall back to the derivation.
+    artifact_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     start_time: Mapped[float] = mapped_column(Float, nullable=False)
@@ -210,10 +217,39 @@ class ClipRecord(Base):
     virality_score: Mapped[int] = mapped_column(Integer, nullable=False)
     reasoning: Mapped[str] = mapped_column(Text, default="")
     preview_url: Mapped[str] = mapped_column(Text, default="")
+    # The ordered ranges of the source video this clip is assembled from, as
+    # JSON [{"start": float, "end": float}, ...]. start_time/end_time remain the
+    # hull across them and duration remains their sum, so for a multi-segment
+    # clip duration is strictly less than end_time - start_time.
+    segments: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     job: Mapped["JobRecord"] = relationship(back_populates="clips")
     exports: Mapped[list["ClipExportRecord"]] = relationship(back_populates="clip", cascade="all, delete-orphan")
+
+    @property
+    def resolved_artifact_name(self) -> str:
+        """The base name of this clip's files - the one answer every caller uses.
+
+        Falls back to the pre-``artifact_name`` convention for clips written
+        before it was recorded.
+        """
+        return self.artifact_name or f"clip_{self.index + 1:03d}"
+
+    @property
+    def resolved_segments(self) -> list[tuple[float, float]]:
+        """The ordered ranges this clip is built from - the one answer every
+        caller uses.
+
+        Clips written before segments were stored fall back to their hull as a
+        single segment, so callers never have to branch on whether a clip
+        predates this.
+        """
+        if self.segments:
+            return [
+                (float(s["start"]), float(s["end"])) for s in json.loads(self.segments)
+            ]
+        return [(self.start_time, self.end_time)]
 
 
 class ClipExportRecord(Base):
