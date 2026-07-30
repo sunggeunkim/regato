@@ -192,6 +192,44 @@ async def test_s3_backend_stream_range_returns_206_with_correct_slice(s3_backend
     assert await _read_body(response) == b"abcdefghij"
 
 
+@pytest.mark.asyncio
+async def test_s3_backend_stream_pulls_large_chunks(s3_backend, monkeypatch):
+    """Video playback throughput is bounded by per-chunk overhead, not bandwidth.
+
+    botocore's iter_chunks() defaults to 1 KiB, which turns a 200 MB video into
+    ~200k reads, ASGI messages, and downstream writes (nginx runs with
+    proxy_buffering off for SSE, so nothing coalesces them). Pin the chunk size
+    so a default can't creep back in.
+    """
+    from app.services import storage
+
+    backend, seed, _read, _exists = s3_backend
+    seed("clips/chunky.mp4", b"video-bytes")
+
+    captured = []
+    real_get_object = backend.client.get_object
+
+    def spy_get_object(**kwargs):
+        resp = real_get_object(**kwargs)
+        body = resp["Body"]
+        real_iter_chunks = body.iter_chunks
+
+        def spy_iter_chunks(chunk_size=1024):
+            captured.append(chunk_size)
+            return real_iter_chunks(chunk_size)
+
+        body.iter_chunks = spy_iter_chunks
+        return resp
+
+    monkeypatch.setattr(backend.client, "get_object", spy_get_object)
+
+    response = backend.stream("clips/chunky.mp4")
+    assert await _read_body(response) == b"video-bytes"
+
+    assert captured == [storage.STREAM_CHUNK_SIZE]
+    assert storage.STREAM_CHUNK_SIZE >= 256 * 1024
+
+
 def test_s3_backend_stream_missing_key_returns_none(s3_backend):
     backend, _seed, _read, _exists = s3_backend
 
