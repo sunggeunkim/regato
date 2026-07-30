@@ -54,7 +54,7 @@ FastAPI application. All commands run from `backend/` directory.
 **Core modules:**
 - `main.py` — App entrypoint, CORS, SessionMiddleware, router registration, startup schema migration
 - `config.py` — `pydantic-settings` loading from `.env` (singleton `settings`)
-- `database.py` — Async SQLAlchemy engine, `AsyncSessionLocal`, `Base`, `get_db` dependency
+- `database.py` — Async SQLAlchemy engine, `AsyncSessionLocal`, `Base`, `get_db` dependency, and `get_session_maker` (the session factory as a dependency, for background tasks that outlive the request)
 - `db_models.py` — All ORM models: `Tenant`, `TenantMembership`, `User`, `Session`, `Project`, `JobRecord`, `ClipRecord`, `Tag`, and more
 - `models.py` — Pydantic request/response models
 - `job_repository.py`, `clip_repository.py`, `project_repository.py`, `tenant_repository.py` — Aggregate persistence modules. Async query/mutation functions that flush; callers own the transaction boundary (`db.commit()`). Scoped reads compose the tenant-scope seam.

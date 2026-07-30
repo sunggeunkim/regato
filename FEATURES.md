@@ -35,7 +35,7 @@
 ## Clip Editing
 
 - **Edit Metadata** — Update clip title and description inline.
-- **Trim** — Adjust clip start/end times (updates database; does not re-encode video).
+- **Trim** — Adjust clip start/end times. The clip is re-extracted, re-cropped and re-exported for its platforms; a multi-segment story clip collapses to the single trimmed range.
 - **Re-Caption** — Re-burn captions with a different style on an existing clip, then re-export for all platforms.
 - **AI Caption Suggestions** — Generate platform-specific social media captions with hashtags via OpenAI (Instagram, YouTube, TikTok each get tailored guidance).
 

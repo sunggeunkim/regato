@@ -102,7 +102,7 @@ Merged output files are stored under `data/jobs/{merge_job_id}/clips/`:
 
 ## Cross-Job Merging
 
-Clips from different jobs can be merged as long as the authenticated user has access to all source jobs. The source clip files are located by job ID and clip index, and downloaded from R2 if not available locally.
+Clips from different jobs can be merged as long as the authenticated user has access to all source jobs. The source clip files are located by job ID and the clip's own recorded artifact name (`ClipRecord.resolved_artifact_name`, e.g. `clip_001` or `story_001`), and downloaded from R2 if not available locally.
 
 ## Tests
 
