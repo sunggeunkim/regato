@@ -188,3 +188,136 @@ async def test_a_clip_predating_stored_segments_reads_as_one_segment(
     ).json()["clips"][0]
 
     assert [(s["start"], s["end"]) for s in clip["segments"]] == [(12.0, 42.0)]
+
+
+def _mock_extract_clip(source, start, end, output, padding=0.5):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"extracted")
+    return output
+
+
+def _mock_crop_to_vertical(input_path, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(b"cropped")
+    return output_path
+
+
+def _mock_export_for_platform(input_path, platform, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(b"exported")
+    return output_path
+
+
+def _render_patches():
+    from unittest.mock import patch
+
+    return [
+        patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip),
+        patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical),
+        patch(
+            "app.services.exporter.export_for_platform",
+            side_effect=_mock_export_for_platform,
+        ),
+    ]
+
+
+async def _seed_multi_segment_clip(db, *, job_id, clip_id):
+    """A rendered three-segment story clip, as the pipeline leaves it."""
+    import json
+
+    from app.config import settings
+    from app.db_models import ClipRecord, Project
+
+    db.add(Project(id=f"{job_id}-proj", user_id="user-1", name="Segments Test"))
+    await db.flush()
+    db.add(JobRecord(
+        id=job_id, user_id="user-1", project_id=f"{job_id}-proj",
+        source_type="upload", status="complete", platforms="instagram",
+        mode="story",
+    ))
+    await db.flush()
+    db.add(ClipRecord(
+        id=clip_id, job_id=job_id, index=0, artifact_name="story_001",
+        title="Three moments", start_time=10.0, end_time=110.0, duration=35.0,
+        virality_score=8,
+        segments=json.dumps(
+            [{"start": s, "end": e} for s, e in _StoryAnalyzer.segments]
+        ),
+    ))
+    await db.commit()
+
+    source = settings.data_dir / "jobs" / job_id / "source.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"fake-video")
+
+
+@pytest.mark.asyncio
+async def test_trimming_a_multi_segment_clip_leaves_it_with_the_trimmed_range(
+    user_client, db
+):
+    """Trim re-renders from one range, so the clip must stop claiming the
+    segments it no longer contains - and duration must stay their sum."""
+    await _seed_multi_segment_clip(db, job_id="seg-trim-job", clip_id="seg-trim-clip")
+
+    patchers = _render_patches()
+    for p in patchers:
+        p.start()
+    try:
+        res = await user_client.post(
+            "/api/clips/seg-trim-clip/trim",
+            json={"start_time": 15.0, "end_time": 35.0},
+        )
+        assert res.status_code == 200
+    finally:
+        for p in patchers:
+            p.stop()
+
+    clip = (await user_client.get("/api/jobs/seg-trim-job/clips")).json()["clips"][0]
+    assert [(s["start"], s["end"]) for s in clip["segments"]] == [(15.0, 35.0)]
+    assert clip["duration"] == pytest.approx(
+        sum(e - s for s, e in [(15.0, 35.0)])
+    )
+
+
+@pytest.mark.asyncio
+async def test_splitting_a_multi_segment_clip_gives_both_halves_their_own_range(
+    user_client, db
+):
+    await _seed_multi_segment_clip(db, job_id="seg-split-job", clip_id="seg-split-clip")
+
+    patchers = _render_patches()
+    for p in patchers:
+        p.start()
+    try:
+        res = await user_client.post(
+            "/api/clips/seg-split-clip/split", json={"split_time": 60.0}
+        )
+        assert res.status_code == 200
+    finally:
+        for p in patchers:
+            p.stop()
+
+    clips = (await user_client.get("/api/jobs/seg-split-job/clips")).json()["clips"]
+    assert len(clips) == 2
+    assert [(s["start"], s["end"]) for s in clips[0]["segments"]] == [(10.0, 60.0)]
+    assert [(s["start"], s["end"]) for s in clips[1]["segments"]] == [(60.0, 110.0)]
+    for c in clips:
+        assert c["duration"] == pytest.approx(
+            sum(s["end"] - s["start"] for s in c["segments"])
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_clip_library_reports_the_same_segments_as_the_job_view(
+    user_client, db
+):
+    """The clip card is shared across views, so its inputs must be too."""
+    await _seed_multi_segment_clip(db, job_id="seg-lib-job", clip_id="seg-lib-clip")
+
+    from_job = (
+        await user_client.get("/api/jobs/seg-lib-job/clips")
+    ).json()["clips"][0]["segments"]
+    library = (await user_client.get("/api/clip-library")).json()["clips"]
+
+    assert [c["id"] for c in library] == ["seg-lib-clip"]
+    assert library[0]["segments"] == from_job

@@ -234,7 +234,8 @@ async def test_merging_story_clips_finds_their_source_files(user_client, db):
             },
         )
         assert res.status_code == 200
-        merged = await _await_job_settled(user_client, res.json()["job_id"])
+        merged_job_id = res.json()["job_id"]
+        merged = await _await_job_settled(user_client, merged_job_id)
     finally:
         for p in patchers:
             p.stop()
@@ -242,3 +243,80 @@ async def test_merging_story_clips_finds_their_source_files(user_client, db):
     assert merged["status"] == "complete", (
         f"merge could not locate the story clips: {merged.get('error')}"
     )
+
+    # The merged clip's files are written under "merged", so the record must say
+    # so - otherwise deleting it addresses a name nothing was written under.
+    merged_dir = settings.data_dir / "jobs" / merged_job_id / "clips"
+    assert (merged_dir / "merged.mp4").exists()
+
+    clips = (await user_client.get(f"/api/jobs/{merged_job_id}/clips")).json()["clips"]
+    assert len(clips) == 1
+    res = await user_client.post(
+        "/api/clips/delete", json={"clip_ids": [clips[0]["id"]]}
+    )
+    assert res.status_code == 200
+
+    leftovers = sorted(p.name for p in merged_dir.glob("merged*"))
+    assert leftovers == [], f"deleted merged clip left its files behind: {leftovers}"
+
+
+@pytest.mark.asyncio
+async def test_a_story_clips_transcript_edit_is_what_its_transcript_reads_back(
+    user_client, db
+):
+    """The editor writes the override under the clip's own name; every reader
+    must look under that same name or the edit silently disappears."""
+    from app.config import settings
+
+    await _setup_clip(
+        db, job_id="an-tr-job", clip_id="an-tr-clip",
+        mode="story", artifact_name="story_001",
+    )
+    clips_dir = settings.data_dir / "jobs" / "an-tr-job" / "clips"
+    (clips_dir / "story_001_cropped.mp4").write_bytes(b"cropped")
+
+    patchers = [
+        patch(
+            "app.services.exporter.export_for_platform",
+            side_effect=_mock_export_for_platform,
+        )
+    ]
+    for p in patchers:
+        p.start()
+    try:
+        res = await user_client.post(
+            "/api/clips/an-tr-clip/edit-transcript",
+            json={"words": [{"text": "edited", "start": 12.0, "end": 13.0}]},
+        )
+        assert res.status_code == 200
+    finally:
+        for p in patchers:
+            p.stop()
+
+    read_back = await user_client.get("/api/clips/an-tr-clip/transcript")
+    assert read_back.status_code == 200
+    assert [w["text"] for w in read_back.json()["words"]] == ["edited"]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_edit_saved_under_the_legacy_name_is_still_read(
+    user_client, db
+):
+    """Overrides written before artifact names were recorded live under the
+    index-derived name and must keep resolving."""
+    import json
+
+    from app.config import settings
+
+    await _setup_clip(
+        db, job_id="an-tr-legacy-job", clip_id="an-tr-legacy-clip",
+        mode="story", artifact_name="story_001",
+    )
+    clips_dir = settings.data_dir / "jobs" / "an-tr-legacy-job" / "clips"
+    (clips_dir / "clip_001_transcript.json").write_text(json.dumps({
+        "words": [{"text": "legacy", "start": 12.0, "end": 13.0}]
+    }))
+
+    read_back = await user_client.get("/api/clips/an-tr-legacy-clip/transcript")
+    assert read_back.status_code == 200
+    assert [w["text"] for w in read_back.json()["words"]] == ["legacy"]

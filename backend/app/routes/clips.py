@@ -25,7 +25,7 @@ from app.clip_repository import (
     update_clip,
     upsert_clip_export,
 )
-from app.db_models import User
+from app.db_models import ClipRecord, User
 from app.job_repository import create_job, get_job, update_job
 from app.models import ClipOut, Word
 from app.services import captioner, exporter, merger, subtitle_generator
@@ -377,6 +377,7 @@ async def _run_merge_pipeline(
         async with session_maker() as db:
             await add_clip(db, job_id, {
                 "index": 0,
+                "artifact_name": "merged",
                 "title": "Merged clip",
                 "description": f"Merged from {len(clip_records)} clips",
                 "start_time": 0,
@@ -502,6 +503,7 @@ async def trim_clip_endpoint(
         start_time=start_time,
         end_time=end_time,
         duration=end_time - start_time,
+        segments=json.dumps([{"start": start_time, "end": end_time}]),
     )
     await db.commit()
 
@@ -515,23 +517,34 @@ async def trim_clip_endpoint(
     }
 
 
-def _load_clip_transcript_words(job_id: str, clip_index: int, start_time: float, end_time: float) -> list[Word]:
-    """Load transcript words for a clip, checking for clip-specific override first."""
-    clip_name = f"clip_{clip_index + 1:03d}"
+def _load_clip_transcript_words(job_id: str, clip: ClipRecord) -> list[Word]:
+    """Load transcript words for a clip, checking for clip-specific override first.
+
+    The override is addressed by the clip's own artifact name - the same name
+    the editor writes it under. Overrides saved before the name was recorded
+    live under the index-derived name, so that is tried as a fallback.
+    """
+    start_time, end_time = clip.start_time, clip.end_time
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
-    # Check for clip-specific transcript override
-    clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-    get_storage_backend().download(storage_keys.clip_transcript(job_id, clip_name), clip_transcript_path)
+    candidate_names = [clip.resolved_artifact_name]
+    legacy_name = f"clip_{clip.index + 1:03d}"
+    if legacy_name not in candidate_names:
+        candidate_names.append(legacy_name)
 
-    if clip_transcript_path.exists():
-        # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
-        clip_transcript_data = json.loads(clip_transcript_path.read_text())
-        all_words = clip_transcript_data.get("words", [])
-        # Filter to clip boundaries (editor saves ±30s context words)
-        words = [w for w in all_words if w["end"] > start_time and w["start"] < end_time]
-        logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(words)} words (filtered from {len(all_words)})")
-        return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
+    # Check for clip-specific transcript override
+    for clip_name in candidate_names:
+        clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
+        get_storage_backend().download(storage_keys.clip_transcript(job_id, clip_name), clip_transcript_path)
+
+        if clip_transcript_path.exists():
+            # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
+            clip_transcript_data = json.loads(clip_transcript_path.read_text())
+            all_words = clip_transcript_data.get("words", [])
+            # Filter to clip boundaries (editor saves ±30s context words)
+            words = [w for w in all_words if w["end"] > start_time and w["start"] < end_time]
+            logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(words)} words (filtered from {len(all_words)})")
+            return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
 
     # Fall back to original transcript
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
@@ -565,7 +578,7 @@ async def get_clip_transcript(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    clip_words = _load_clip_transcript_words(job.id, clip.index, clip.start_time, clip.end_time)
+    clip_words = _load_clip_transcript_words(job.id, clip)
 
     return {
         "words": [{"text": w.text, "start": w.start, "end": w.end} for w in clip_words]
@@ -857,6 +870,7 @@ async def split_clip_endpoint(
                 start_time=h_start,
                 end_time=h_end,
                 duration=h_end - h_start,
+                segments=json.dumps([{"start": h_start, "end": h_end}]),
             )
             # Update export records
             for exp_data in exports_data:
@@ -885,6 +899,7 @@ async def split_clip_endpoint(
                 "start_time": h_start,
                 "end_time": h_end,
                 "duration": h_end - h_start,
+                "segments": json.dumps([{"start": h_start, "end": h_end}]),
                 "virality_score": clip.virality_score,
                 "reasoning": clip.reasoning,
                 "preview_url": "",
@@ -1112,7 +1127,7 @@ async def generate_captioned_edit(
         raise HTTPException(status_code=400, detail="Cropped video not found")
 
     # Load transcript words (uses edited version if exists, otherwise original)
-    words = _load_clip_transcript_words(job_id, clip.index, clip.start_time, clip.end_time)
+    words = _load_clip_transcript_words(job_id, clip)
     if not words:
         raise HTTPException(status_code=400, detail="No transcript available")
 
@@ -1242,7 +1257,7 @@ async def list_clip_versions(
                 shutil.copy(original_transcript_path, transcript_version_path)
             else:
                 # Extract from job transcript
-                words = _load_clip_transcript_words(job_id, clip.index, clip.start_time, clip.end_time)
+                words = _load_clip_transcript_words(job_id, clip)
                 transcript_version_path.write_text(json.dumps({
                     "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]
                 }, indent=2))
