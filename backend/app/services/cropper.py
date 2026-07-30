@@ -3,7 +3,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args
+from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
 
 
 def detect_face_center_x(video_path: Path, sample_interval: int = 30) -> int | None:
@@ -62,6 +62,7 @@ def build_crop_command(
         "-vf", f"crop={crop_w}:{height}:{x_offset}:0,scale=1080:1920:flags=lanczos",
         *video_encode_args(),
         "-c:a", "copy",
+        *FASTSTART_ARGS,
         str(output_path),
     ]
 
