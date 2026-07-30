@@ -6,6 +6,13 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+# Bytes pulled from the object store per iteration when proxying a stream to the
+# client. botocore's iter_chunks() defaults to 1 KiB, which turns a 200 MB video
+# into ~200k reads, ASGI messages, and (with nginx proxy_buffering off for SSE)
+# downstream writes. That per-chunk overhead, not bandwidth, is what throttles
+# playback: measured 22 MB/s at 1 KiB versus ~980 MB/s at 64 KiB over loopback.
+STREAM_CHUNK_SIZE = 1024 * 1024
+
 
 class StorageBackend(Protocol):
     """The single seam between the app and its object store.
@@ -161,7 +168,7 @@ class S3StorageBackend:
         else:
             status = 200
         return StreamingResponse(
-            resp["Body"].iter_chunks(),
+            resp["Body"].iter_chunks(STREAM_CHUNK_SIZE),
             status_code=status,
             media_type=resp.get("ContentType"),
             headers=headers,
