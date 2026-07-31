@@ -140,3 +140,11 @@ def test_overlaid_output_is_faststart(source_video, intro_image, tmp_path):
         source_video, out, intro_image, "image", 1.0, None, None, 0.0
     )
     assert_faststart(out)
+
+
+def test_overlay_without_overlays_is_faststart(source_video, tmp_path):
+    """With neither intro nor outro there is nothing to concat, so the
+    re-encoded main video is renamed to the output and previewed as-is."""
+    out = tmp_path / "overlaid.mp4"
+    overlay.apply_overlays(source_video, out)
+    assert_faststart(out)
