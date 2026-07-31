@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args_bitrate
+from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args_bitrate
 
 PLATFORM_PRESETS = {
     "instagram": {
@@ -61,7 +61,7 @@ def build_export_command(
         "-r", str(preset["fps"]),
         "-c:a", "aac", "-b:a", preset["audio_bitrate"],
         "-ar", preset["audio_sample_rate"], "-ac", "2",
-        "-movflags", "+faststart",
+        *FASTSTART_ARGS,
         "-t", str(max_dur),
         str(output_path),
     ]
