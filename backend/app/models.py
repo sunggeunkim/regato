@@ -199,6 +199,11 @@ def _parse_json_column(value: str | None):
     return json.loads(value) if value else None
 
 
+class ClipSegmentOut(BaseModel):
+    start: float
+    end: float
+
+
 class ClipExportOut(BaseModel):
     platform: str
     filename: str
@@ -226,11 +231,15 @@ class ClipOut(BaseModel):
     virality_score: int
     reasoning: str
     preview_url: str
+    segments: list[ClipSegmentOut] = []
     exports: list[ClipExportOut] = []
 
     @classmethod
     def from_record(cls, clip) -> "ClipOut":
         return cls(
+            segments=[
+                ClipSegmentOut(start=s, end=e) for s, e in clip.resolved_segments
+            ],
             id=clip.id,
             index=clip.index,
             title=clip.title,

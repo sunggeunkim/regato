@@ -51,6 +51,9 @@ async def search_clips(
                 "start_time": c.start_time,
                 "end_time": c.end_time,
                 "duration": c.duration,
+                "segments": [
+                    {"start": s, "end": e} for s, e in c.resolved_segments
+                ],
                 "virality_score": c.virality_score,
                 "preview_url": c.preview_url,
                 "created_at": c.created_at.isoformat(),

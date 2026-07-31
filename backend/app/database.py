@@ -20,6 +20,17 @@ class Base(DeclarativeBase):
     pass
 
 
+def get_session_maker():
+    """The session factory, as a dependency.
+
+    Background tasks outlive the request that started them, so they cannot hold
+    the request's session - they need to open their own. Taking the factory as a
+    dependency (rather than importing the module-level one) keeps those tasks
+    pointed at whatever database the request itself was using.
+    """
+    return AsyncSessionLocal
+
+
 async def get_db():
     async with AsyncSessionLocal() as session:
         try:

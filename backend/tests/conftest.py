@@ -22,7 +22,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.database import Base, get_db
+from app.database import Base, get_db, get_session_maker
 from app.db_models import User, Session as SessionModel
 from app.main import app
 
@@ -42,6 +42,9 @@ async def override_get_db():
 
 
 app.dependency_overrides[get_db] = override_get_db
+# Background tasks open their own sessions; point them at the test engine too,
+# or they would run against the real (unmigrated) database.
+app.dependency_overrides[get_session_maker] = lambda: TestSessionLocal
 
 
 @pytest.fixture(autouse=True)

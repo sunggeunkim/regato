@@ -44,12 +44,11 @@ Trims a clip to new start/end times with full re-processing (re-extract, re-crop
 ```
 
 **Processing pipeline:**
-1. Extract clip segment from source video (`extractor.extract_clip`)
-2. Crop to vertical 9:16 with face detection (`cropper.crop_to_vertical`)
-3. Burn captions from transcript words in time range (`captioner.burn_captions`)
-4. Export for each platform (`exporter.export_for_platform`)
-5. Upload artifacts to R2 (when configured)
-6. Update clip metadata and export records in database
+Re-rendering runs through `services/clip_renderer.render_clip` (extract -> crop -> export per platform, uploading artifacts to object storage when configured; captions are skipped, since subtitles are a separate download), followed by an update of the clip's metadata and export records in the database.
+
+Rendered files are written under the clip's own recorded artifact name (`ClipRecord.resolved_artifact_name`, e.g. `clip_001` for a standard clip or `story_001` for a story clip), not a name recomputed from the clip index - a story clip trims its real files rather than silently re-rendering nothing.
+
+Trimming replaces the clip's segment list with the single trimmed range, so a multi-segment story clip becomes a single-range clip.
 
 ### Split - `POST /api/clips/{clip_id}/split`
 
@@ -96,6 +95,8 @@ The new clip:
 - Gets index = max(existing indices) + 1
 - Inherits title with " (part 2)" suffix, description, virality_score, reasoning
 - Gets full pipeline processing (extract, crop, caption, export)
+
+Both halves are single-range clips: each gets a one-entry segment list covering its own start/end.
 
 ### Source Video - `GET /api/jobs/{job_id}/source-video`
 
