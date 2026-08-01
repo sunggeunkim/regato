@@ -117,7 +117,7 @@ def _make_transcript(job_id):
 
 
 # Mock all ffmpeg-dependent services to avoid needing real ffmpeg
-def _mock_extract_clip(source, start, end, output, padding=0.5):
+def _mock_extract_clip(source, start, end, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"extracted-clip-data")
     return output
