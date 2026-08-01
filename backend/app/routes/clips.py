@@ -507,6 +507,32 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
     return segments
 
 
+MINIMUM_CLIP_DURATION = 1.0
+
+
+def _require_minimum_duration(
+    segments: list[tuple[float, float]], subject: str | None = None
+) -> None:
+    """Reject a clip whose kept footage is shorter than the minimum.
+
+    The minimum applies to the footage actually kept, not to the span the
+    segments cover. A clip assembled from several short beats is legitimate
+    even when no single beat clears the bar, and a clip whose segments are
+    spread far apart can be almost entirely gap.
+
+    Trim and split share this so the two endpoints cannot drift. `subject`
+    names the piece at fault when there is more than one, as with split's
+    two halves.
+    """
+    total_duration = sum(end - start for start, end in segments)
+    if total_duration >= MINIMUM_CLIP_DURATION:
+        return
+    detail = "Minimum clip duration is 1 second"
+    if subject:
+        detail = f"{detail}; the {subject} would keep only {total_duration:.2f} seconds"
+    raise HTTPException(status_code=400, detail=detail)
+
+
 @router.post("/clips/{clip_id}/trim")
 async def trim_clip_endpoint(
     clip_id: str,
@@ -539,12 +565,9 @@ async def trim_clip_endpoint(
             raise HTTPException(status_code=400, detail="start_time and end_time required")
         segments = [_coerce_bounds(start_time, end_time, "start_time/end_time")]
 
-    # The minimum applies to the footage actually kept. A clip assembled from
-    # several short beats is legitimate even when no single beat clears the bar.
-    total_duration = sum(end - start for start, end in segments)
-    if total_duration < 1.0:
-        raise HTTPException(status_code=400, detail="Minimum clip duration is 1 second")
+    _require_minimum_duration(segments)
 
+    total_duration = sum(end - start for start, end in segments)
     hull_start = segments[0][0]
     hull_end = segments[-1][1]
 
@@ -1025,6 +1048,8 @@ async def split_clip_endpoint(
             detail="split_time falls in a gap between segments, which is not part of the clip",
         )
     first_segments, second_segments = _partition_segments(clip_segments, split_time)
+    _require_minimum_duration(first_segments, "first half")
+    _require_minimum_duration(second_segments, "second half")
 
     job_id = clip.job_id
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"

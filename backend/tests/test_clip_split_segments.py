@@ -193,7 +193,7 @@ async def test_splitting_a_story_clip_renders_the_original_half_under_its_own_na
 @pytest.mark.asyncio
 async def test_both_halves_record_the_name_they_were_rendered_under(user_client, db):
     """Neither half may rely on the index-derived fallback matching by luck."""
-    await _setup(
+    clips_dir = await _setup(
         db, job_id="sp-job-5", clip_id="sp-clip-5",
         segments=[(10.0, 40.0)], artifact_name="story_001",
     )
@@ -211,9 +211,36 @@ async def test_both_halves_record_the_name_they_were_rendered_under(user_client,
     from sqlalchemy import select
 
     rows = (await db.execute(select(CR).where(CR.job_id == "sp-job-5"))).scalars().all()
-    assert len(rows) == 2
-    for row in rows:
-        assert row.artifact_name, f"clip {row.index} has no recorded artifact name"
+    recorded = {row.index: row.artifact_name for row in rows}
+    assert recorded == {0: "story_001", 1: "clip_002"}
+
+    for index, name in recorded.items():
+        rendered = clips_dir / f"{name}_captioned.mp4"
+        assert rendered.exists(), f"clip {index} records {name} but nothing was rendered there"
+
+
+@pytest.mark.asyncio
+async def test_a_half_left_with_less_than_a_second_of_footage_is_rejected(user_client, db):
+    """The hull says the first half is 50 seconds long; the footage says 0.3.
+
+    Once the halves get partitioned segments rather than the whole span, a
+    guard against the hull stops meaning anything, so the minimum has to be
+    measured on what each half actually keeps - the same rule trim applies.
+    """
+    await _setup(
+        db, job_id="sp-job-7", clip_id="sp-clip-7",
+        segments=[(10.0, 10.3), (60.0, 120.0)],
+    )
+
+    res = await user_client.post(
+        "/api/clips/sp-clip-7/split", json={"split_time": 60.0}
+    )
+    assert res.status_code == 400, res.text
+    detail = res.json()["detail"]
+    assert "first half" in detail
+    assert "1 second" in detail
+
+    assert len(await _clips(user_client, "sp-job-7")) == 1
 
 
 @pytest.mark.asyncio
