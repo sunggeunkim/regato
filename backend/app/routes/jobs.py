@@ -17,7 +17,7 @@ from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import create_job, get_job, list_user_jobs, update_job
 from app.models import JobOut
-from app.services.pipeline import request_cancel
+from app.services.pipeline import is_pipeline_running, request_cancel
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
 
@@ -427,6 +427,17 @@ async def retry_job_endpoint(
     if job.status not in retryable_statuses:
         raise HTTPException(status_code=400, detail=f"Cannot retry job with status: {job.status}")
 
+    # A live status can mean two very different things: a run that is genuinely
+    # working, or one stranded by a restart with nothing behind it. Retry exists
+    # to rescue the second, so the status alone cannot decide - but starting a
+    # second pipeline on a job that really is running leaves two runs writing
+    # the same job, transcript, clips and exports.
+    if is_pipeline_running(job_id):
+        raise HTTPException(
+            status_code=409,
+            detail="This job is still running. Cancel it before retrying.",
+        )
+
     # Clear old clips from DB
     await clear_clips(db, job_id)
 
@@ -511,6 +522,17 @@ async def retry_job_with_prompt(
         raise HTTPException(
             status_code=400,
             detail="Can only retry completed, failed, or cancelled jobs",
+        )
+
+    # A live status can mean two very different things: a run that is genuinely
+    # working, or one stranded by a restart with nothing behind it. Retry exists
+    # to rescue the second, so the status alone cannot decide - but starting a
+    # second pipeline on a job that really is running leaves two runs writing
+    # the same job, transcript, clips and exports.
+    if is_pipeline_running(job_id):
+        raise HTTPException(
+            status_code=409,
+            detail="This job is still running. Cancel it before retrying.",
         )
 
     # Extract and validate prompt data

@@ -13,6 +13,7 @@ External surface (do not change without updating callers in routes/jobs.py):
 """
 
 import json
+from contextlib import contextmanager
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -44,6 +45,39 @@ __all__ = [
 # ---------- cancellation registry (preserved external surface) ----------
 
 _cancelled_jobs: set[str] = set()
+
+# Jobs with a pipeline actually running right now.
+#
+# A job's status cannot answer this. A run stranded by a restart sits in a live
+# status forever with nothing behind it, and retrying that is the only way to
+# rescue it - so retry deliberately accepts live statuses. A job that really is
+# running looks identical in the database but has a task that will keep
+# writing, and starting a second pipeline on it means two runs interleaving
+# their writes to the same job, transcript, clips and exports.
+#
+# This set is per process, which matches how the app runs: the GPU lock and the
+# event bus are in-process too, so a second worker would break more than this.
+# After a restart it is empty, which is exactly right - nothing is running.
+_live_pipelines: set[str] = set()
+
+
+def is_pipeline_running(job_id: str) -> bool:
+    return job_id in _live_pipelines
+
+
+@contextmanager
+def running_pipeline(job_id: str):
+    """Mark a job as having a live pipeline for the duration of the run.
+
+    Registered on the way in and cleared on the way out however the run ends,
+    because a crashed run that stayed registered would leave its job
+    permanently unretryable - turning a transient failure into a stuck job.
+    """
+    _live_pipelines.add(job_id)
+    try:
+        yield
+    finally:
+        _live_pipelines.discard(job_id)
 
 
 def request_cancel(job_id: str) -> None:
@@ -764,6 +798,11 @@ async def run_pipeline(job_id: str, source: str, *, deps: PipelineDeps | None = 
             pass fakes for the service modules and storage to exercise the
             assembled pipeline without touching ffmpeg / Whisper / OpenAI.
     """
+    with running_pipeline(job_id):
+        await _run_pipeline_inner(job_id, source, deps)
+
+
+async def _run_pipeline_inner(job_id: str, source: str, deps) -> None:
     deps = deps or default_deps()
     ctx = PipelineContext.for_job(job_id, source, deps)
     reporter = ctx.reporter

@@ -1,0 +1,124 @@
+"""Two pipelines must never run against one job.
+
+Retry accepts a job in a live status on purpose: a job stranded by a restart
+sits in that status forever with nothing behind it, and retry is the only way
+to rescue it. But a job that really is running has a task that will keep
+writing, so retrying it puts two pipelines on the same job, the same
+transcript and the same clips, interleaved arbitrarily.
+
+The two cases look identical in the database. Telling them apart is the whole
+problem.
+"""
+
+import pytest
+
+from app.db_models import JobRecord, Project
+from app.services import pipeline
+
+
+async def _job(db, *, job_id, status):
+    db.add(Project(id=f"{job_id}-proj", user_id="user-1", name="Retry guard"))
+    await db.flush()
+    db.add(JobRecord(
+        id=job_id, user_id="user-1", project_id=f"{job_id}-proj",
+        source_type="youtube", source_url="https://youtube.com/watch?v=x",
+        status=status, platforms="instagram", mode="ai", title="A job",
+    ))
+    await db.flush()
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_retrying_a_job_with_a_live_pipeline_is_refused(user_client, db):
+    await _job(db, job_id="cr-live", status="transcribing")
+
+    with pipeline.running_pipeline("cr-live"):
+        res = await user_client.post("/api/jobs/cr-live/retry")
+
+    assert res.status_code == 409
+    assert "still running" in res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_retrying_a_job_stranded_by_a_restart_is_allowed(user_client, db):
+    """Nothing is running, so the live status is a leftover. This is the case
+    retry exists for and must keep working."""
+    await _job(db, job_id="cr-stranded", status="transcribing")
+
+    res = await user_client.post("/api/jobs/cr-stranded/retry")
+
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_retrying_a_finished_job_is_unaffected(user_client, db):
+    await _job(db, job_id="cr-done", status="complete")
+
+    res = await user_client.post("/api/jobs/cr-done/retry")
+
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_retry_with_prompt_already_refuses_a_running_job(user_client, db):
+    """It only ever accepted terminal statuses, so it was never open to this in
+    the way plain retry was. Pinning that, because the two endpoints look alike
+    and the protection is easy to remove by accident."""
+    await _job(db, job_id="cr-live-2", status="analyzing")
+
+    with pipeline.running_pipeline("cr-live-2"):
+        res = await user_client.post(
+            "/api/jobs/cr-live-2/retry-with-prompt",
+            json={"system_prompt": "Find the best bits"},
+        )
+
+    assert res.status_code == 400
+    assert "completed, failed, or cancelled" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_stops_being_live_once_it_finishes(user_client, db):
+    await _job(db, job_id="cr-finished", status="transcribing")
+
+    with pipeline.running_pipeline("cr-finished"):
+        pass
+
+    res = await user_client.post("/api/jobs/cr-finished/retry")
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_stops_being_live_even_when_it_raises(user_client, db):
+    """A crashed run must not leave the job unretryable forever - that would
+    turn a transient failure into a permanently stuck job."""
+    await _job(db, job_id="cr-crashed", status="transcribing")
+
+    with pytest.raises(RuntimeError):
+        with pipeline.running_pipeline("cr-crashed"):
+            raise RuntimeError("boom")
+
+    res = await user_client.post("/api/jobs/cr-crashed/retry")
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_startup_marks_jobs_stranded_by_a_restart_as_failed(db):
+    """Nothing can be running when the process has only just booted, so a job
+    left in a live status is a leftover. Saying so beats leaving it looking
+    busy forever."""
+    from app.main import fail_stranded_jobs
+
+    await _job(db, job_id="cr-boot-live", status="transcribing")
+    await _job(db, job_id="cr-boot-done", status="complete")
+
+    await fail_stranded_jobs(db)
+    await db.commit()
+
+    stranded = await db.get(JobRecord, "cr-boot-live")
+    finished = await db.get(JobRecord, "cr-boot-done")
+    await db.refresh(stranded)
+    await db.refresh(finished)
+
+    assert stranded.status == "failed"
+    assert "restart" in (stranded.error or "").lower()
+    assert finished.status == "complete", "a finished job must not be touched"
