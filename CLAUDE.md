@@ -42,8 +42,11 @@ Tests use **SQLite in-memory** (not PostgreSQL) via `aiosqlite`. The `conftest.p
 - `db` — yields a live `AsyncSession`
 - `admin_user`, `approved_user`, `pending_user` — pre-seeded User ORM instances
 - `admin_client`, `user_client`, `pending_client`, `anon_client` — pre-authenticated `httpx.AsyncClient` instances using `ASGITransport(app=app)` with session cookies
+- `_no_stray_pipelines` (autouse) - replaces `pipeline.run_pipeline` with a no-op so a route test does not silently start a real download and transcription in the background. A test that genuinely wants a pipeline run marks itself `@pytest.mark.real_pipeline` (declared in `backend/pyproject.toml`) and stubs the stages it cares about itself
 
 All async tests require `@pytest.mark.asyncio`.
+
+A stub standing in for a real tool must demand what the real tool demands, or it passes on code the real tool would reject. Pipeline stage stubs assert that their input video exists, the way ffmpeg and Whisper do; see `tests/test_retry_uploaded_source.py`.
 
 ## Architecture
 
@@ -67,7 +70,7 @@ FastAPI application. All commands run from `backend/` directory.
 **Routes** (`backend/app/routes/`): All under `/api`. Major routers: `auth`, `admin`, `jobs`, `clips`, `clip_library`, `projects`, `prompts`, `tags`, `tenants`, `templates`, `audio`, `overlays`, `watermarks`, `social`, `tts`, `notifications`, `health`.
 
 **Services** (`backend/app/services/`): Stateless functions, each wrapping one pipeline stage:
-- `pipeline.py` — Orchestrator: a fold over `Stage` objects, each carrying the dual emit-to-`event_bus` + save-to-job-record pattern. Every mode - standard, story and manual - shares one per-clip path: each builds `ClipSource` instances carrying 1 or N segments, and nothing downstream branches on the mode. External surface (don't change without updating `routes/jobs.py`): `run_pipeline(job_id, source)` (launched as `asyncio.create_task`), `request_cancel(job_id)`, `JobCancelledError`.
+- `pipeline.py` — Orchestrator: a fold over `Stage` objects, each carrying the dual emit-to-`event_bus` + save-to-job-record pattern. Every mode - standard, story and manual - shares one per-clip path: each builds `ClipSource` instances carrying 1 or N segments, and nothing downstream branches on the mode. External surface (don't change without updating `routes/jobs.py`): `run_pipeline(job_id, source, deps=...)` (launched as `asyncio.create_task`), `request_cancel(job_id)`, `JobCancelledError`. Every route that launches a pipeline takes the session factory as a request dependency (`get_session_maker`) and passes it in through `deps`, because the pipeline outlives the request and opens its own sessions - reaching for the module-level factory instead would point a background run at a different database than the request used.
 - `pipeline_runner.py` — Stage-execution primitives shared by the pipeline: `Stage` protocol, `run_stages` (with cancellation checks), `ProgressReporter`, and `JobCancelledError`. `run_stages` is the one place every stage passes through, so it is also the timing seam: it times each stage and reports the duration through an awaited `on_stage_finished(name, seconds)` callback, fired in a `finally` so a stage that raises is still timed. `pipeline.py` uses that callback to write the job's `stage_timings` as each stage ends.
 - `clip_renderer.py` — The Clip-rendering module: the single home for turning source time ranges into a captioned, platform-exported clip (extract → crop → optional caption → optional multi-segment merge → optional audio mix → optional intro/outro overlays → export per platform → export records). Owns threading and storage-key construction; callers supply an optional `on_step` progress hook and persist the returned export records. Used by both `pipeline.py` and the clip-editing route handlers.
 - `downloader.py` — `yt-dlp` Python API
