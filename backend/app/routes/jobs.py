@@ -1,10 +1,11 @@
 import asyncio
 import json
+import re
 import shutil
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, Form
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -38,6 +39,18 @@ def generate_version_title(original_title: str, new_version: int) -> str:
     # Strip copy prefix
     base_title = re.sub(r'^Copy\s*(\d+)?\s*-\s*', '', base_title)
     return f"v{new_version} - {base_title.strip()}"
+
+
+_COPY_MARKER = re.compile(r"^Copy(?: \d+)? - ")
+
+
+def _strip_copy_marker(title: str) -> str:
+    """Return a title without any leading copy marker.
+
+    The original job should not carry one, but a title edited by hand might,
+    and stripping keeps a copy of a copy from nesting.
+    """
+    return _COPY_MARKER.sub("", title, count=1)
 
 
 @router.post("/jobs")
@@ -245,29 +258,46 @@ async def create_job_endpoint(
         source_filename = None
         source = youtube_url
 
-        # Check for duplicate URL and auto-generate title with prefix if needed
+        # Naming a re-submission of a URL already seen.
         if not title:
-            existing_jobs_result = await db.execute(
-                select(JobRecord)
-                .where(JobRecord.source_url == youtube_url)
-                .where(JobRecord.user_id == user.id)
-                .order_by(JobRecord.created_at.desc())
+            is_prior_submission = (JobRecord.source_url == youtube_url) & (
+                JobRecord.user_id == user.id
             )
-            existing_jobs = existing_jobs_result.scalars().all()
+            copy_count = (
+                await db.execute(
+                    select(func.count())
+                    .select_from(JobRecord)
+                    .where(is_prior_submission)
+                )
+            ).scalar_one()
 
-            if existing_jobs:
-                # Found duplicate URL(s)
-                # Get the most recent job's title
-                base_title = existing_jobs[0].title or "Untitled"
+            if copy_count:
+                # Build from the ORIGINAL job, not the most recent one. Taking
+                # the newest would wrap the previous copy's name, so every
+                # re-submission would grow the title by another marker.
+                original_title = (
+                    await db.execute(
+                        select(JobRecord.title)
+                        .where(is_prior_submission)
+                        .order_by(JobRecord.created_at.asc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
 
-                # Count how many copies exist
-                copy_count = len(existing_jobs)
-
-                # Generate new title with prefix
-                if copy_count == 1:
-                    title = f"Copy - {base_title}"
-                else:
-                    title = f"Copy {copy_count} - {base_title}"
+                # A YouTube job has no title until the download stage reads it
+                # from the video. If the original is still unnamed there is
+                # nothing to copy, so leave this job unnamed too and let the
+                # pipeline name it the way it names a first submission.
+                if original_title:
+                    base_title = _strip_copy_marker(original_title)
+                    marker = "Copy" if copy_count == 1 else f"Copy {copy_count}"
+                    # The marker goes in front of the whole name, prefix
+                    # included, so the prefix must not be applied again below.
+                    # The raw video title is not stored on its own, so the
+                    # original's name is the only base available: a copy keeps
+                    # the prefix baked into it and drops this request's own.
+                    title = f"{marker} - {base_title}"
+                    title_prefix = None
     else:
         source_type = "upload"
         source_url = None
