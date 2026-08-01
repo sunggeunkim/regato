@@ -233,21 +233,54 @@ def _build_reporter(ctx: PipelineContext) -> ProgressReporter:
     )
 
 
-def _manual_segments_to_suggestions(segments_json: str) -> list[ClipSuggestion]:
-    segments = json.loads(segments_json)
-    suggestions = []
-    for i, seg in enumerate(segments):
-        suggestions.append(
-            ClipSuggestion(
-                start_time=float(seg["start"]),
-                end_time=float(seg["end"]),
-                title=seg.get("title", f"Clip {i + 1}"),
-                description=seg.get("description", "Manually selected segment"),
+def _manual_clip_sources(segments_json: str) -> list[ClipSource]:
+    """Turn a manual selection into the clips it describes.
+
+    Ranges carrying the same ``group`` form one multi-segment clip, in the order
+    the user arranged them - which need not be chronological, since someone may
+    deliberately want a later moment first. A range with no group is its own
+    clip, which is what every manual selection did before grouping existed.
+    """
+    raw = json.loads(segments_json)
+
+    ordered_groups: list[str] = []
+    grouped: dict[str, list[dict]] = {}
+    singles: list[tuple[int, dict]] = []
+
+    for position, seg in enumerate(raw):
+        group = seg.get("group")
+        if group is None:
+            singles.append((position, seg))
+            continue
+        if group not in grouped:
+            grouped[group] = []
+            ordered_groups.append(group)
+        grouped[group].append(seg)
+
+    # A group takes the place of its first range, so a job mixing grouped and
+    # ungrouped selections keeps the order the user sees.
+    placed: list[tuple[int, list[dict]]] = [(pos, [seg]) for pos, seg in singles]
+    for group in ordered_groups:
+        members = grouped[group]
+        first_position = raw.index(members[0])
+        placed.append((first_position, members))
+    placed.sort(key=lambda item: item[0])
+
+    sources: list[ClipSource] = []
+    for index, (_, members) in enumerate(placed):
+        head = members[0]
+        sources.append(
+            ClipSource(
+                index=index,
+                name=f"clip_{index + 1:03d}",
+                title=head.get("title", f"Clip {index + 1}"),
+                description=head.get("description", "Manually selected segment"),
+                segments=[(float(m["start"]), float(m["end"])) for m in members],
                 virality_score=5,
                 reasoning="Manually selected by user",
             )
         )
-    return suggestions
+    return sources
 
 
 async def _load_job_config(ctx: PipelineContext) -> None:
@@ -430,8 +463,7 @@ class AnalyzeStage:
             "progress",
             {"step": "analyze", "percent": 50, "message": "Using manually defined clip segments..."},
         )
-        suggestions = _manual_segments_to_suggestions(ctx.manual_segments_raw)
-        ctx.clip_sources = _standard_clip_sources(suggestions)
+        ctx.clip_sources = _manual_clip_sources(ctx.manual_segments_raw)
 
     @staticmethod
     async def _scene(ctx: PipelineContext) -> None:
