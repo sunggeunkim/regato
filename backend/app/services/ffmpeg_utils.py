@@ -68,6 +68,13 @@ def _get_use_nvenc() -> bool:
 # NVENC preset roughly equivalent to libx264 "fast"
 _NVENC_PRESET = "p4"
 
+# Relocates the moov atom ahead of mdat. Any MP4 that a browser streams needs
+# this: with moov at the end, a player cannot report the duration until it has
+# fetched the entire file, so a long clip shows as 0:00. Required on every
+# stage whose output can end up being the previewed file, not just the final
+# export.
+FASTSTART_ARGS = ["-movflags", "+faststart"]
+
 
 def video_encode_args(crf: int = 18, preset: str = "fast") -> list[str]:
     """Return ffmpeg video codec args for CRF/quality-based encoding."""

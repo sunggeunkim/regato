@@ -2,7 +2,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from app.services.ffmpeg_utils import video_encode_args
+from app.services.ffmpeg_utils import FASTSTART_ARGS, video_encode_args
 
 
 def _get_duration(video_path: Path) -> float:
@@ -96,6 +96,9 @@ def apply_overlays(
                 *video_encode_args(), "-pix_fmt", "yuv420p",
                 "-r", "30",
                 "-c:a", "aac",
+                # This file is renamed to the output when there is nothing to
+                # concat, so it has to be streamable in its own right.
+                *FASTSTART_ARGS,
                 str(main_prepared),
             ],
             check=True,
@@ -129,6 +132,7 @@ def apply_overlays(
                 "-f", "concat", "-safe", "0",
                 "-i", str(concat_file),
                 "-c", "copy",
+                *FASTSTART_ARGS,
                 str(output_path),
             ],
             check=True,

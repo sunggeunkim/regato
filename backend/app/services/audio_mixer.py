@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+from app.services.ffmpeg_utils import FASTSTART_ARGS
+
 
 def _get_duration(video_path: Path) -> float:
     """Get video duration in seconds using ffprobe."""
@@ -48,6 +50,7 @@ def mix_audio(
             "-map", "[out]",
             "-c:v", "copy",
             "-c:a", "aac",
+            *FASTSTART_ARGS,
             str(output_path),
         ],
         check=True,

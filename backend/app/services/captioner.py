@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 from app.models import Word
-from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args
+from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
 
 
 def _pick_font() -> str:
@@ -222,6 +222,7 @@ def build_caption_command(video_path: Path, ass_path: Path, output_path: Path) -
         "-vf", f"ass={ass_path}",
         *video_encode_args(),
         "-c:a", "copy",
+        *FASTSTART_ARGS,
         str(output_path),
     ]
 
@@ -234,7 +235,10 @@ def burn_captions(
 ) -> Path:
     """Burn word-level captions into the video using ASS subtitles."""
     if not words:
-        run_ffmpeg(["ffmpeg", "-y", "-i", str(video_path), "-c", "copy", str(output_path)])
+        run_ffmpeg([
+            "ffmpeg", "-y", "-i", str(video_path), "-c", "copy",
+            *FASTSTART_ARGS, str(output_path),
+        ])
         return output_path
 
     ass_path = output_path.with_suffix(".ass")

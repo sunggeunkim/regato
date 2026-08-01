@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 
-from app.services.ffmpeg_utils import run_ffmpeg, video_encode_args
+from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
 
 
 def build_concat_command(clip_paths: list[Path], output: Path) -> list[str]:
@@ -21,7 +21,7 @@ def build_concat_command(clip_paths: list[Path], output: Path) -> list[str]:
         "-map", "[outv]", "-map", "[outa]",
         *video_encode_args(),
         "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
+        *FASTSTART_ARGS,
         str(output),
     ]
 
@@ -40,7 +40,7 @@ def build_crossfade_pair_command(
         "-map", "[outv]", "-map", "[outa]",
         *video_encode_args(),
         "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
+        *FASTSTART_ARGS,
         str(output),
     ]
 
