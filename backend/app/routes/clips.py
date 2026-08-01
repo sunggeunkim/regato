@@ -1438,21 +1438,26 @@ async def generate_captioned_edit(
     else:
         caption_style = json.loads(job.caption_style) if job.caption_style else None
 
-    # Generate BOTH captioned and clean versions
-    captioned_filename = f"{clip_name}_captioned_{safe_name}.mp4"
+    # A version always gets a clean render. The captioned one is produced only
+    # when asked for: burning captions is a full re-encode, so doing it for a
+    # caller who declined it is work nobody wanted.
     clean_filename = f"{clip_name}_clean_{safe_name}.mp4"
+    captioned_filename = None
 
-    # Generate captioned version
-    captioned_path = clips_dir / captioned_filename
-    await run_in_thread(
-        captioner.burn_captions,
-        cropped_path,
-        relative_words,
-        captioned_path,
-        caption_style,
-    )
-    get_storage_backend().upload(captioned_path, storage_keys.clip_export(job_id, captioned_filename))
-    logger.info(f"Created captioned version '{version_name}' for {clip_name}")
+    if burn_captions:
+        captioned_filename = f"{clip_name}_captioned_{safe_name}.mp4"
+        captioned_path = clips_dir / captioned_filename
+        await run_in_thread(
+            captioner.burn_captions,
+            cropped_path,
+            relative_words,
+            captioned_path,
+            caption_style,
+        )
+        get_storage_backend().upload(captioned_path, storage_keys.clip_export(job_id, captioned_filename))
+        logger.info(f"Created captioned version '{version_name}' for {clip_name}")
+    else:
+        logger.info(f"Created clean-only version '{version_name}' for {clip_name}")
 
     # Generate clean version (copy of cropped video)
     clean_path = clips_dir / clean_filename
@@ -1500,7 +1505,9 @@ async def generate_captioned_edit(
         "version_name": version_name,
         "captioned_filename": captioned_filename,
         "clean_filename": clean_filename,
-        "captioned_url": f"/api/clips/{job_id}/{captioned_filename}",
+        "captioned_url": (
+            f"/api/clips/{job_id}/{captioned_filename}" if captioned_filename else None
+        ),
         "clean_url": f"/api/clips/{job_id}/{clean_filename}",
     }
 
