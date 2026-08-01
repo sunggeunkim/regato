@@ -236,7 +236,10 @@ export default function JobDetailPage() {
         </div>
 
         {retryError && (
-          <div className="mb-6 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-800">
+          <div
+            role="alert"
+            className="mb-6 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-800"
+          >
             <p className="text-sm">{retryError}</p>
           </div>
         )}
