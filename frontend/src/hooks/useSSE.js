@@ -3,6 +3,7 @@ import { subscribeToJob } from "../api";
 
 const STATUS_TO_STEP = {
   downloading: "download",
+  waiting_for_gpu: "transcribe",
   transcribing: "transcribe",
   analyzing: "analyze",
   extracting: "extract",

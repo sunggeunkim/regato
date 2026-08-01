@@ -95,6 +95,26 @@ async def test_can_retry_stuck_job_in_intermediate_state(user_client, db):
 
 
 @pytest.mark.asyncio
+async def test_can_retry_job_stuck_waiting_for_gpu(user_client, db):
+    # A job queued behind the GPU is exactly what retry exists for, and the UI
+    # offers the button for it.
+    job = JobRecord(
+        id="gpu-wait-job",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/watch?v=test",
+        status="waiting_for_gpu",
+        progress_percent=15,
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post("/api/jobs/gpu-wait-job/retry")
+    assert res.status_code == 200
+    assert res.json()["status"] == "queued"
+
+
+@pytest.mark.asyncio
 async def test_can_retry_complete_job(user_client, db):
     # Completed jobs can be retried (useful for re-running with different settings)
     job = JobRecord(

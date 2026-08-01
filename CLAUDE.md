@@ -62,7 +62,7 @@ FastAPI application. All commands run from `backend/` directory.
 - `auth.py` — Google OAuth via Authlib, session-based auth, dependency functions (`get_current_user`, `require_approved`, `require_admin`)
 - `seed.py` — On startup, promotes `ADMIN_EMAIL` user to admin role
 - `event_bus.py` — In-process asyncio pub/sub for SSE progress events
-- `worker.py` — `ThreadPoolExecutor` wrapper (`run_in_thread`) for CPU-bound work, plus `run_transcription_in_thread`, which claims an asyncio GPU lock *before* asking for a thread so a job waiting its turn to transcribe holds no pool slot
+- `worker.py` — `ThreadPoolExecutor` wrapper (`run_in_thread`) for CPU-bound work, plus `run_transcription_in_thread`, which claims an asyncio GPU lock *before* asking for a thread so a job waiting its turn to transcribe holds no pool slot. Optional `on_queued`/`on_started` callbacks let a caller tell the two apart: `on_queued` fires only when the GPU is already busy, `on_started` when the lock is actually acquired
 
 **Routes** (`backend/app/routes/`): All under `/api`. Major routers: `auth`, `admin`, `jobs`, `clips`, `clip_library`, `projects`, `prompts`, `tags`, `tenants`, `templates`, `audio`, `overlays`, `watermarks`, `social`, `tts`, `notifications`, `health`.
 
@@ -85,6 +85,7 @@ FastAPI application. All commands run from `backend/` directory.
 React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
 
 - `contexts/AuthContext.jsx` — Global auth state, wraps app
+- `jobStatus.js` — `statusLabel()`, the one place a stored job status is turned into text for a person, so a multi-word status like `waiting_for_gpu` never leaks underscores into the UI
 - `api.js` — Fetch wrappers + `EventSource` subscription
 - `hooks/useSSE.js` — React hook managing SSE connection state
 

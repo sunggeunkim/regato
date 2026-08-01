@@ -55,7 +55,9 @@ class _FakeTranscriber:
         )
 
 
-async def _run_in_thread(func, *args, check_cancelled=None):
+async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
+    if on_started is not None:
+        await on_started()
     return func(*args)
 
 

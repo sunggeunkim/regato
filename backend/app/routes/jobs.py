@@ -404,7 +404,8 @@ async def retry_job_endpoint(
     if job.status == "queued":
         raise HTTPException(status_code=400, detail="Job is already queued")
 
-    retryable_statuses = ("complete", "failed", "cancelled", "downloading", "transcribing", "analyzing",
+    retryable_statuses = ("complete", "failed", "cancelled", "downloading", "waiting_for_gpu",
+                          "transcribing", "analyzing",
                           "extracting", "cropping", "captioning", "exporting")
     if job.status not in retryable_statuses:
         raise HTTPException(status_code=400, detail=f"Cannot retry job with status: {job.status}")

@@ -415,20 +415,32 @@ class TranscribeStage:
             )
             return
 
-        await reporter.set_status("transcribing")
-        reporter.emit(
-            "progress",
-            {
-                "step": "transcribe",
-                "percent": 15,
-                "message": "Transcribing audio (this may take a while)...",
-            },
-        )
+        # Transcription is serialised on one GPU, so a job can sit in a queue
+        # for minutes before any work starts. Announcing "transcribing" up
+        # front made a five minute wait look exactly like five minutes of work.
+        async def on_queued() -> None:
+            await reporter.set_status("waiting_for_gpu")
+            await reporter.progress(
+                step="transcribe",
+                percent=15,
+                message="Waiting for the GPU - another job is transcribing...",
+            )
+
+        async def on_started() -> None:
+            await reporter.set_status("transcribing")
+            await reporter.progress(
+                step="transcribe",
+                percent=18,
+                message="Transcribing audio (this may take a while)...",
+            )
+
         ctx.transcript = await ctx.deps.run_transcription_in_thread(
             ctx.deps.transcriber.transcribe,
             ctx.video_path,
             ctx.job_dir,
             check_cancelled=ctx.check_cancelled,
+            on_queued=on_queued,
+            on_started=on_started,
         )
         ctx.transcript_path.write_text(ctx.transcript.model_dump_json(indent=2))
         ctx.deps.storage_backend_factory().upload(
