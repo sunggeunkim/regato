@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import shutil
 import uuid
 
@@ -38,6 +39,18 @@ def generate_version_title(original_title: str, new_version: int) -> str:
     # Strip copy prefix
     base_title = re.sub(r'^Copy\s*(\d+)?\s*-\s*', '', base_title)
     return f"v{new_version} - {base_title.strip()}"
+
+
+_COPY_MARKER = re.compile(r"^Copy(?: \d+)? - ")
+
+
+def _strip_copy_marker(title: str) -> str:
+    """Return a title without any leading copy marker.
+
+    The original job should not carry one, but a title edited by hand might,
+    and stripping keeps a copy of a copy from nesting.
+    """
+    return _COPY_MARKER.sub("", title, count=1)
 
 
 @router.post("/jobs")
@@ -245,29 +258,28 @@ async def create_job_endpoint(
         source_filename = None
         source = youtube_url
 
-        # Check for duplicate URL and auto-generate title with prefix if needed
+        # Naming a re-submission of a URL already seen.
         if not title:
             existing_jobs_result = await db.execute(
                 select(JobRecord)
                 .where(JobRecord.source_url == youtube_url)
                 .where(JobRecord.user_id == user.id)
-                .order_by(JobRecord.created_at.desc())
+                .order_by(JobRecord.created_at.asc())
             )
             existing_jobs = existing_jobs_result.scalars().all()
 
             if existing_jobs:
-                # Found duplicate URL(s)
-                # Get the most recent job's title
-                base_title = existing_jobs[0].title or "Untitled"
+                # Build from the ORIGINAL job, not the most recent one. Taking
+                # the newest would wrap the previous copy's name, so every
+                # re-submission would grow the title by another marker.
+                base_title = _strip_copy_marker(existing_jobs[0].title or "Untitled")
 
-                # Count how many copies exist
                 copy_count = len(existing_jobs)
-
-                # Generate new title with prefix
-                if copy_count == 1:
-                    title = f"Copy - {base_title}"
-                else:
-                    title = f"Copy {copy_count} - {base_title}"
+                marker = "Copy" if copy_count == 1 else f"Copy {copy_count}"
+                # The marker goes in front of the whole name, prefix included,
+                # so the prefix must not be applied again below.
+                title = f"{marker} - {base_title}"
+                title_prefix = None
     else:
         source_type = "upload"
         source_url = None
