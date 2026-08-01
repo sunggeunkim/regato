@@ -61,6 +61,9 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE clips ADD COLUMN IF NOT EXISTS segments TEXT"
         ))
         await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS stage_timings TEXT"
+        ))
+        await conn.execute(text(
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS active_tenant_id VARCHAR REFERENCES tenants(id) ON DELETE SET NULL"
         ))
         await conn.execute(text(

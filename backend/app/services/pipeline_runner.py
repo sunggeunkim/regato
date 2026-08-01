@@ -1,4 +1,8 @@
+import logging
+import time
 from typing import Any, Awaitable, Callable, Protocol
+
+logger = logging.getLogger(__name__)
 
 
 class JobCancelledError(Exception):
@@ -20,10 +24,30 @@ async def run_stages(
     ctx,
     *,
     check_cancelled: Callable[[], None] = _noop_cancel_check,
+    on_stage_finished: Callable[[str, float], Awaitable[None]] | None = None,
 ) -> None:
+    """Run each stage in turn, reporting how long each one took.
+
+    ``on_stage_finished`` fires whether the stage succeeded or raised, because a
+    job that failed is exactly when the timings are most worth having: they say
+    how far it got and where the time went. A callback that itself fails is
+    logged and swallowed: timings are instrumentation and must never change the
+    outcome of the thing they measure.
+    """
     for stage in stages:
         check_cancelled()
-        await stage.run(ctx)
+        started = time.monotonic()
+        try:
+            await stage.run(ctx)
+        finally:
+            if on_stage_finished is not None:
+                elapsed = time.monotonic() - started
+                try:
+                    await on_stage_finished(stage.name, elapsed)
+                except Exception:
+                    logger.exception(
+                        "Failed to record the timing for stage %s", stage.name
+                    )
 
 
 class ProgressReporter:

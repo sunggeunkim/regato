@@ -18,6 +18,7 @@
   - TikTok: 1080x1920, 4 Mbps, AAC 128k
 - **Universal Export** — Single export format compatible with all platforms. Uses the highest quality settings (8 Mbps, AAC 192k, 30 fps) so one file can be uploaded to Instagram, YouTube, and TikTok without re-encoding. Selectable in the upload form as a one-click alternative to per-platform exports.
 - **Real-Time Progress** — Server-Sent Events stream pipeline progress to the browser via an in-process pub/sub event bus. Transcription runs one job at a time on the GPU, so a job that has to wait its turn reports "waiting for GPU" and only switches to "transcribing" once the GPU is actually its own - a queued job no longer looks identical to a running one.
+- **Per-Stage Timings** — Every job records how long each pipeline stage took, saved as the stage ends so a job that failed or was cancelled still says how far it got. Returned from the job API as `stage_timings` and listed per stage on the job page once the job stops running. Time spent queued for the GPU is recorded separately as `waiting_for_gpu`, so a job that waited four minutes and transcribed for one is distinguishable from one that transcribed for five.
 
 ## Organization & Workflow
 

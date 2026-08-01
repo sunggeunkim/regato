@@ -36,6 +36,17 @@ const STATUS_TO_STEP = {
   exporting: "export",
 };
 
+function formatStageName(stage) {
+  const words = stage.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function formatStageSeconds(seconds) {
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
+}
+
 export default function JobDetailPage() {
   const { jobId } = useParams();
   const navigate = useNavigate();
@@ -242,6 +253,20 @@ export default function JobDetailPage() {
             elapsedMs={elapsedMs}
             videoDuration={videoDuration}
           />
+        )}
+
+        {Object.keys(job?.stage_timings || {}).length > 0 && !isRunning && (
+          <div className="mt-6 p-4 bg-gray-50 border border-gray-200 rounded-lg">
+            <p className="font-semibold text-gray-700 text-sm">Time per stage</p>
+            <div className="mt-2 space-y-1">
+              {Object.entries(job.stage_timings).map(([stage, seconds]) => (
+                <div key={stage} className="flex justify-between text-sm text-gray-600">
+                  <span>{formatStageName(stage)}</span>
+                  <span className="font-mono">{formatStageSeconds(seconds)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         {isCancelled && (

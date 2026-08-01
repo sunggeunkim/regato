@@ -13,6 +13,7 @@ External surface (do not change without updating callers in routes/jobs.py):
 """
 
 import json
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -191,6 +192,7 @@ class PipelineContext:
     story_config: dict | None = None
     title_prefix: str | None = None
 
+    stage_timings: dict[str, float] = field(default_factory=dict)
     transcript: Transcript | None = None
     clip_sources: list[ClipSource] = field(default_factory=list)
 
@@ -418,7 +420,10 @@ class TranscribeStage:
         # Transcription is serialised on one GPU, so a job can sit in a queue
         # for minutes before any work starts. Announcing "transcribing" up
         # front made a five minute wait look exactly like five minutes of work.
+        queued_at: list[float] = []
+
         async def on_queued() -> None:
+            queued_at.append(time.monotonic())
             await reporter.set_status("waiting_for_gpu")
             await reporter.progress(
                 step="transcribe",
@@ -427,6 +432,12 @@ class TranscribeStage:
             )
 
         async def on_started() -> None:
+            # Queue time is recorded separately, or the transcribe figure
+            # reads as work when most of it may have been waiting.
+            if queued_at:
+                ctx.stage_timings["waiting_for_gpu"] = round(
+                    time.monotonic() - queued_at[0], 3
+                )
             await reporter.set_status("transcribing")
             await reporter.progress(
                 step="transcribe",
@@ -769,7 +780,18 @@ async def run_pipeline(job_id: str, source: str, *, deps: PipelineDeps | None = 
             AnalyzeStage(),
             ProcessClipsStage(),
         ]
-        await run_stages(stages, ctx, check_cancelled=check_cancelled)
+        # Written as each stage finishes rather than at the end, so a job that
+        # fails or is cancelled still says how far it got and where the time
+        # went - which is when the timings are most worth having.
+        async def record_timing(stage_name: str, seconds: float) -> None:
+            ctx.stage_timings[stage_name] = round(seconds, 3)
+            await _save(deps, job_id, stage_timings=json.dumps(ctx.stage_timings))
+
+        await run_stages(
+            stages, ctx,
+            check_cancelled=check_cancelled,
+            on_stage_finished=record_timing,
+        )
 
         await _save(
             deps,

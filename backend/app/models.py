@@ -280,6 +280,7 @@ class JobOut(BaseModel):
     story_config: object | None
     title_prefix: str | None
     shared_with_tenant: bool
+    stage_timings: dict[str, float]
     project: dict | None
     tags: list[dict]
     clips: list[ClipOut]
@@ -314,6 +315,7 @@ class JobOut(BaseModel):
                 }
                 if getattr(job, "prompt_version", None) else None
             ),
+            stage_timings=_parse_json_column(getattr(job, "stage_timings", None)) or {},
             manual_segments=_parse_json_column(getattr(job, "manual_segments", None)),
             user_prompt=getattr(job, "user_prompt", None),
             scene_data=_parse_json_column(getattr(job, "scene_data", None)),
