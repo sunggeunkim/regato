@@ -17,7 +17,12 @@ from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import create_job, get_job, list_user_jobs, update_job
 from app.models import JobOut
-from app.services.pipeline import claim_pipeline, release_pipeline, request_cancel
+from app.services.pipeline import (
+    claim_pipeline,
+    is_cancel_pending,
+    release_pipeline,
+    request_cancel,
+)
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
 
@@ -436,11 +441,20 @@ async def retry_job_endpoint(
     # Claim the job here, before the first await. Everything below yields to the
     # event loop, so a check that only looked would let a second retry arriving
     # in that window pass too.
+    #
+    # Cancelling marks the row straight away but the run only notices between
+    # stages, so a job can read as cancelled while its pipeline is still
+    # writing. Telling that user to cancel would send them round in a circle,
+    # so say which of the two this is.
     if not claim_pipeline(job_id):
-        raise HTTPException(
-            status_code=409,
-            detail="This job is still running. Cancel it before retrying.",
-        )
+        if is_cancel_pending(job_id):
+            detail = (
+                "This job is still stopping after you cancelled it. "
+                "You can retry it once it has stopped."
+            )
+        else:
+            detail = "This job is still running. Cancel it before retrying."
+        raise HTTPException(status_code=409, detail=detail)
 
     try:
         # Clear old clips from DB

@@ -9,6 +9,7 @@ External surface (do not change without updating callers in routes/jobs.py):
 
 - ``run_pipeline(job_id, source)``
 - ``request_cancel(job_id)``
+- ``is_cancel_pending(job_id)``
 - ``claim_pipeline(job_id)``
 - ``release_pipeline(job_id)``
 - ``is_pipeline_running(job_id)``
@@ -41,6 +42,7 @@ __all__ = [
     "PipelineDeps",
     "ClipSource",
     "request_cancel",
+    "is_cancel_pending",
     "run_pipeline",
     "claim_pipeline",
     "release_pipeline",
@@ -112,6 +114,16 @@ def running_pipeline(job_id: str):
 def request_cancel(job_id: str) -> None:
     """Signal that a job should be cancelled; checked between stages."""
     _cancelled_jobs.add(job_id)
+
+
+def is_cancel_pending(job_id: str) -> bool:
+    """True when a cancel has been asked for but the run has not noticed yet.
+
+    The check happens between stages, so a job cancelled during a long stage
+    keeps running for as long as that stage takes. Callers use this to say
+    which of the two a still-live run is: working, or stopping.
+    """
+    return job_id in _cancelled_jobs
 
 
 def _make_cancel_check(job_id: str) -> Callable[[], None]:

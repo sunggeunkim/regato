@@ -33,6 +33,7 @@ def _no_real_pipeline(monkeypatch):
     monkeypatch.setattr(pipeline, "run_pipeline", fake_run_pipeline)
     yield launched
     pipeline._live_pipelines.clear()
+    pipeline._cancelled_jobs.clear()
 
 
 async def _job(db, *, job_id, status):
@@ -56,6 +57,27 @@ async def test_retrying_a_job_with_a_live_pipeline_is_refused(user_client, db):
 
     assert res.status_code == 409
     assert "still running" in res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_retrying_a_cancelled_job_that_has_not_stopped_yet_says_so(
+    user_client, db,
+):
+    """Cancelling marks the row straight away, but the run only notices between
+    stages - minutes, during a transcription. Retry must still refuse, but it
+    must not tell the user to cancel a job they have already cancelled."""
+    await _job(db, job_id="cr-stopping", status="transcribing")
+
+    with pipeline.running_pipeline("cr-stopping"):
+        cancel = await user_client.post("/api/jobs/cr-stopping/cancel")
+        assert cancel.status_code == 200
+
+        res = await user_client.post("/api/jobs/cr-stopping/retry")
+
+    detail = res.json()["detail"].lower()
+    assert res.status_code == 409
+    assert "still stopping" in detail
+    assert "cancel it" not in detail
 
 
 @pytest.mark.asyncio
@@ -97,7 +119,7 @@ async def test_two_retries_arriving_together_start_only_one_pipeline(
 
 @pytest.mark.asyncio
 async def test_a_retry_that_fails_before_launching_releases_its_claim(
-    user_client, db, monkeypatch,
+    user_client, db, _no_real_pipeline,
 ):
     """A claim taken by a handler that then blows up must not survive it, or a
     single failed retry would leave the job unretryable forever."""
@@ -108,16 +130,19 @@ async def test_a_retry_that_fails_before_launching_releases_its_claim(
     async def exploding_clear_clips(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(jobs_route, "clear_clips", exploding_clear_clips)
-
-    with pytest.raises(RuntimeError):
-        await user_client.post("/api/jobs/cr-boom/retry")
+    # Its own context, so undoing this patch leaves the pipeline stub in place.
+    # Reverting that too would send the retry below at a real yt-dlp download.
+    with pytest.MonkeyPatch.context() as failing:
+        failing.setattr(jobs_route, "clear_clips", exploding_clear_clips)
+        with pytest.raises(RuntimeError):
+            await user_client.post("/api/jobs/cr-boom/retry")
 
     assert not pipeline.is_pipeline_running("cr-boom")
 
-    monkeypatch.undo()
     res = await user_client.post("/api/jobs/cr-boom/retry")
     assert res.status_code == 200
+    await asyncio.sleep(0)
+    assert _no_real_pipeline == ["cr-boom"]
 
 
 @pytest.mark.asyncio
