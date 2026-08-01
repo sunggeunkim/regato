@@ -11,7 +11,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
-from app.database import get_db
+from app.database import get_db, get_session_maker
 from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.clip_repository import clear_clips
@@ -44,6 +44,21 @@ def generate_version_title(original_title: str, new_version: int) -> str:
 _COPY_MARKER = re.compile(r"^Copy(?: \d+)? - ")
 
 
+def _pipeline_deps(session_maker):
+    """Pipeline collaborators bound to this request's session factory.
+
+    A pipeline outlives the request that starts it, so it opens its own
+    sessions. Taking the factory from the request rather than reaching for the
+    module-level one keeps a background run pointed at the same database the
+    request used, which is what makes these routes testable end to end.
+    """
+    import dataclasses
+
+    from app.services.pipeline import default_deps
+
+    return dataclasses.replace(default_deps(), session_maker=session_maker)
+
+
 def _strip_copy_marker(title: str) -> str:
     """Return a title without any leading copy marker.
 
@@ -73,6 +88,7 @@ async def create_job_endpoint(
     title_prefix: str | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
+    session_maker=Depends(get_session_maker),
 ):
     if not youtube_url and not file:
         raise HTTPException(status_code=400, detail="Provide youtube_url or file")
@@ -357,7 +373,7 @@ async def create_job_endpoint(
     await db.commit()
 
     from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(job.id, source))
+    asyncio.create_task(run_pipeline(job.id, source, deps=_pipeline_deps(session_maker)))
 
     return {"job_id": job.id, "status": job.status}
 
@@ -395,6 +411,7 @@ async def retry_job_endpoint(
     job_id: str,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
+    session_maker=Depends(get_session_maker),
 ):
     job = await get_job(db, job_id)
     if not job or not await can_access_job(db, job, user):
@@ -439,7 +456,7 @@ async def retry_job_endpoint(
         source = str(settings.data_dir / "jobs" / job_id / "source.mp4")
 
     from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(job_id, source))
+    asyncio.create_task(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
 
     return {"job_id": job_id, "status": "queued"}
 
@@ -482,6 +499,7 @@ async def retry_job_with_prompt(
     body: dict = Body(...),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
+    session_maker=Depends(get_session_maker),
 ):
     """Create a new job with a new prompt version."""
     job = await get_job(db, job_id)
@@ -586,14 +604,42 @@ async def retry_job_with_prompt(
     if job.source_type == "youtube":
         source = job.source_url
     else:
-        # For uploads, verify source file exists
-        source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-        get_storage_backend().download(storage_keys.job_source(job_id), source_path)
-        if not source_path.exists():
+        # An upload has no URL to fetch from again, so the bytes have to be
+        # carried across to the new job. The pipeline's download stage does
+        # nothing for a non-URL source, and every later stage reads the new
+        # job's own directory, so without this copy the retry starts with no
+        # video at all.
+        #
+        # A source video can be gigabytes, so the fetch, the copy and the
+        # re-upload all go to the thread pool. Done inline they would hold the
+        # event loop for the whole of each, stalling every other request and
+        # every live progress stream while one retry moved its bytes around.
+        from app.worker import run_in_thread
+
+        original_path = settings.data_dir / "jobs" / job_id / "source.mp4"
+        if not original_path.exists():
+            # Only worth a fetch when the local copy is gone. In local mode
+            # download is a no-op, so a missing file here means missing for
+            # good; in s3 mode this pulls it back.
+            await run_in_thread(
+                get_storage_backend().download,
+                storage_keys.job_source(job_id),
+                original_path,
+            )
+        if not original_path.exists():
             raise HTTPException(
                 status_code=400,
                 detail="Source video no longer available",
             )
+        source_path = job_dir / "source.mp4"
+
+        def _carry_source_across():
+            shutil.copyfile(original_path, source_path)
+            get_storage_backend().upload(
+                source_path, storage_keys.job_source(new_job_id)
+            )
+
+        await run_in_thread(_carry_source_across)
         source = str(source_path)
 
     # Create new job with copied fields
@@ -621,7 +667,7 @@ async def retry_job_with_prompt(
 
     # Start pipeline
     from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(new_job_id, source))
+    asyncio.create_task(run_pipeline(new_job_id, source, deps=_pipeline_deps(session_maker)))
 
     return {
         "job_id": new_job.id,
@@ -958,6 +1004,7 @@ async def batch_create_jobs(
     body: dict = Body(...),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
+    session_maker=Depends(get_session_maker),
 ):
     project_id = body.get("project_id")
     urls = body.get("urls", [])
@@ -997,7 +1044,7 @@ async def batch_create_jobs(
 
     from app.services.pipeline import run_pipeline
     for job_id, url in zip(job_ids, urls):
-        asyncio.create_task(run_pipeline(job_id, url))
+        asyncio.create_task(run_pipeline(job_id, url, deps=_pipeline_deps(session_maker)))
 
     return {"job_ids": job_ids}
 
@@ -1007,6 +1054,7 @@ async def ab_test_create(
     body: dict = Body(...),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
+    session_maker=Depends(get_session_maker),
 ):
     source = body.get("source")
     prompt_version_ids = body.get("prompt_version_ids", [])
@@ -1058,7 +1106,7 @@ async def ab_test_create(
 
     from app.services.pipeline import run_pipeline
     for job_id in job_ids:
-        asyncio.create_task(run_pipeline(job_id, source))
+        asyncio.create_task(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
 
     return {"job_ids": job_ids}
 

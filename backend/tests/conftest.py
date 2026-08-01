@@ -59,6 +59,39 @@ def _reset_storage_backend_singleton():
     storage._backend_instance = None
 
 
+@pytest.fixture(autouse=True)
+def _no_stray_pipelines(request):
+    """Keep a route test from starting a real pipeline behind its back.
+
+    Every launch site fires the pipeline with asyncio.create_task and now hands
+    it the test's own session factory, so a background run reaches the test
+    database. A test that only checks a response would therefore also start a
+    real YouTube download and a real transcription, which carry on after the
+    test ends, reach the network, and write to tables the next test has already
+    cleared. Tests that genuinely want a pipeline mark themselves
+    ``real_pipeline`` and stub the stages they care about.
+
+    The route handlers import run_pipeline at call time, so replacing the module
+    attribute reaches all five of them, while tests that imported the function
+    themselves still get the real one.
+    """
+    if request.node.get_closest_marker("real_pipeline"):
+        yield
+        return
+
+    from app.services import pipeline
+
+    async def _do_not_run(job_id, source, *, deps=None):
+        return None
+
+    original = pipeline.run_pipeline
+    pipeline.run_pipeline = _do_not_run
+    try:
+        yield
+    finally:
+        pipeline.run_pipeline = original
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _cleanup_test_data_dir():
     yield

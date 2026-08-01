@@ -15,6 +15,7 @@ from app.services.pipeline import request_cancel, run_pipeline
 from tests.test_pipeline_integration import _build_fake_deps, pipeline_user  # noqa: F401
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_job_cancelled_while_waiting_for_gpu_never_transcribes(
     db, pipeline_user, tmp_path

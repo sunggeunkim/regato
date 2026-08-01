@@ -26,6 +26,11 @@ dependencies = [
     "nvidia-cudnn-cu12>=9.1.0.70",
 ]
 
+[tool.pytest.ini_options]
+markers = [
+    "real_pipeline: test drives a real pipeline run and stubs the stages itself",
+]
+
 [dependency-groups]
 dev = [
     "aiosqlite>=0.22.1",
