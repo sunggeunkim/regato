@@ -62,7 +62,7 @@ FastAPI application. All commands run from `backend/` directory.
 - `auth.py` — Google OAuth via Authlib, session-based auth, dependency functions (`get_current_user`, `require_approved`, `require_admin`)
 - `seed.py` — On startup, promotes `ADMIN_EMAIL` user to admin role
 - `event_bus.py` — In-process asyncio pub/sub for SSE progress events
-- `worker.py` — `ThreadPoolExecutor` wrapper (`run_in_thread`) for CPU-bound work
+- `worker.py` — `ThreadPoolExecutor` wrapper (`run_in_thread`) for CPU-bound work, plus `run_transcription_in_thread`, which claims an asyncio GPU lock *before* asking for a thread so a job waiting its turn to transcribe holds no pool slot
 
 **Routes** (`backend/app/routes/`): All under `/api`. Major routers: `auth`, `admin`, `jobs`, `clips`, `clip_library`, `projects`, `prompts`, `tags`, `tenants`, `templates`, `audio`, `overlays`, `watermarks`, `social`, `tts`, `notifications`, `health`.
 

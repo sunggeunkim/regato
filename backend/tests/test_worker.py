@@ -101,3 +101,71 @@ async def test_job_cancelled_while_queued_drops_out_without_delaying_the_gpu():
 
     assert second_transcribed == []
     assert order == ["first-released-gpu", "second-checked-cancellation"]
+
+
+@pytest.mark.asyncio
+async def test_queued_transcriptions_do_not_starve_unrelated_work():
+    """Waiting for the GPU must not hold a slot in the shared thread pool.
+
+    The pool has four slots and serves every CPU-bound stage - extraction,
+    cropping, captioning, export, scene detection, TTS, translation. If a job
+    waiting its GPU turn occupies one, enough queued transcriptions stall
+    unrelated work for other jobs and other users.
+    """
+    from app.worker import run_in_thread
+
+    release_gpu = threading.Event()
+    started = threading.Event()
+
+    def slow_transcribe(_: str) -> str:
+        started.set()
+        release_gpu.wait(timeout=10)
+        return "transcript"
+
+    # One transcription holds the GPU; several more queue behind it. Together
+    # they outnumber the pool.
+    holder = asyncio.create_task(run_transcription_in_thread(slow_transcribe, "a.mp4"))
+    assert await asyncio.to_thread(started.wait, 5), "the GPU holder never started"
+    queued = [
+        asyncio.create_task(run_transcription_in_thread(slow_transcribe, f"{i}.mp4"))
+        for i in range(6)
+    ]
+    await asyncio.sleep(0.1)
+
+    try:
+        # Unrelated CPU-bound work must still get through.
+        result = await asyncio.wait_for(run_in_thread(lambda: "cropped"), timeout=5)
+        assert result == "cropped"
+    finally:
+        release_gpu.set()
+        await asyncio.gather(holder, *queued)
+
+
+@pytest.mark.asyncio
+async def test_only_one_transcription_uses_the_gpu_at_a_time():
+    """Serialisation is the whole point of the lock; moving where it is taken
+    must not weaken it."""
+    concurrent = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def transcribe(_: str) -> str:
+        nonlocal concurrent, peak
+        with guard:
+            concurrent += 1
+            peak = max(peak, concurrent)
+        try:
+            # Linger inside the measured region. Without this each call can
+            # finish before the next starts, so peak would read 1 even for an
+            # implementation that serialises nothing.
+            threading.Event().wait(0.05)
+            return "transcript"
+        finally:
+            with guard:
+                concurrent -= 1
+
+    await asyncio.gather(*(
+        run_transcription_in_thread(transcribe, f"{i}.mp4") for i in range(8)
+    ))
+
+    assert peak == 1, f"{peak} transcriptions ran at once"

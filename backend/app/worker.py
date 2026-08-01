@@ -1,15 +1,36 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
 
 # Thread pool for CPU-bound operations (ffmpeg, scene detection, etc.)
 # Can run multiple operations in parallel without issues
 _executor = ThreadPoolExecutor(max_workers=4)
 
-# Lock for GPU transcription to prevent concurrent Whisper model usage
-# Multiple concurrent GPU transcriptions cause CUDA errors, memory conflicts,
-# and crashes. This lock ensures only one transcription uses the GPU at a time.
-_transcription_lock = Lock()
+# Serialises GPU transcription. Concurrent Whisper runs cause CUDA errors,
+# memory conflicts and crashes, so only one may use the GPU at a time.
+#
+# This is an asyncio lock rather than a threading one so that WAITING for the
+# GPU costs nothing but a coroutine. Held on the thread side, a queued job would
+# occupy one of the four pool slots while doing no work at all, and enough
+# queued transcriptions would stall every other CPU-bound stage - extraction,
+# cropping, captioning, export, scene detection, TTS, translation - for
+# unrelated jobs and unrelated users.
+#
+# The lock is created on first use rather than at import, because an
+# asyncio.Lock binds to the loop that first awaits it and refuses any other.
+# Production has a single loop, so this resolves once; tests get a fresh loop
+# each, and would otherwise inherit a lock bound to a loop that has closed.
+_transcription_lock: asyncio.Lock | None = None
+_transcription_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _gpu_lock() -> asyncio.Lock:
+    global _transcription_lock, _transcription_lock_loop
+
+    loop = asyncio.get_running_loop()
+    if _transcription_lock is None or _transcription_lock_loop is not loop:
+        _transcription_lock = asyncio.Lock()
+        _transcription_lock_loop = loop
+    return _transcription_lock
 
 
 async def run_in_thread(func, *args):
@@ -21,17 +42,15 @@ async def run_in_thread(func, *args):
 async def run_transcription_in_thread(func, *args, check_cancelled=None):
     """Run GPU transcription in thread pool with exclusive GPU lock.
 
-    ``check_cancelled`` runs once the GPU is ours but before any work starts,
-    so a job cancelled while queued behind another transcription drops out
-    instead of burning a GPU slot on a result nobody wants. Waiting happens
-    inside the worker thread, so this is the first moment a queued job can
-    observe that it was cancelled.
-    """
-    def locked_func(*args):
-        with _transcription_lock:
-            if check_cancelled is not None:
-                check_cancelled()
-            return func(*args)
+    The GPU is claimed before a thread is taken, so a job waiting its turn holds
+    nothing but a coroutine and the pool stays free for other work.
 
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(_executor, locked_func, *args)
+    ``check_cancelled`` runs once the GPU is ours but before any work starts, so
+    a job cancelled while queued drops out instead of burning a GPU slot on a
+    result nobody wants.
+    """
+    async with _gpu_lock():
+        if check_cancelled is not None:
+            check_cancelled()
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(_executor, func, *args)
