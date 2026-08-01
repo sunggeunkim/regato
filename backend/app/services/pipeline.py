@@ -13,6 +13,7 @@ External surface (do not change without updating callers in routes/jobs.py):
 """
 
 import json
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -419,7 +420,10 @@ class TranscribeStage:
         # Transcription is serialised on one GPU, so a job can sit in a queue
         # for minutes before any work starts. Announcing "transcribing" up
         # front made a five minute wait look exactly like five minutes of work.
+        queued_at: list[float] = []
+
         async def on_queued() -> None:
+            queued_at.append(time.monotonic())
             await reporter.set_status("waiting_for_gpu")
             await reporter.progress(
                 step="transcribe",
@@ -428,6 +432,12 @@ class TranscribeStage:
             )
 
         async def on_started() -> None:
+            # Queue time is recorded separately, or the transcribe figure
+            # reads as work when most of it may have been waiting.
+            if queued_at:
+                ctx.stage_timings["waiting_for_gpu"] = round(
+                    time.monotonic() - queued_at[0], 3
+                )
             await reporter.set_status("transcribing")
             await reporter.progress(
                 step="transcribe",

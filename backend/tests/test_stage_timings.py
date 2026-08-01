@@ -199,3 +199,59 @@ async def test_a_job_that_fails_still_says_where_the_time_went(
     assert loaded.status == "failed"
     timings = json.loads(loaded.stage_timings)
     assert list(timings) == ["download", "transcribe", "analyze"]
+
+
+@pytest.mark.asyncio
+async def test_time_waiting_for_the_gpu_is_recorded_apart_from_transcribing(
+    db, tmp_path
+):
+    """Otherwise the transcribe figure reads as work when most of it may have
+    been a queue - which is exactly the inference these timings replace."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.event_bus import event_bus
+    from app.services.pipeline import PipelineDeps, TranscribeStage, PipelineContext
+    from app.services.storage import get_storage_backend
+    from app.models import Transcript, TranscriptSegment
+    from tests.conftest import TestSessionLocal
+
+    db.add(JobRecord(
+        id="st-gpu", user_id="user-1", source_type="upload", status="queued",
+        platforms="instagram", mode="ai",
+    ))
+    await db.commit()
+
+    async def fake_transcription(func, *args, check_cancelled=None,
+                                 on_queued=None, on_started=None):
+        # The worker reports queued, waits, then reports started.
+        if on_queued:
+            await on_queued()
+        await asyncio.sleep(0.05)
+        if on_started:
+            await on_started()
+        return Transcript(
+            segments=[TranscriptSegment(start=0.0, end=1.0, text="hi", words=[])],
+            language="en", duration=1.0,
+        )
+
+    deps = PipelineDeps(
+        downloader=SimpleNamespace(), transcriber=SimpleNamespace(transcribe=None),
+        analyzer=SimpleNamespace(), extractor=SimpleNamespace(),
+        cropper=SimpleNamespace(), captioner=SimpleNamespace(),
+        audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(),
+        exporter=SimpleNamespace(), merger=SimpleNamespace(),
+        run_in_thread=None, run_transcription_in_thread=fake_transcription,
+        storage_backend_factory=get_storage_backend,
+        session_maker=TestSessionLocal, publish=event_bus.publish, data_dir=tmp_path,
+    )
+    ctx = PipelineContext.for_job("st-gpu", "src.mp4", deps)
+    ctx.video_path.parent.mkdir(parents=True, exist_ok=True)
+    ctx.video_path.write_bytes(b"video")
+
+    await TranscribeStage().run(ctx)
+
+    assert "waiting_for_gpu" in ctx.stage_timings, (
+        "the queue wait was folded into the transcribe figure"
+    )
+    assert ctx.stage_timings["waiting_for_gpu"] >= 0.05
