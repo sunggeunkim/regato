@@ -120,10 +120,10 @@ async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_s
     supplied it runs at the point the real GPU slot would have been acquired,
     before any work.
     """
-    if on_started is not None:
-        await on_started()
     if check_cancelled is not None:
         check_cancelled()
+    if on_started is not None:
+        await on_started()
     return func(*args)
 
 
@@ -253,6 +253,85 @@ async def test_run_pipeline_runs_end_to_end_with_fake_services(
     # Progress events fired at least once (we don't pin the exact count — that
     # would couple the test to stage internals).
     assert any(e["event"] == "progress" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_gpu_is_saved_before_transcribing(
+    db, pipeline_user, tmp_path
+):
+    """A job queued behind the GPU records status waiting_for_gpu with the
+    waiting message, then flips to transcribing once the GPU is its own.
+
+    Both are saved, not just published: a user who reloads the page mid-wait
+    has no live event stream, and the whole point of the state is that they can
+    see they are waiting rather than working.
+    """
+    import dataclasses
+
+    from tests.conftest import TestSessionLocal
+
+    job_id = "pipe-gpu-wait"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=pipeline_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+
+    saved: list[tuple[str, int, str]] = []
+
+    async def _snapshot() -> None:
+        async with TestSessionLocal() as session:
+            job = await get_job(session, job_id)
+            saved.append(
+                (job.status, job.progress_percent, job.progress_message)
+            )
+
+    async def queued_then_started(
+        func, *args, check_cancelled=None, on_queued=None, on_started=None
+    ):
+        """Stands in for a GPU that is busy when this job asks for it."""
+        await on_queued()
+        await _snapshot()
+        if check_cancelled is not None:
+            check_cancelled()
+        await on_started()
+        await _snapshot()
+        return func(*args)
+
+    deps = dataclasses.replace(deps, run_transcription_in_thread=queued_then_started)
+
+    queue = event_bus.subscribe(job_id)
+    try:
+        await run_pipeline(job_id, "https://example.com/v", deps=deps)
+    finally:
+        event_bus.unsubscribe(job_id, queue)
+
+    waiting, transcribing = saved
+    assert waiting[0] == "waiting_for_gpu"
+    assert "waiting for the gpu" in waiting[2].lower()
+    assert transcribing[0] == "transcribing"
+    assert "transcribing audio" in transcribing[2].lower()
+    # Percentages stay monotonic across the pair.
+    assert waiting[1] <= transcribing[1]
+
+    # Both moments also reached the live event stream, in order.
+    messages = [
+        e["data"]["message"]
+        for e in _drain(queue)
+        if e["event"] == "progress" and e["data"].get("step") == "transcribe"
+    ]
+    assert messages[0] == waiting[2]
+    assert messages[1] == transcribing[2]
+
+    assert len(fakes["transcriber"].calls) == 1
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
 
 
 @pytest.mark.asyncio

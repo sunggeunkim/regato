@@ -420,24 +420,18 @@ class TranscribeStage:
         # front made a five minute wait look exactly like five minutes of work.
         async def on_queued() -> None:
             await reporter.set_status("waiting_for_gpu")
-            reporter.emit(
-                "progress",
-                {
-                    "step": "transcribe",
-                    "percent": 15,
-                    "message": "Waiting for the GPU - another job is transcribing...",
-                },
+            await reporter.progress(
+                step="transcribe",
+                percent=15,
+                message="Waiting for the GPU - another job is transcribing...",
             )
 
         async def on_started() -> None:
             await reporter.set_status("transcribing")
-            reporter.emit(
-                "progress",
-                {
-                    "step": "transcribe",
-                    "percent": 18,
-                    "message": "Transcribing audio (this may take a while)...",
-                },
+            await reporter.progress(
+                step="transcribe",
+                percent=18,
+                message="Transcribing audio (this may take a while)...",
             )
 
         ctx.transcript = await ctx.deps.run_transcription_in_thread(

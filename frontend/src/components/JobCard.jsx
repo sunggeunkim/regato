@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { statusLabel } from "../jobStatus";
 
 const STATUS_COLORS = {
   queued: "bg-gray-600",
@@ -32,7 +33,7 @@ export default function JobCard({ job }) {
     <Link
       to={`/jobs/${job.id}`}
       className="block bg-white border border-gray-200 rounded-lg p-4 hover:border-gray-300 transition-colors"
-      title={`View details and clips for this job (${job.status})`}
+      title={`View details and clips for this job (${statusLabel(job.status)})`}
     >
       <div className="flex items-start justify-between">
         <div className="flex-1 min-w-0">
@@ -46,7 +47,7 @@ export default function JobCard({ job }) {
             <span
               className={`text-xs px-2 py-0.5 rounded-full text-white ${STATUS_COLORS[job.status] || "bg-gray-600"}`}
             >
-              {job.status}
+              {statusLabel(job.status)}
             </span>
             <span className="text-xs text-gray-400">{timeAgo(job.created_at)}</span>
             {job.created_by && (

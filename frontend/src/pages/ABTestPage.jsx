@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import ClipCard from "../components/ClipCard";
 import { getJob } from "../api";
+import { statusLabel } from "../jobStatus";
 
 export default function ABTestPage() {
   const { jobIds } = useParams();
@@ -37,7 +38,7 @@ export default function ABTestPage() {
                     </p>
                   )}
                   <p className="text-xs text-gray-400">
-                    Status: {job.status} | Clips: {job.clips?.length || 0}
+                    Status: {statusLabel(job.status)} | Clips: {job.clips?.length || 0}
                   </p>
                 </div>
                 {job.clips?.map((clip) => (

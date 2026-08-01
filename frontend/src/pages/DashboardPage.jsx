@@ -9,6 +9,7 @@ import {
   listJobs,
   createJobFromURL,
 } from "../api";
+import { statusLabel } from "../jobStatus";
 
 function timeAgo(dateStr) {
   if (!dateStr) return null;
@@ -148,7 +149,7 @@ export default function DashboardPage() {
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${STATUS_COLORS[job.status] || "bg-gray-100 text-gray-600"}`}>
-                      {job.status}
+                      {statusLabel(job.status)}
                     </span>
                     <span className="text-sm text-gray-900 truncate">
                       {job.title || job.source_url || job.source_filename || job.id}
