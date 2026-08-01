@@ -212,12 +212,31 @@ async def test_the_minimum_duration_applies_to_the_total_not_each_segment(user_c
             {"segments": [{"start": 10.0, "end": 20.0}], "start_time": 1.0, "end_time": 2.0},
             "not both",
         ),
+        ({"segments": [{"start": -5.0, "end": 10.0}]}, "start of 0 or greater"),
+        ({"segments": [{"start": "abc", "end": 10.0}]}, "non-numeric"),
+        ({"start_time": "abc", "end_time": 5.0}, "non-numeric"),
+        ({"start_time": -5.0, "end_time": 10.0}, "start of 0 or greater"),
+        (
+            {"segments": [{"start": i * 2.0, "end": i * 2.0 + 1.0} for i in range(51)]},
+            "at most 50 segments",
+        ),
+        # JSON allows the NaN and Infinity literals, and httpx refuses to encode
+        # them, so these go over the wire as raw request bodies.
+        ('{"segments": [{"start": NaN, "end": NaN}]}', "finite"),
+        ('{"segments": [{"start": 10.0, "end": Infinity}]}', "finite"),
+        ('{"start_time": NaN, "end_time": 30.0}', "finite"),
     ],
 )
 async def test_invalid_segment_requests_are_rejected(user_client, db, body, expected):
     job_id = f"ts-bad-{abs(hash(str(body))) % 10000}"
     await _setup_clip(db, job_id=job_id, clip_id=f"{job_id}-clip")
 
-    res = await user_client.post(f"/api/clips/{job_id}-clip/trim", json=body)
+    url = f"/api/clips/{job_id}-clip/trim"
+    if isinstance(body, str):
+        res = await user_client.post(
+            url, content=body, headers={"content-type": "application/json"}
+        )
+    else:
+        res = await user_client.post(url, json=body)
     assert res.status_code == 400
     assert expected in res.json()["detail"]

@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -436,6 +437,42 @@ async def update_clip_endpoint(
     }
 
 
+MAX_TRIM_SEGMENTS = 50
+
+
+def _coerce_bounds(start_raw, end_raw, label: str) -> tuple[float, float]:
+    """Turn one caller-supplied pair of bounds into a usable time range.
+
+    JSON allows the literals NaN and Infinity, and every comparison against NaN
+    is false, so a range has to be checked for being a real number before any
+    ordering rule can mean anything.
+    """
+    try:
+        start = float(start_raw)
+        end = float(end_raw)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} has a non-numeric start or end",
+        )
+    if not math.isfinite(start) or not math.isfinite(end):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must have a finite start and end",
+        )
+    if start < 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must have a start of 0 or greater",
+        )
+    if end <= start:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must have end greater than start",
+        )
+    return start, end
+
+
 def _parse_segment_list(raw) -> list[tuple[float, float]]:
     """Validate a caller-supplied list of source ranges for one clip.
 
@@ -445,6 +482,11 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
     """
     if not isinstance(raw, list) or not raw:
         raise HTTPException(status_code=400, detail="segments must be a non-empty list")
+    if len(raw) > MAX_TRIM_SEGMENTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"a clip may be assembled from at most {MAX_TRIM_SEGMENTS} segments",
+        )
 
     segments: list[tuple[float, float]] = []
     previous_end: float | None = None
@@ -454,19 +496,7 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
                 status_code=400,
                 detail=f"segment {index} must be an object with start and end",
             )
-        try:
-            start = float(seg["start"])
-            end = float(seg["end"])
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=400,
-                detail=f"segment {index} has a non-numeric start or end",
-            )
-        if end <= start:
-            raise HTTPException(
-                status_code=400,
-                detail=f"segment {index} must have end greater than start",
-            )
+        start, end = _coerce_bounds(seg["start"], seg["end"], f"segment {index}")
         if previous_end is not None and start < previous_end:
             raise HTTPException(
                 status_code=400,
@@ -507,11 +537,7 @@ async def trim_clip_endpoint(
     else:
         if start_time is None or end_time is None:
             raise HTTPException(status_code=400, detail="start_time and end_time required")
-        start_time = float(start_time)
-        end_time = float(end_time)
-        if end_time <= start_time:
-            raise HTTPException(status_code=400, detail="end_time must be greater than start_time")
-        segments = [(start_time, end_time)]
+        segments = [_coerce_bounds(start_time, end_time, "start_time/end_time")]
 
     # The minimum applies to the footage actually kept. A clip assembled from
     # several short beats is legitimate even when no single beat clears the bar.
