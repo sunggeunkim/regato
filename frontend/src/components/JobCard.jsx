@@ -4,7 +4,7 @@ import { statusLabel } from "../jobStatus";
 const STATUS_COLORS = {
   queued: "bg-gray-600",
   downloading: "bg-blue-600",
-  waiting_for_gpu: "bg-blue-500",
+  waiting_for_gpu: "bg-blue-600",
   transcribing: "bg-blue-600",
   analyzing: "bg-blue-600",
   extracting: "bg-blue-600",
