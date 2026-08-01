@@ -69,6 +69,21 @@ Rendered files are written under the clip's own recorded artifact name (`ClipRec
 Trimming replaces the clip's segment list with the ranges the request asked for, so a multi-segment story clip can be edited as the multi-segment thing it is.
 The clip is stored with `start_time`/`end_time` as the hull of those ranges and `duration` as their sum, per [ADR 0003](adr/0003-clip-records-its-artifact-name-and-segments.md); for a multi-segment clip the duration is therefore strictly less than `end_time - start_time`.
 
+### Clip Transcript - `GET /api/clips/{clip_id}/transcript`
+
+Returns the words spoken inside the clip, taken from the clip's own edited transcript when one exists and from the job transcript otherwise.
+A word counts as inside the clip when it overlaps one of the clip's segments, so for a multi-segment clip the dialogue in the gaps - footage the viewer never hears - is left out.
+Times are absolute source-video times, the timebase every persisted transcript uses.
+
+### Subtitle Download - `GET /api/clips/{clip_id}/subtitle?format=srt|vtt`
+
+Returns the same words as a subtitle file, with the times mapped onto the rendered clip's own timeline.
+The rendered clip has the gaps removed, so each word is offset by the total duration of the segments that play before its own rather than by the clip's start time.
+A word overhanging the edge of a segment is trimmed to that segment, since only the part inside it is played.
+Caption burn-in (`POST /api/clips/{clip_id}/generate-captioned-edit`) uses the same gathering and rebasing, so burned-in captions and downloaded subtitles agree.
+
+This behaviour is covered by `backend/tests/test_clip_segment_transcript.py`.
+
 ### Split - `POST /api/clips/{clip_id}/split`
 
 Splits a clip into two separate clips at the given timestamp. The original clip is updated to the first half, and a new clip record is created for the second half.
