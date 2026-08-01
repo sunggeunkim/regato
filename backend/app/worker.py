@@ -68,15 +68,24 @@ async def run_transcription_in_thread(
     # could skip the notice and then queue behind that waiter anyway - sitting
     # silently while the page still showed the previous stage.
     _gpu_contenders += 1
+    settled = False
+    lock = _gpu_lock()
+
+    def _release() -> None:
+        # The lock and the tally are given up together. Dropping out of the
+        # count first would let the next job see an empty queue while a thread
+        # still held the GPU, and skip the notice it needs.
+        global _gpu_contenders
+        _gpu_contenders -= 1
+        lock.release()
+
     try:
         # Anyone else here means we are about to wait for them. A job that does
         # not wait must not claim it did, or an idle GPU looks busy.
         if _gpu_contenders > 1 and on_queued is not None:
             await on_queued()
 
-        lock = _gpu_lock()
         await lock.acquire()
-        handed_over = False
         try:
             if check_cancelled is not None:
                 check_cancelled()
@@ -96,14 +105,14 @@ async def run_transcription_in_thread(
             # cannot wait the thread out either. Releasing from the thread's
             # own completion is the only point that means what it says.
             work = _executor.submit(func, *args)
-            work.add_done_callback(
-                lambda _: loop.call_soon_threadsafe(lock.release)
-            )
-            handed_over = True
+            work.add_done_callback(lambda _: loop.call_soon_threadsafe(_release))
+            settled = True
 
             return await asyncio.wrap_future(work)
-        finally:
-            if not handed_over:
+        except BaseException:
+            if not settled:
                 lock.release()
+            raise
     finally:
-        _gpu_contenders -= 1
+        if not settled:
+            _gpu_contenders -= 1

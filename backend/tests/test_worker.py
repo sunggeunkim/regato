@@ -266,3 +266,39 @@ async def test_the_gpu_is_not_released_while_a_cancelled_thread_still_runs():
     await follower
 
     assert not overlapped, "a transcription started while a cancelled one held the GPU"
+
+
+@pytest.mark.asyncio
+async def test_a_job_queued_behind_a_cancelled_one_is_still_told_it_is_waiting():
+    """The cancelled caller's thread keeps the GPU, so the next job really does
+    wait - and must be told so, or it sits silently while the page still shows
+    the previous stage."""
+    events: list[str] = []
+    running = threading.Event()
+    release = threading.Event()
+
+    def hold(_: str) -> str:
+        running.set()
+        release.wait(timeout=10)
+        return "transcript"
+
+    async def on_queued() -> None:
+        events.append("queued")
+
+    victim = asyncio.create_task(run_transcription_in_thread(hold, "a.mp4"))
+    assert await asyncio.to_thread(running.wait, 5), "the first call never started"
+
+    victim.cancel()
+    await asyncio.sleep(0.1)
+
+    follower = asyncio.create_task(
+        run_transcription_in_thread(lambda _: "transcript", "b.mp4", on_queued=on_queued)
+    )
+    await asyncio.sleep(0.1)
+
+    assert events == ["queued"], "the job waiting behind a cancelled one was not told"
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await victim
+    await follower
