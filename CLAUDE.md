@@ -128,6 +128,24 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 - `TTS_PROVIDER` (`openai`)
 - `FFMPEG_HWACCEL` (`auto`) — `none` forces libx264, `cuda` forces h264_nvenc, `auto` detects NVENC at startup
 
+## Pull request reviews
+
+CodeRabbit reviews every pull request, alongside the `claude-review` check and the no-mistakes gate.
+
+Address every review comment before merging, and reply to each one saying what was done.
+A reply is not optional even when the finding is declined: say why, so the reasoning lives on the pull request rather than in a chat log nobody will find later.
+
+**Read the replies to your replies before merging.**
+CodeRabbit answers back, and its answer is often "still not fixed".
+A finding is resolved when the reviewer says so or you have checked the resolved state yourself, not when you have changed something nearby and assumed it was enough.
+
+Verify that a reply actually posted rather than trusting the command that sent it.
+`gh api ... > /dev/null` hides a failure completely.
+Count the replies on the pull request afterwards.
+
+The same rule applies to any claim of "fixed": check the artefact, not something adjacent to it.
+A passing suite does not prove a change is in the commit, and an echoed identifier does not prove an API call succeeded.
+
 ## Agent skills
 
 ### Issue tracker
