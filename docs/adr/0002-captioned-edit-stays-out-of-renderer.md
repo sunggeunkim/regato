@@ -41,12 +41,15 @@ the deepening #34 set out to achieve.
 ## Consequences
 
 - `generate-captioned-edit` keeps its current shape: download cropped →
-  `captioner.burn_captions` → copy clean → version bookkeeping.
+  `captioner.burn_captions` (only when the request asks for it) → copy clean →
+  version bookkeeping.
 - The rendering module's interface stays focused on render-from-source-and-export.
 - A future architecture review should not re-suggest this migration.
 
 ## Notes
 
-- Unrelated latent bug observed but left out of scope: the `burn_captions` request
-  flag is read but never gates the caption burn (the captioned version is always
-  produced). Worth a separate issue.
+- An unrelated latent bug was observed here and left out of scope: the
+  `burn_captions` request flag was read but never gated the caption burn. It was
+  filed as issue #42 and has since been fixed - the flag now gates the burn, and
+  a version created with `burn_captions: false` has a null `captioned_filename`
+  and a null `captioned_url`. Pinned by `backend/tests/test_burn_captions_flag.py`.
