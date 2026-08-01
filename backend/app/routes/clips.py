@@ -512,7 +512,7 @@ MINIMUM_CLIP_DURATION = 1.0
 
 def _require_minimum_duration(
     segments: list[tuple[float, float]], subject: str | None = None
-) -> None:
+) -> float:
     """Reject a clip whose kept footage is shorter than the minimum.
 
     The minimum applies to the footage actually kept, not to the span the
@@ -523,10 +523,13 @@ def _require_minimum_duration(
     Trim and split share this so the two endpoints cannot drift. `subject`
     names the piece at fault when there is more than one, as with split's
     two halves.
+
+    Returns the total kept duration, so callers that need it do not compute
+    the same number a second time.
     """
     total_duration = sum(end - start for start, end in segments)
     if total_duration >= MINIMUM_CLIP_DURATION:
-        return
+        return total_duration
     detail = "Minimum clip duration is 1 second"
     if subject:
         detail = f"{detail}; the {subject} would keep only {total_duration:.2f} seconds"
@@ -565,9 +568,8 @@ async def trim_clip_endpoint(
             raise HTTPException(status_code=400, detail="start_time and end_time required")
         segments = [_coerce_bounds(start_time, end_time, "start_time/end_time")]
 
-    _require_minimum_duration(segments)
+    total_duration = _require_minimum_duration(segments)
 
-    total_duration = sum(end - start for start, end in segments)
     hull_start = segments[0][0]
     hull_end = segments[-1][1]
 
@@ -1048,8 +1050,8 @@ async def split_clip_endpoint(
             detail="split_time falls in a gap between segments, which is not part of the clip",
         )
     first_segments, second_segments = _partition_segments(clip_segments, split_time)
-    _require_minimum_duration(first_segments, "first half")
-    _require_minimum_duration(second_segments, "second half")
+    first_duration = _require_minimum_duration(first_segments, "first half")
+    second_duration = _require_minimum_duration(second_segments, "second half")
 
     job_id = clip.job_id
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
@@ -1070,6 +1072,7 @@ async def split_clip_endpoint(
     halves = [
         {
             "segments": first_segments,
+            "duration": first_duration,
             "index": clip.index,
             "clip_id": clip_id,
             "is_original": True,
@@ -1080,6 +1083,7 @@ async def split_clip_endpoint(
         },
         {
             "segments": second_segments,
+            "duration": second_duration,
             "index": new_index,
             "clip_id": None,
             "is_original": False,
@@ -1094,7 +1098,7 @@ async def split_clip_endpoint(
         h_segments = half["segments"]
         h_start = h_segments[0][0]
         h_end = h_segments[-1][1]
-        h_duration = sum(end - start for start, end in h_segments)
+        h_duration = half["duration"]
         h_index = half["index"]
         clip_name = half["artifact_name"]
 
@@ -1120,6 +1124,7 @@ async def split_clip_endpoint(
                 start_time=h_start,
                 end_time=h_end,
                 duration=h_duration,
+                artifact_name=clip_name,
                 segments=json.dumps([{"start": st, "end": en} for st, en in h_segments]),
             )
             # Update export records
@@ -1153,7 +1158,7 @@ async def split_clip_endpoint(
                 "segments": json.dumps([{"start": st, "end": en} for st, en in h_segments]),
                 "virality_score": clip.virality_score,
                 "reasoning": clip.reasoning,
-                "preview_url": "",
+                "preview_url": render_result.preview_url,
                 "exports": exports_data,
             })
             result_clips.append({

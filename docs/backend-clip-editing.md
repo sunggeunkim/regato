@@ -99,6 +99,8 @@ Splits a clip into two separate clips at the given timestamp. The original clip 
 - `split_time` is required
 - Must be at least 0.5 seconds after clip start time
 - Must be at least 0.5 seconds before clip end time
+- Must not land in a gap between segments, since that moment is not part of the clip
+- Each half must keep at least 1 second of footage, measured as the sum of the ranges it keeps
 
 **Response:**
 ```json
@@ -130,7 +132,12 @@ The new clip:
 - Inherits title with " (part 2)" suffix, description, virality_score, reasoning
 - Gets full pipeline processing (extract, crop, caption, export)
 
-Both halves are single-range clips: each gets a one-entry segment list covering its own start/end.
+Each half keeps the ranges of the original clip that fall on its side of the split point, and the range containing the split point is cut in two.
+A single-range clip therefore gives two single-range halves, and a multi-segment clip gives halves that can each carry several ranges.
+
+In the response, `start_time` and `end_time` are the hull of a half: the earliest start and the latest end of its ranges.
+`duration` is the sum of those ranges.
+For a half with more than one range the two differ, because the hull spans gaps that the clip does not include.
 
 ### Source Video - `GET /api/jobs/{job_id}/source-video`
 
