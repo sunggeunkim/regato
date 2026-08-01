@@ -20,6 +20,8 @@
 - **Real-Time Progress** — Server-Sent Events stream pipeline progress to the browser via an in-process pub/sub event bus. Transcription runs one job at a time on the GPU, so a job that has to wait its turn reports "waiting for GPU" and only switches to "transcribing" once the GPU is actually its own - a queued job no longer looks identical to a running one.
 - **Per-Stage Timings** — Every job records how long each pipeline stage took, saved as the stage ends so a job that failed or was cancelled still says how far it got. Returned from the job API as `stage_timings` and listed per stage on the job page once the job stops running. Time spent queued for the GPU is recorded separately as `waiting_for_gpu`, so a job that waited four minutes and transcribed for one is distinguishable from one that transcribed for five.
 
+- **Retry & Restart Recovery** — Retry re-runs a job from the start. It refuses with a 409 while that job's pipeline is actually running, so two runs can never write the same job, transcript, clips and exports at once; the job page shows the reason, which says whether the run is still working or still stopping after a cancel. On startup, any job left in a live status is marked failed with "Interrupted by a server restart", since nothing can be running in a process that has just booted - so a job stranded by a restart is retryable instead of looking busy forever.
+
 ## Organization & Workflow
 
 - **Projects** — CRUD with job counts and last-activity tracking. Scoped to tenants when a workspace is active. All jobs must belong to a project.
