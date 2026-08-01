@@ -82,10 +82,18 @@ def claim_pipeline(job_id: str) -> bool:
     retries arriving at once cannot both pass. A caller that starts a request
     before the task exists must claim here and release again if it fails to
     launch, or the job would stay unretryable.
+
+    Winning the claim also drops any cancel left over from an earlier run. The
+    check between stages is what normally consumes one, and there is no check
+    after the last stage, so a job cancelled during its final stage keeps the
+    flag for the life of the process. Without clearing it here the next run
+    would inherit it and stop at its first check having done nothing. The claim
+    is the safe moment: a cancel arriving after it belongs to the new run.
     """
     if job_id in _live_pipelines:
         return False
     _live_pipelines.add(job_id)
+    _cancelled_jobs.discard(job_id)
     return True
 
 
