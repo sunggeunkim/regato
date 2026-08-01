@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -436,6 +437,76 @@ async def update_clip_endpoint(
     }
 
 
+MAX_TRIM_SEGMENTS = 50
+
+
+def _coerce_bounds(start_raw, end_raw, label: str) -> tuple[float, float]:
+    """Turn one caller-supplied pair of bounds into a usable time range.
+
+    JSON allows the literals NaN and Infinity, and every comparison against NaN
+    is false, so a range has to be checked for being a real number before any
+    ordering rule can mean anything.
+    """
+    try:
+        start = float(start_raw)
+        end = float(end_raw)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} has a non-numeric start or end",
+        )
+    if not math.isfinite(start) or not math.isfinite(end):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must have a finite start and end",
+        )
+    if start < 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must have a start of 0 or greater",
+        )
+    if end <= start:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must have end greater than start",
+        )
+    return start, end
+
+
+def _parse_segment_list(raw) -> list[tuple[float, float]]:
+    """Validate a caller-supplied list of source ranges for one clip.
+
+    Segments must be ordered and must not overlap: the renderer stitches them in
+    the order given, so an overlapping or reversed list would silently duplicate
+    or drop footage rather than fail. Returns them as (start, end) pairs.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(status_code=400, detail="segments must be a non-empty list")
+    if len(raw) > MAX_TRIM_SEGMENTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"a clip may be assembled from at most {MAX_TRIM_SEGMENTS} segments",
+        )
+
+    segments: list[tuple[float, float]] = []
+    previous_end: float | None = None
+    for index, seg in enumerate(raw):
+        if not isinstance(seg, dict) or "start" not in seg or "end" not in seg:
+            raise HTTPException(
+                status_code=400,
+                detail=f"segment {index} must be an object with start and end",
+            )
+        start, end = _coerce_bounds(seg["start"], seg["end"], f"segment {index}")
+        if previous_end is not None and start < previous_end:
+            raise HTTPException(
+                status_code=400,
+                detail="segments must be ordered and must not overlap",
+            )
+        previous_end = end
+        segments.append((start, end))
+    return segments
+
+
 @router.post("/clips/{clip_id}/trim")
 async def trim_clip_endpoint(
     clip_id: str,
@@ -451,18 +522,31 @@ async def trim_clip_endpoint(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
+    segments_raw = body.get("segments")
     start_time = body.get("start_time")
     end_time = body.get("end_time")
-    if start_time is None or end_time is None:
-        raise HTTPException(status_code=400, detail="start_time and end_time required")
 
-    start_time = float(start_time)
-    end_time = float(end_time)
+    if segments_raw is not None and (start_time is not None or end_time is not None):
+        raise HTTPException(
+            status_code=400,
+            detail="provide either segments or start_time/end_time, not both",
+        )
 
-    if end_time <= start_time:
-        raise HTTPException(status_code=400, detail="end_time must be greater than start_time")
-    if end_time - start_time < 1.0:
+    if segments_raw is not None:
+        segments = _parse_segment_list(segments_raw)
+    else:
+        if start_time is None or end_time is None:
+            raise HTTPException(status_code=400, detail="start_time and end_time required")
+        segments = [_coerce_bounds(start_time, end_time, "start_time/end_time")]
+
+    # The minimum applies to the footage actually kept. A clip assembled from
+    # several short beats is legitimate even when no single beat clears the bar.
+    total_duration = sum(end - start for start, end in segments)
+    if total_duration < 1.0:
         raise HTTPException(status_code=400, detail="Minimum clip duration is 1 second")
+
+    hull_start = segments[0][0]
+    hull_end = segments[-1][1]
 
     job_id = clip.job_id
     clip_name = clip.resolved_artifact_name
@@ -484,7 +568,7 @@ async def trim_clip_endpoint(
             name=clip_name,
             clips_dir=clips_dir,
             source_video=source_path,
-            segments=[(start_time, end_time)],
+            segments=segments,
             platforms=target_platforms,
             caption_enabled=False,
         ),
@@ -500,18 +584,19 @@ async def trim_clip_endpoint(
         )
 
     await update_clip(db, clip_id,
-        start_time=start_time,
-        end_time=end_time,
-        duration=end_time - start_time,
-        segments=json.dumps([{"start": start_time, "end": end_time}]),
+        start_time=hull_start,
+        end_time=hull_end,
+        duration=total_duration,
+        segments=json.dumps([{"start": s, "end": e} for s, e in segments]),
     )
     await db.commit()
 
     return {
         "id": clip_id,
-        "start_time": start_time,
-        "end_time": end_time,
-        "duration": end_time - start_time,
+        "start_time": hull_start,
+        "end_time": hull_end,
+        "duration": total_duration,
+        "segments": [{"start": s, "end": e} for s, e in segments],
         "status": "trimmed",
         "exports": result.exports,
     }

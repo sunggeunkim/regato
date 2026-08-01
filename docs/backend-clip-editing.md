@@ -8,9 +8,10 @@ Clip editing adds enhanced video re-processing capabilities to existing clips. U
 
 ### Enhanced Trim - `POST /api/clips/{clip_id}/trim`
 
-Trims a clip to new start/end times with full re-processing (re-extract, re-crop, re-caption, re-export).
+Re-renders a clip from the source ranges the caller asks for, with full re-processing (re-extract, re-crop, re-caption, re-export).
 
-**Request body:**
+The body takes one of two shapes.
+A single range, as before:
 ```json
 {
   "start_time": 15.0,
@@ -18,10 +19,23 @@ Trims a clip to new start/end times with full re-processing (re-extract, re-crop
 }
 ```
 
+Or an ordered list of ranges, which are stitched into one clip in the order given:
+```json
+{
+  "segments": [
+    {"start": 15.0, "end": 22.0},
+    {"start": 40.0, "end": 48.0}
+  ]
+}
+```
+
 **Validation:**
-- Both `start_time` and `end_time` are required
-- `end_time` must be greater than `start_time`
-- Minimum clip duration is 1 second
+- Exactly one shape: a body carrying both `segments` and `start_time`/`end_time` is rejected rather than given a precedence rule
+- With the scalar shape, both `start_time` and `end_time` are required
+- Every start and end must be a finite number, every start must be 0 or greater, and every end must be greater than its start
+- `segments` must be a non-empty list of at most 50 `{start, end}` objects
+- Segments must be ordered and must not overlap: the renderer stitches them in the order given, so an unordered or overlapping list would silently duplicate or drop footage
+- Minimum clip duration is 1 second, applied to the sum across segments rather than to each one, so a clip built from several short beats is allowed
 - Source video must exist on disk or in R2
 
 **Response:**
@@ -29,8 +43,12 @@ Trims a clip to new start/end times with full re-processing (re-extract, re-crop
 {
   "id": "clip-uuid",
   "start_time": 15.0,
-  "end_time": 35.0,
-  "duration": 20.0,
+  "end_time": 48.0,
+  "duration": 15.0,
+  "segments": [
+    {"start": 15.0, "end": 22.0},
+    {"start": 40.0, "end": 48.0}
+  ],
   "status": "trimmed",
   "exports": [
     {
@@ -48,7 +66,8 @@ Re-rendering runs through `services/clip_renderer.render_clip` (extract -> crop 
 
 Rendered files are written under the clip's own recorded artifact name (`ClipRecord.resolved_artifact_name`, e.g. `clip_001` for a standard clip or `story_001` for a story clip), not a name recomputed from the clip index - a story clip trims its real files rather than silently re-rendering nothing.
 
-Trimming replaces the clip's segment list with the single trimmed range, so a multi-segment story clip becomes a single-range clip.
+Trimming replaces the clip's segment list with the ranges the request asked for, so a multi-segment story clip can be edited as the multi-segment thing it is.
+The clip is stored with `start_time`/`end_time` as the hull of those ranges and `duration` as their sum, per [ADR 0003](adr/0003-clip-records-its-artifact-name-and-segments.md); for a multi-segment clip the duration is therefore strictly less than `end_time - start_time`.
 
 ### Split - `POST /api/clips/{clip_id}/split`
 
@@ -135,3 +154,5 @@ uv run pytest tests/test_clip_editing.py -v
 - Split with validation and new clip creation (8 tests)
 - Source video serving with R2 fallback (5 tests)
 - Frame extraction (5 tests)
+
+The multi-segment trim shape is covered separately in `backend/tests/test_clip_trim_segments.py`.
