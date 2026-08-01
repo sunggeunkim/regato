@@ -177,6 +177,11 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   // Determine preview video URL
   const clipName = `clip_${String(clip.index + 1).padStart(3, '0')}`;
 
+  // A version has captions only when it carries a captioned render of its own.
+  // `video_filename` is the old field name for the same thing.
+  const versionCaptionedFilename = (version) =>
+    version.captioned_filename || version.video_filename || null;
+
   // Get URLs based on active version or fallback to original
   let cleanVideoUrl = `/api/clips/${jobId}/${clipName}_cropped.mp4`; // Default fallback
   let captionedVideoUrl = `/api/clips/${jobId}/${clipName}_captioned.mp4`; // Default fallback
@@ -188,21 +193,12 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
       if (version.clean_filename) {
         cleanVideoUrl = `/api/clips/${jobId}/${version.clean_filename}`;
       }
-      if (version.captioned_filename) {
-        captionedVideoUrl = `/api/clips/${jobId}/${version.captioned_filename}`;
-      } else if (version.video_filename) {
-        // Backward compatibility: support old video_filename field
-        if (version.burn_captions === false) {
-          cleanVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
-          captionedVideoUrl = null;
-        } else {
-          captionedVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
-        }
-      } else {
-        // This version has no captioned render of its own. Falling back to the
-        // original would play a different clip while claiming to be this version.
-        captionedVideoUrl = null;
-      }
+      // Never fall back to the original render here: it would play a different
+      // clip while claiming to be the version the user selected.
+      const captionedFilename = versionCaptionedFilename(version);
+      captionedVideoUrl = captionedFilename
+        ? `/api/clips/${jobId}/${captionedFilename}`
+        : null;
     }
   }
 
@@ -348,7 +344,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                             {new Date(version.created_at).toLocaleString()}
                           </div>
                           <div className="text-xs text-gray-500">
-                            {version.burn_captions === false ? '🎬 Clean (no captions)' : '🎬 With captions'}
+                            {versionCaptionedFilename(version) ? '🎬 With captions' : '🎬 Clean (no captions)'}
                           </div>
                         </button>
                         <button
