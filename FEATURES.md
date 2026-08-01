@@ -17,7 +17,7 @@
   - YouTube Shorts: 1080x1920, 8 Mbps, AAC 192k
   - TikTok: 1080x1920, 4 Mbps, AAC 128k
 - **Universal Export** — Single export format compatible with all platforms. Uses the highest quality settings (8 Mbps, AAC 192k, 30 fps) so one file can be uploaded to Instagram, YouTube, and TikTok without re-encoding. Selectable in the upload form as a one-click alternative to per-platform exports.
-- **Real-Time Progress** — Server-Sent Events stream pipeline progress to the browser via an in-process pub/sub event bus.
+- **Real-Time Progress** — Server-Sent Events stream pipeline progress to the browser via an in-process pub/sub event bus. Transcription runs one job at a time on the GPU, so a job that has to wait its turn reports "waiting for GPU" and only switches to "transcribing" once the GPU is actually its own - a queued job no longer looks identical to a running one.
 
 ## Organization & Workflow
 
