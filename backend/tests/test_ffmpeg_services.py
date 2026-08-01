@@ -20,22 +20,33 @@ def _val(argv, flag):
 
 # --- extractor ---------------------------------------------------------------
 
-def test_build_extract_command_padding_and_duration():
-    argv = extractor.build_extract_command("src.mp4", 10.0, 20.0, "out.mp4", padding=0.5)
-    # actual_start = 10 - 0.5 = 9.5 ; duration = (20 + 0.5) - 9.5 = 11.0
-    assert _val(argv, "-ss") == "9.5"
+def test_build_extract_command_cuts_exactly_the_requested_range():
+    """The cut is what was asked for. Extra footage either side used to soften
+    boundaries, but on a clip stitched from several ranges it reinstated the
+    material between them - a second of it at every join."""
+    argv = extractor.build_extract_command("src.mp4", 10.0, 20.0, "out.mp4")
+    assert _val(argv, "-ss") == "10.0"
     assert _val(argv, "-i") == "src.mp4"
-    assert _val(argv, "-t") == "11.0"
+    assert _val(argv, "-t") == "10.0"
     assert argv[-1] == "out.mp4"
     assert _val(argv, "-c:a") == "aac"
     assert "make_zero" in argv
 
 
-def test_build_extract_command_clamps_start_to_zero():
-    argv = extractor.build_extract_command("src.mp4", 0.2, 5.0, "out.mp4", padding=0.5)
-    # actual_start clamped to 0 ; duration = (5 + 0.5) - 0 = 5.5
-    assert _val(argv, "-ss") == "0"
-    assert _val(argv, "-t") == "5.5"
+def test_adjacent_ranges_do_not_overlap():
+    """Two ranges meeting at a boundary must not both contain that moment, or
+    the stitched clip stutters across the join."""
+    first = extractor.build_extract_command("src.mp4", 0.0, 5.0, "a.mp4")
+    second = extractor.build_extract_command("src.mp4", 5.0, 10.0, "b.mp4")
+
+    first_end = float(_val(first, "-ss")) + float(_val(first, "-t"))
+    assert first_end == float(_val(second, "-ss")) == 5.0
+
+
+def test_build_extract_command_handles_a_range_starting_at_zero():
+    argv = extractor.build_extract_command("src.mp4", 0.0, 5.0, "out.mp4")
+    assert _val(argv, "-ss") == "0.0"
+    assert _val(argv, "-t") == "5.0"
 
 
 # --- cropper -----------------------------------------------------------------

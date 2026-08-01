@@ -15,7 +15,7 @@ import pytest
 from app.db_models import ClipRecord, JobRecord, Project
 
 
-def _mock_extract_clip(source, start, end, output, padding=0.5):
+def _mock_extract_clip(source, start, end, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(f"extracted:{start}-{end}".encode())
     return output

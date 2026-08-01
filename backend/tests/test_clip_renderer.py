@@ -30,7 +30,7 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
-    def extract_clip(self, source, start, end, output, padding=0.5):
+    def extract_clip(self, source, start, end, output):
         self.calls.append(("extract", source, start, end, output))
         return self._touch(output)
 
