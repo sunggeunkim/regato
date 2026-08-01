@@ -609,16 +609,33 @@ async def retry_job_with_prompt(
         # nothing for a non-URL source, and every later stage reads the new
         # job's own directory, so without this copy the retry starts with no
         # video at all.
+        #
+        # A source video can be gigabytes, so the fetch, the copy and the
+        # re-upload all go to the thread pool. Done inline they would hold the
+        # event loop for the whole of each, stalling every other request and
+        # every live progress stream while one retry moved its bytes around.
+        from app.worker import run_in_thread
+
         original_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-        get_storage_backend().download(storage_keys.job_source(job_id), original_path)
+        await run_in_thread(
+            get_storage_backend().download,
+            storage_keys.job_source(job_id),
+            original_path,
+        )
         if not original_path.exists():
             raise HTTPException(
                 status_code=400,
                 detail="Source video no longer available",
             )
         source_path = job_dir / "source.mp4"
-        shutil.copyfile(original_path, source_path)
-        get_storage_backend().upload(source_path, storage_keys.job_source(new_job_id))
+
+        def _carry_source_across():
+            shutil.copyfile(original_path, source_path)
+            get_storage_backend().upload(
+                source_path, storage_keys.job_source(new_job_id)
+            )
+
+        await run_in_thread(_carry_source_across)
         source = str(source_path)
 
     # Create new job with copied fields

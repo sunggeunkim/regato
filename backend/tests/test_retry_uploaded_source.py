@@ -110,6 +110,7 @@ async def _uploaded_job(db, *, job_id, source_type="upload", source_url=None):
     (job_dir / "transcript.json").write_text(json.dumps({"segments": []}))
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_retrying_an_uploaded_job_with_a_new_prompt_completes(user_client, db):
     """The whole point of a retry is that it runs. Asserting on completion and
@@ -137,6 +138,7 @@ async def test_retrying_an_uploaded_job_with_a_new_prompt_completes(user_client,
     assert len(settled["clips"]) == 1
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_retrying_a_youtube_job_with_a_new_prompt_still_works(user_client, db):
     """The YouTube path fetches from the URL and must be untouched by this."""
