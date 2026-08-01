@@ -34,8 +34,21 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const contextDuration = contextEnd - contextStart;
 
   // Clip boundaries (absolute timestamps in source video)
-  const [trimStart, setTrimStart] = useState(clip.start_time);
-  const [trimEnd, setTrimEnd] = useState(clip.end_time);
+  // A clip is one or more ranges of the source video. The trim controls below
+  // edit whichever one is active; the panel above manages the set.
+  const [segments, setSegments] = useState(() => segmentsOf(clip));
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [segmentError, setSegmentError] = useState(null);
+  const [videoDuration, setVideoDuration] = useState(null);
+
+  const active = segments[activeIndex] ?? segments[0];
+  const trimStart = active.start;
+  const trimEnd = active.end;
+
+  const setTrimStart = (value) =>
+    setSegments((prev) => updateSegment(prev, activeIndex, { start: value }));
+  const setTrimEnd = (value) =>
+    setSegments((prev) => updateSegment(prev, activeIndex, { end: value }));
 
   // Video playback (absolute time in source video)
   const [currentTime, setCurrentTime] = useState(clip.start_time);
@@ -273,7 +286,13 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   }, [captionStyle]);
 
   // Change detection
-  const boundariesChanged = trimStart !== clip.start_time || trimEnd !== clip.end_time;
+  const originalSegments = useMemo(() => segmentsOf(clip), [clip]);
+  const boundariesChanged =
+    JSON.stringify(segments) !== JSON.stringify(originalSegments);
+
+  // Say why a save cannot go through before it is attempted, rather than
+  // letting the backend refuse it after the fact.
+  const saveBlockedReason = validationError(segments);
   const wordsChanged = editedWordIndices.size > 0 || deletedWordCount > 0;
   const captionStyleChanged = captionStyle !== null && (
     originalCaptionStyle === null || // New style being created
@@ -295,6 +314,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     if (!video) return;
     const onLoaded = () => {
       video.currentTime = clip.start_time; // Start from clip beginning, not context window
+      if (Number.isFinite(video.duration)) setVideoDuration(video.duration);
     };
     video.addEventListener("loadedmetadata", onLoaded);
     return () => video.removeEventListener("loadedmetadata", onLoaded);
@@ -408,7 +428,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
       // Case 1: Only boundaries changed
       if (boundariesChanged && !wordsChanged) {
-        await trimClip(clip.id, trimStart, trimEnd);
+        await trimClip(clip.id, segments);
       }
       // Case 2: Only words changed
       else if (wordsChanged && !boundariesChanged) {
@@ -417,7 +437,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       // Case 3: Both changed - sequential execution
       else if (boundariesChanged && wordsChanged) {
         // First trim (establishes new boundaries)
-        await trimClip(clip.id, trimStart, trimEnd);
+        await trimClip(clip.id, segments);
         // Then apply word edits within new boundaries
         await editClipTranscript(clip.id, words);
       }
@@ -553,6 +573,45 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               ⚠️ Source video couldn't load. The video may still be processing or unavailable. You can still edit the transcript.
             </div>
           )}
+
+          {saveBlockedReason && (
+            <p className="mb-2 text-xs text-red-600" role="alert">
+              {saveBlockedReason}
+            </p>
+          )}
+
+          <SegmentPanel
+            segments={segments}
+            activeIndex={activeIndex}
+            videoDuration={videoDuration}
+            currentTime={currentTime}
+            error={segmentError}
+            onSelect={(i) => {
+              setActiveIndex(i);
+              handleSeek(segments[i].start);
+            }}
+            onRemove={(i) => {
+              const { segments: next, error } = removeSegment(segments, i);
+              setSegments(next);
+              setSegmentError(error);
+              if (!error && activeIndex >= next.length) setActiveIndex(next.length - 1);
+            }}
+            onMove={(i, direction) => {
+              setSegments(moveSegment(segments, i, direction));
+              if (i === activeIndex) setActiveIndex(i + direction);
+            }}
+            onAddHere={() => {
+              const { segments: next, error } = addSegmentAt(segments, currentTime, {
+                videoDuration,
+              });
+              setSegments(next);
+              setSegmentError(error);
+              if (!error) {
+                setActiveIndex(next.findIndex((seg) => seg.start === Math.max(0, currentTime)));
+              }
+            }}
+            onSeek={handleSeek}
+          />
 
           {/* Thumbnail strip */}
           <div className="mb-3">
@@ -726,7 +785,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             </button>
             <button
               onClick={handleReset}
-              disabled={!hasChanges}
+              disabled={!hasChanges || Boolean(saveBlockedReason)}
               className="text-sm text-gray-500 hover:text-gray-700 disabled:opacity-30"
               title="Discard all unsaved changes"
             >
@@ -734,7 +793,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             </button>
             <button
               onClick={handleSave}
-              disabled={isApplying || !hasChanges || !versionName.trim()}
+              disabled={isApplying || !hasChanges || !versionName.trim() || Boolean(saveBlockedReason)}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
               title="Save changes and create both captioned and clean versions"
             >

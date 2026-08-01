@@ -469,12 +469,16 @@ export async function updateClip(clipId, data) {
   return res.json();
 }
 
-export async function trimClip(clipId, startTime, endTime) {
+export async function trimClip(clipId, segments) {
   const res = await fetch(`${API_BASE}/clips/${clipId}/trim`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ start_time: startTime, end_time: endTime }),
+    body: JSON.stringify({ segments }),
   });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw new Error(error.detail || "Could not save the clip");
+  }
   return res.json();
 }
 
