@@ -11,7 +11,13 @@ import json
 import pytest
 
 from app.db_models import JobRecord
+from app.job_repository import create_job, get_job
+from app.services.pipeline import run_pipeline
 from app.services.pipeline_runner import JobCancelledError, run_stages
+from tests.test_pipeline_integration import (  # noqa: F401 - fixture import
+    _build_fake_deps,
+    pipeline_user,
+)
 
 
 def _record(into):
@@ -144,3 +150,52 @@ async def test_a_job_with_no_timings_reports_none_rather_than_failing(
     res = await user_client.get("/api/jobs/st-job-2")
     assert res.status_code == 200
     assert res.json()["stage_timings"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_real_run_saves_a_timing_for_every_stage(db, pipeline_user, tmp_path):
+    """The whole point is answering "where did this job spend its time", so run
+    the assembled pipeline and read the answer back off the job record."""
+    from tests.conftest import TestSessionLocal
+
+    await create_job(
+        db, job_id="timed-job", user_id=pipeline_user.id, source_type="youtube",
+        source_url="https://example.com/v", platforms="instagram",
+    )
+    await db.commit()
+    deps, _ = _build_fake_deps(tmp_path, TestSessionLocal)
+
+    await run_pipeline("timed-job", "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, "timed-job")
+    assert loaded.status == "complete"
+    timings = json.loads(loaded.stage_timings)
+    assert list(timings) == ["download", "transcribe", "analyze", "process_clips"]
+    assert all(isinstance(v, float) and v >= 0 for v in timings.values())
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_fails_still_says_where_the_time_went(
+    db, pipeline_user, tmp_path
+):
+    """Saving as each stage ends, rather than once at the end, is what makes
+    the timings survive a job that never reaches the end."""
+    from tests.conftest import TestSessionLocal
+
+    await create_job(
+        db, job_id="broken-job", user_id=pipeline_user.id, source_type="youtube",
+        source_url="https://example.com/v", platforms="instagram",
+    )
+    await db.commit()
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("OpenAI is down")
+    fakes["analyzer"].analyze_transcript = explode
+
+    await run_pipeline("broken-job", "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, "broken-job")
+    assert loaded.status == "failed"
+    timings = json.loads(loaded.stage_timings)
+    assert list(timings) == ["download", "transcribe", "analyze"]
