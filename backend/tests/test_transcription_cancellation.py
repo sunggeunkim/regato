@@ -39,7 +39,9 @@ async def test_job_cancelled_while_waiting_for_gpu_never_transcribes(
 
     deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
 
-    async def cancel_arrives_while_queued(func, *args, check_cancelled=None):
+    async def cancel_arrives_while_queued(
+        func, *args, check_cancelled=None, on_queued=None, on_started=None
+    ):
         """Stands in for the GPU lock: the user cancels while we wait our turn."""
         request_cancel(job_id)
         if check_cancelled is not None:

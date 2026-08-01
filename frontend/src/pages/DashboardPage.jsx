@@ -27,6 +27,7 @@ function timeAgo(dateStr) {
 const STATUS_COLORS = {
   queued: "bg-gray-100 text-gray-600",
   downloading: "bg-blue-100 text-blue-700",
+  waiting_for_gpu: "bg-blue-50 text-blue-600",
   transcribing: "bg-blue-100 text-blue-700",
   analyzing: "bg-blue-100 text-blue-700",
   extracting: "bg-blue-100 text-blue-700",

@@ -169,3 +169,61 @@ async def test_only_one_transcription_uses_the_gpu_at_a_time():
     ))
 
     assert peak == 1, f"{peak} transcriptions ran at once"
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_waits_is_told_it_is_waiting_then_told_it_started():
+    """A queued job must be distinguishable from a running one, and the switch
+    must happen when the GPU is actually acquired - not when the request was
+    made."""
+    events: list[str] = []
+    release = threading.Event()
+    holding = threading.Event()
+
+    def hold(_: str) -> str:
+        holding.set()
+        release.wait(timeout=10)
+        return "transcript"
+
+    def quick(_: str) -> str:
+        return "transcript"
+
+    holder = asyncio.create_task(run_transcription_in_thread(hold, "held.mp4"))
+    assert await asyncio.to_thread(holding.wait, 5), "the GPU holder never started"
+
+    async def on_queued() -> None:
+        events.append("queued")
+
+    async def on_started() -> None:
+        events.append("started")
+
+    waiter = asyncio.create_task(run_transcription_in_thread(
+        quick, "waits.mp4", on_queued=on_queued, on_started=on_started
+    ))
+    await asyncio.sleep(0.1)
+
+    assert events == ["queued"], "the waiting job was not reported as waiting"
+
+    release.set()
+    await asyncio.gather(holder, waiter)
+    assert events == ["queued", "started"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_never_waits_is_not_reported_as_waiting():
+    """A spurious waiting state is worse than none: it would make an idle GPU
+    look busy."""
+    events: list[str] = []
+
+    async def on_queued() -> None:
+        events.append("queued")
+
+    async def on_started() -> None:
+        events.append("started")
+
+    await run_transcription_in_thread(
+        lambda _: "transcript", "free.mp4",
+        on_queued=on_queued, on_started=on_started,
+    )
+
+    assert events == ["started"]

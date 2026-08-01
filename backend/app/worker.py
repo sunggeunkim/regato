@@ -39,7 +39,9 @@ async def run_in_thread(func, *args):
     return await loop.run_in_executor(_executor, func, *args)
 
 
-async def run_transcription_in_thread(func, *args, check_cancelled=None):
+async def run_transcription_in_thread(
+    func, *args, check_cancelled=None, on_queued=None, on_started=None
+):
     """Run GPU transcription in thread pool with exclusive GPU lock.
 
     The GPU is claimed before a thread is taken, so a job waiting its turn holds
@@ -48,9 +50,23 @@ async def run_transcription_in_thread(func, *args, check_cancelled=None):
     ``check_cancelled`` runs once the GPU is ours but before any work starts, so
     a job cancelled while queued drops out instead of burning a GPU slot on a
     result nobody wants.
+
+    ``on_queued`` fires only when the GPU is already busy, and ``on_started``
+    when it becomes ours. A caller can use the pair to tell a user that they are
+    waiting rather than working - a distinction that is invisible from the
+    outside, because both look like a long silence.
     """
-    async with _gpu_lock():
+    lock = _gpu_lock()
+
+    # Reported before awaiting, and only when the GPU is genuinely taken. A job
+    # that never waits must not claim it did, or an idle GPU looks busy.
+    if lock.locked() and on_queued is not None:
+        await on_queued()
+
+    async with lock:
         if check_cancelled is not None:
             check_cancelled()
+        if on_started is not None:
+            await on_started()
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(_executor, func, *args)

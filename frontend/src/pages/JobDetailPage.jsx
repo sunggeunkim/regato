@@ -25,6 +25,7 @@ import {
 
 const STATUS_TO_STEP = {
   downloading: "download",
+  waiting_for_gpu: "transcribe",
   transcribing: "transcribe",
   analyzing: "analyze",
   extracting: "extract",
@@ -102,7 +103,7 @@ export default function JobDetailPage() {
   const isFailed = job?.status === "failed";
   const isCancelled = job?.status === "cancelled";
   // Show retry option for jobs in intermediate states (they can retry if stuck)
-  const intermediateStates = ["downloading", "transcribing", "analyzing", "extracting", "cropping", "captioning", "exporting"];
+  const intermediateStates = ["downloading", "waiting_for_gpu", "transcribing", "analyzing", "extracting", "cropping", "captioning", "exporting"];
   const canRetryIntermediate = job && intermediateStates.includes(job.status);
 
   const effectiveProgress = progress || (isRunning && STATUS_TO_STEP[job.status]
