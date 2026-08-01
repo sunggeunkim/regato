@@ -507,6 +507,35 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
     return segments
 
 
+MINIMUM_CLIP_DURATION = 1.0
+
+
+def _require_minimum_duration(
+    segments: list[tuple[float, float]], subject: str | None = None
+) -> float:
+    """Reject a clip whose kept footage is shorter than the minimum.
+
+    The minimum applies to the footage actually kept, not to the span the
+    segments cover. A clip assembled from several short beats is legitimate
+    even when no single beat clears the bar, and a clip whose segments are
+    spread far apart can be almost entirely gap.
+
+    Trim and split share this so the two endpoints cannot drift. `subject`
+    names the piece at fault when there is more than one, as with split's
+    two halves.
+
+    Returns the total kept duration, so callers that need it do not compute
+    the same number a second time.
+    """
+    total_duration = sum(end - start for start, end in segments)
+    if total_duration >= MINIMUM_CLIP_DURATION:
+        return total_duration
+    detail = "Minimum clip duration is 1 second"
+    if subject:
+        detail = f"{detail}; the {subject} would keep only {total_duration:.2f} seconds"
+    raise HTTPException(status_code=400, detail=detail)
+
+
 @router.post("/clips/{clip_id}/trim")
 async def trim_clip_endpoint(
     clip_id: str,
@@ -539,11 +568,7 @@ async def trim_clip_endpoint(
             raise HTTPException(status_code=400, detail="start_time and end_time required")
         segments = [_coerce_bounds(start_time, end_time, "start_time/end_time")]
 
-    # The minimum applies to the footage actually kept. A clip assembled from
-    # several short beats is legitimate even when no single beat clears the bar.
-    total_duration = sum(end - start for start, end in segments)
-    if total_duration < 1.0:
-        raise HTTPException(status_code=400, detail="Minimum clip duration is 1 second")
+    total_duration = _require_minimum_duration(segments)
 
     hull_start = segments[0][0]
     hull_end = segments[-1][1]
@@ -610,16 +635,23 @@ def _assign_words_to_segments(
     Segments are allowed to touch, so a word spanning the seam overlaps two of
     them. It is only heard once, so it belongs to the first segment it overlaps
     and is skipped by every later one.
+
+    Both lists are in ascending time order, so this is a single sweep with a
+    segment pointer that only moves forward. Scanning every word for every
+    segment instead would be quadratic, and the words it scans are the whole
+    video's - not the clip's - on the path that reads the job transcript.
     """
     assigned: list[tuple[int, Word]] = []
-    claimed: set[int] = set()
-    for seg_index, (seg_start, seg_end) in enumerate(segments):
-        for word_index, w in enumerate(words):
-            if word_index in claimed:
-                continue
-            if w.end > seg_start and w.start < seg_end:
-                claimed.add(word_index)
-                assigned.append((seg_index, w))
+    ordered = sorted(words, key=lambda w: (w.start, w.end))
+    seg_index = 0
+    for w in ordered:
+        while seg_index < len(segments) and segments[seg_index][1] <= w.start:
+            seg_index += 1
+        if seg_index >= len(segments):
+            break
+        seg_start, seg_end = segments[seg_index]
+        if w.end > seg_start and w.start < seg_end:
+            assigned.append((seg_index, w))
     return assigned
 
 
@@ -948,6 +980,37 @@ async def suggest_caption(
     return {"caption": caption, "platform": platform}
 
 
+def _split_point_is_in_a_gap(segments: list[tuple[float, float]], split_time: float) -> bool:
+    """A point between segments is not a point in the clip.
+
+    Splitting there has no defined meaning: the moment the user picked is
+    footage the clip does not contain. Landing exactly on a segment boundary is
+    fine - that is a real edge of the clip.
+    """
+    return not any(start <= split_time <= end for start, end in segments)
+
+
+def _partition_segments(
+    segments: list[tuple[float, float]], split_time: float
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Divide a clip's segments between the two halves of a split.
+
+    Segments wholly before the point go to the first half, wholly after to the
+    second, and the one containing the point is divided between them.
+    """
+    first: list[tuple[float, float]] = []
+    second: list[tuple[float, float]] = []
+    for start, end in segments:
+        if end <= split_time:
+            first.append((start, end))
+        elif start >= split_time:
+            second.append((start, end))
+        else:
+            first.append((start, split_time))
+            second.append((split_time, end))
+    return first, second
+
+
 @router.post("/clips/{clip_id}/split")
 async def split_clip_endpoint(
     clip_id: str,
@@ -980,6 +1043,16 @@ async def split_clip_endpoint(
             detail="split_time must be at least 0.5 seconds before clip end",
         )
 
+    clip_segments = clip.resolved_segments
+    if _split_point_is_in_a_gap(clip_segments, split_time):
+        raise HTTPException(
+            status_code=400,
+            detail="split_time falls in a gap between segments, which is not part of the clip",
+        )
+    first_segments, second_segments = _partition_segments(clip_segments, split_time)
+    first_duration = _require_minimum_duration(first_segments, "first half")
+    second_duration = _require_minimum_duration(second_segments, "second half")
+
     job_id = clip.job_id
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
@@ -997,18 +1070,37 @@ async def split_clip_endpoint(
 
     # Define the two halves
     halves = [
-        {"start": clip.start_time, "end": split_time, "index": clip.index, "clip_id": clip_id, "is_original": True},
-        {"start": split_time, "end": clip.end_time, "index": new_index, "clip_id": None, "is_original": False},
+        {
+            "segments": first_segments,
+            "duration": first_duration,
+            "index": clip.index,
+            "clip_id": clip_id,
+            "is_original": True,
+            # The original half keeps the name its record already carries, so
+            # its preview resolves to the freshly rendered video rather than to
+            # the pre-split one.
+            "artifact_name": clip.resolved_artifact_name,
+        },
+        {
+            "segments": second_segments,
+            "duration": second_duration,
+            "index": new_index,
+            "clip_id": None,
+            "is_original": False,
+            "artifact_name": f"clip_{new_index + 1:03d}",
+        },
     ]
 
     deps = default_render_deps()
     result_clips = []
 
     for half in halves:
-        h_start = half["start"]
-        h_end = half["end"]
+        h_segments = half["segments"]
+        h_start = h_segments[0][0]
+        h_end = h_segments[-1][1]
+        h_duration = half["duration"]
         h_index = half["index"]
-        clip_name = f"clip_{h_index + 1:03d}"
+        clip_name = half["artifact_name"]
 
         # Render this half (extract → crop → export per platform) via the shared
         # rendering module. Captions skipped — subtitles are a separate download.
@@ -1019,7 +1111,7 @@ async def split_clip_endpoint(
                 name=clip_name,
                 clips_dir=clips_dir,
                 source_video=source_path,
-                segments=[(h_start, h_end)],
+                segments=h_segments,
                 platforms=target_platforms,
                 caption_enabled=False,
             ),
@@ -1031,8 +1123,9 @@ async def split_clip_endpoint(
             await update_clip(db, clip_id,
                 start_time=h_start,
                 end_time=h_end,
-                duration=h_end - h_start,
-                segments=json.dumps([{"start": h_start, "end": h_end}]),
+                duration=h_duration,
+                artifact_name=clip_name,
+                segments=json.dumps([{"start": st, "end": en} for st, en in h_segments]),
             )
             # Update export records
             for exp_data in exports_data:
@@ -1049,7 +1142,7 @@ async def split_clip_endpoint(
                 "index": h_index,
                 "start_time": h_start,
                 "end_time": h_end,
-                "duration": h_end - h_start,
+                "duration": h_duration,
                 "exports": exports_data,
             })
         else:
@@ -1060,11 +1153,12 @@ async def split_clip_endpoint(
                 "description": clip.description,
                 "start_time": h_start,
                 "end_time": h_end,
-                "duration": h_end - h_start,
-                "segments": json.dumps([{"start": h_start, "end": h_end}]),
+                "duration": h_duration,
+                "artifact_name": half["artifact_name"],
+                "segments": json.dumps([{"start": st, "end": en} for st, en in h_segments]),
                 "virality_score": clip.virality_score,
                 "reasoning": clip.reasoning,
-                "preview_url": "",
+                "preview_url": render_result.preview_url,
                 "exports": exports_data,
             })
             result_clips.append({
@@ -1072,7 +1166,7 @@ async def split_clip_endpoint(
                 "index": h_index,
                 "start_time": h_start,
                 "end_time": h_end,
-                "duration": h_end - h_start,
+                "duration": h_duration,
                 "exports": exports_data,
             })
 
@@ -1354,7 +1448,8 @@ async def generate_captioned_edit(
         "timebase": "absolute",
         "boundaries": {
             "start_time": clip.start_time,
-            "end_time": clip.end_time
+            "end_time": clip.end_time,
+            "segments": [{"start": s, "end": e} for s, e in clip.resolved_segments],
         }
     }
     metadata["versions"].append(version_entry)
@@ -1461,7 +1556,8 @@ async def list_clip_versions(
                 "timebase": "absolute",
                 "boundaries": {
                     "start_time": clip.start_time,
-                    "end_time": clip.end_time
+                    "end_time": clip.end_time,
+                    "segments": [{"start": s, "end": e} for s, e in clip.resolved_segments],
                 }
             }
 
@@ -1612,6 +1708,10 @@ async def get_clip_version_data(
         "start_time": clip.start_time,
         "end_time": clip.end_time,
     }
+    if not boundaries.get("segments"):
+        boundaries["segments"] = [
+            {"start": boundaries["start_time"], "end": boundaries["end_time"]}
+        ]
 
     # Load transcript, normalised to absolute source timestamps
     transcript_path = clips_dir / version["transcript_filename"]

@@ -312,7 +312,13 @@ async def test_version_data_without_boundaries_falls_back_to_clip(user_client, d
     res = await user_client.get("/api/clips/tb-clip-4/version/old")
     assert res.status_code == 200
     data = res.json()
-    assert data["boundaries"] == {"start_time": 10.0, "end_time": 40.0}
+    # A version saved before segments were recorded reports its hull as a single
+    # segment, so callers never have to know whether a version predates them.
+    assert data["boundaries"] == {
+        "start_time": 10.0,
+        "end_time": 40.0,
+        "segments": [{"start": 10.0, "end": 40.0}],
+    }
     assert data["words"][0]["start"] == 12.0
 
 

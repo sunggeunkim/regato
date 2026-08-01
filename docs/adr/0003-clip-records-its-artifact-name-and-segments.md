@@ -51,9 +51,9 @@ Callers that need the actual ranges want `resolved_segments`, and there is no fo
 ## Consequences
 
 - Re-render, delete and merge address the files the clip actually has, for story clips as well as standard ones.
-  The one exception is split, which still names its halves from an index; see the last point below.
 - The ordered ranges of a story clip survive rendering, so a multi-segment clip stays editable as the thing it is.
 - `ClipOut` gained a `segments` field, which is a deliberate response-contract change; `test_response_schemas.py` pins the exact key set and was updated with it.
-- One site still reconstructs a name from an integer index rather than from a clip record: split's naming of the two halves.
-  It works on a half described by an index rather than on the clip itself, so it is tracked separately as issue #66.
-  The consequence is live for story clips: splitting one re-renders the original half into `clip_NNN` files while that clip's record still names `story_NNN`, so its preview keeps playing the pre-split video and deleting it later leaves the new files behind.
+- The decision is applied everywhere: every consumer resolves the name from the clip record, and no consumer re-derives an existing clip's name from an integer index.
+  Minting a name for a brand-new record, as split does for its second half, is a different act and stays where it is.
+  Split was the last holdout and was fixed by issue #66.
+  It now renders each half under a name that half explicitly records, so neither depends on the legacy fallback happening to agree.

@@ -1,0 +1,265 @@
+"""Splitting a clip that is made of several segments.
+
+Split takes a point in time and produces two clips. When the clip is a single
+range that is obvious. When it is several ranges the segments have to be
+partitioned between the halves, and a split point that lands in a gap is not a
+point in the clip at all.
+
+Split also renders each half, and it has been naming those renders from an
+integer index rather than from the clip's own recorded name - so splitting a
+story clip wrote its half into files the clip does not point at.
+"""
+
+import json
+from unittest.mock import patch
+
+import pytest
+
+from app.db_models import ClipRecord, JobRecord, Project
+
+
+def _mock_extract_clip(source, start, end, output, padding=0.5):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(f"[{start}-{end}]".encode())
+    return output
+
+
+def _mock_crop_to_vertical(input_path, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(input_path.read_bytes())
+    return output_path
+
+
+def _mock_merge_clips(paths, output, transition="cut"):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"".join(p.read_bytes() for p in paths))
+    return output
+
+
+def _mock_export_for_platform(input_path, platform, output_path, max_duration=None):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(input_path.read_bytes())
+    return output_path
+
+
+_patches = {
+    "app.services.extractor.extract_clip": _mock_extract_clip,
+    "app.services.cropper.crop_to_vertical": _mock_crop_to_vertical,
+    "app.services.merger.merge_clips": _mock_merge_clips,
+    "app.services.exporter.export_for_platform": _mock_export_for_platform,
+}
+
+
+def _apply_patches():
+    started = []
+    for target, replacement in _patches.items():
+        p = patch(target, side_effect=replacement)
+        p.start()
+        started.append(p)
+    return started
+
+
+def _stop_patches(patchers):
+    for p in patchers:
+        p.stop()
+
+
+async def _setup(db, *, job_id, clip_id, segments, artifact_name="clip_001"):
+    from app.config import settings
+
+    db.add(Project(id=f"{job_id}-proj", user_id="user-1", name="Split Test"))
+    await db.flush()
+    db.add(JobRecord(
+        id=job_id, user_id="user-1", project_id=f"{job_id}-proj",
+        source_type="upload", status="complete", platforms="instagram", mode="story",
+    ))
+    await db.flush()
+    db.add(ClipRecord(
+        id=clip_id, job_id=job_id, index=0, artifact_name=artifact_name,
+        title="Clip", description="d",
+        start_time=segments[0][0], end_time=segments[-1][1],
+        duration=sum(e - s for s, e in segments),
+        virality_score=7,
+        segments=json.dumps([{"start": s, "end": e} for s, e in segments]),
+        preview_url=f"/api/clips/{job_id}/{artifact_name}_captioned.mp4",
+    ))
+    await db.flush()
+    await db.commit()
+
+    job_dir = settings.data_dir / "jobs" / job_id
+    (job_dir / "clips").mkdir(parents=True, exist_ok=True)
+    (job_dir / "source.mp4").write_bytes(b"src")
+    return job_dir / "clips"
+
+
+async def _clips(client, job_id):
+    res = await client.get(f"/api/jobs/{job_id}/clips")
+    assert res.status_code == 200
+    return sorted(res.json()["clips"], key=lambda c: c["index"])
+
+
+@pytest.mark.asyncio
+async def test_splitting_at_a_segment_boundary_partitions_the_segments(user_client, db):
+    """Three segments split on the seam between the first and second: one half
+    gets the first segment, the other gets the remaining two."""
+    await _setup(
+        db, job_id="sp-job-1", clip_id="sp-clip-1",
+        segments=[(10.0, 20.0), (50.0, 60.0), (80.0, 90.0)],
+    )
+
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/sp-clip-1/split", json={"split_time": 50.0}
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
+
+    first, second = await _clips(user_client, "sp-job-1")
+    assert [(s["start"], s["end"]) for s in first["segments"]] == [(10.0, 20.0)]
+    assert [(s["start"], s["end"]) for s in second["segments"]] == [(50.0, 60.0), (80.0, 90.0)]
+    assert first["duration"] == pytest.approx(10.0)
+    assert second["duration"] == pytest.approx(20.0)
+
+
+@pytest.mark.asyncio
+async def test_splitting_inside_a_segment_divides_that_segment(user_client, db):
+    await _setup(
+        db, job_id="sp-job-2", clip_id="sp-clip-2",
+        segments=[(10.0, 20.0), (50.0, 60.0)],
+    )
+
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/sp-clip-2/split", json={"split_time": 55.0}
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
+
+    first, second = await _clips(user_client, "sp-job-2")
+    assert [(s["start"], s["end"]) for s in first["segments"]] == [(10.0, 20.0), (50.0, 55.0)]
+    assert [(s["start"], s["end"]) for s in second["segments"]] == [(55.0, 60.0)]
+    assert first["duration"] == pytest.approx(15.0)
+    assert second["duration"] == pytest.approx(5.0)
+
+
+@pytest.mark.asyncio
+async def test_splitting_in_a_gap_is_rejected(user_client, db):
+    """A point between segments is not a point in the clip, so there is no
+    sensible place to cut."""
+    await _setup(
+        db, job_id="sp-job-3", clip_id="sp-clip-3",
+        segments=[(10.0, 20.0), (50.0, 60.0)],
+    )
+
+    res = await user_client.post(
+        "/api/clips/sp-clip-3/split", json={"split_time": 35.0}
+    )
+    assert res.status_code == 400
+    assert "gap" in res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_splitting_a_story_clip_renders_the_original_half_under_its_own_name(
+    user_client, db
+):
+    """The original half keeps the clip's recorded name, so its preview shows
+    the split result rather than the pre-split video."""
+    clips_dir = await _setup(
+        db, job_id="sp-job-4", clip_id="sp-clip-4",
+        segments=[(10.0, 40.0)], artifact_name="story_001",
+    )
+    (clips_dir / "story_001_captioned.mp4").write_bytes(b"pre-split")
+
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/sp-clip-4/split", json={"split_time": 25.0}
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
+
+    first, _ = await _clips(user_client, "sp-job-4")
+    preview = await user_client.get(first["preview_url"])
+    assert preview.status_code == 200
+    assert preview.content != b"pre-split", "the preview still plays the pre-split video"
+    assert b"[10.0-25.0]" in preview.content
+
+
+@pytest.mark.asyncio
+async def test_both_halves_record_the_name_they_were_rendered_under(user_client, db):
+    """Neither half may rely on the index-derived fallback matching by luck."""
+    clips_dir = await _setup(
+        db, job_id="sp-job-5", clip_id="sp-clip-5",
+        segments=[(10.0, 40.0)], artifact_name="story_001",
+    )
+
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/sp-clip-5/split", json={"split_time": 25.0}
+        )
+        assert res.status_code == 200
+    finally:
+        _stop_patches(patchers)
+
+    from app.db_models import ClipRecord as CR
+    from sqlalchemy import select
+
+    rows = (await db.execute(select(CR).where(CR.job_id == "sp-job-5"))).scalars().all()
+    recorded = {row.index: row.artifact_name for row in rows}
+    assert recorded == {0: "story_001", 1: "clip_002"}
+
+    for index, name in recorded.items():
+        rendered = clips_dir / f"{name}_captioned.mp4"
+        assert rendered.exists(), f"clip {index} records {name} but nothing was rendered there"
+
+
+@pytest.mark.asyncio
+async def test_a_half_left_with_less_than_a_second_of_footage_is_rejected(user_client, db):
+    """The hull says the first half is 50 seconds long; the footage says 0.3.
+
+    Once the halves get partitioned segments rather than the whole span, a
+    guard against the hull stops meaning anything, so the minimum has to be
+    measured on what each half actually keeps - the same rule trim applies.
+    """
+    await _setup(
+        db, job_id="sp-job-7", clip_id="sp-clip-7",
+        segments=[(10.0, 10.3), (60.0, 120.0)],
+    )
+
+    res = await user_client.post(
+        "/api/clips/sp-clip-7/split", json={"split_time": 60.0}
+    )
+    assert res.status_code == 400, res.text
+    detail = res.json()["detail"]
+    assert "first half" in detail
+    assert "1 second" in detail
+
+    assert len(await _clips(user_client, "sp-job-7")) == 1
+
+
+@pytest.mark.asyncio
+async def test_splitting_a_single_segment_clip_is_unchanged(user_client, db):
+    await _setup(
+        db, job_id="sp-job-6", clip_id="sp-clip-6", segments=[(10.0, 40.0)],
+    )
+
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/sp-clip-6/split", json={"split_time": 25.0}
+        )
+        assert res.status_code == 200
+    finally:
+        _stop_patches(patchers)
+
+    first, second = await _clips(user_client, "sp-job-6")
+    assert (first["start_time"], first["end_time"]) == (10.0, 25.0)
+    assert (second["start_time"], second["end_time"]) == (25.0, 40.0)
+    assert [(s["start"], s["end"]) for s in first["segments"]] == [(10.0, 25.0)]
+    assert [(s["start"], s["end"]) for s in second["segments"]] == [(25.0, 40.0)]

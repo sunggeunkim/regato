@@ -208,6 +208,12 @@ def _mock_export_for_platform(input_path, platform, output_path):
     return output_path
 
 
+def _mock_merge_clips(paths, output, transition="cut"):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"".join(p.read_bytes() for p in paths))
+    return output
+
+
 def _render_patches():
     from unittest.mock import patch
 
@@ -218,6 +224,9 @@ def _render_patches():
             "app.services.exporter.export_for_platform",
             side_effect=_mock_export_for_platform,
         ),
+        # Splitting a multi-segment clip renders each half from several ranges,
+        # so the halves are stitched - without this the real merger runs.
+        patch("app.services.merger.merge_clips", side_effect=_mock_merge_clips),
     ]
 
 
@@ -299,8 +308,12 @@ async def test_splitting_a_multi_segment_clip_gives_both_halves_their_own_range(
 
     clips = (await user_client.get("/api/jobs/seg-split-job/clips")).json()["clips"]
     assert len(clips) == 2
-    assert [(s["start"], s["end"]) for s in clips[0]["segments"]] == [(10.0, 60.0)]
-    assert [(s["start"], s["end"]) for s in clips[1]["segments"]] == [(60.0, 110.0)]
+    # The clip is [(10,20), (50,65), (100,110)] and the cut lands inside the
+    # middle segment, so that one is divided and the rest are distributed. The
+    # halves keep their gaps rather than collapsing to a span, which would drag
+    # the discarded footage back in.
+    assert [(s["start"], s["end"]) for s in clips[0]["segments"]] == [(10.0, 20.0), (50.0, 60.0)]
+    assert [(s["start"], s["end"]) for s in clips[1]["segments"]] == [(60.0, 65.0), (100.0, 110.0)]
     for c in clips:
         assert c["duration"] == pytest.approx(
             sum(s["end"] - s["start"] for s in c["segments"])
