@@ -1397,6 +1397,8 @@ async def generate_captioned_edit(
         raise HTTPException(status_code=400, detail="version_name is required")
 
     burn_captions = body.get("burn_captions", True)  # Default to True for backward compatibility
+    if not isinstance(burn_captions, bool):
+        raise HTTPException(status_code=400, detail="burn_captions must be a boolean")
 
     job_id = clip.job_id
     clip_name = clip.resolved_artifact_name
@@ -1456,8 +1458,6 @@ async def generate_captioned_edit(
         )
         get_storage_backend().upload(captioned_path, storage_keys.clip_export(job_id, captioned_filename))
         logger.info(f"Created captioned version '{version_name}' for {clip_name}")
-    else:
-        logger.info(f"Created clean-only version '{version_name}' for {clip_name}")
 
     # Generate clean version (copy of cropped video)
     clean_path = clips_dir / clean_filename

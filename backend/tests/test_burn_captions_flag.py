@@ -87,6 +87,25 @@ async def test_a_version_with_captions_still_burns_them(user_client, db):
 
 
 @pytest.mark.asyncio
+async def test_a_non_boolean_burn_captions_is_rejected(user_client, db):
+    """The string "false" is truthy, so silently coercing it would burn captions -
+    the opposite of what the caller asked for, at the cost of a full re-encode."""
+    clips_dir = await _setup(db, job_id="bf-job-6", clip_id="bf-clip-6")
+
+    with patch(
+        "app.services.captioner.burn_captions", side_effect=_mock_burn_captions
+    ) as burn:
+        res = await user_client.post(
+            "/api/clips/bf-clip-6/generate-captioned-edit",
+            json={"version_name": "stringly typed", "burn_captions": "false"},
+        )
+
+    assert res.status_code == 400, res.text
+    assert burn.call_count == 0
+    assert list(clips_dir.glob("*_captioned_*.mp4")) == []
+
+
+@pytest.mark.asyncio
 async def test_a_clean_only_version_is_still_listed_and_restorable(user_client, db):
     """A version with no captioned file must not break the version list or the
     restore path, which both read that filename."""

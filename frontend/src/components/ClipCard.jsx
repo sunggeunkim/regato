@@ -190,20 +190,25 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
       }
       if (version.captioned_filename) {
         captionedVideoUrl = `/api/clips/${jobId}/${version.captioned_filename}`;
-      }
-      // Backward compatibility: support old video_filename field
-      if (!version.captioned_filename && version.video_filename) {
+      } else if (version.video_filename) {
+        // Backward compatibility: support old video_filename field
         if (version.burn_captions === false) {
           cleanVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
+          captionedVideoUrl = null;
         } else {
           captionedVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
         }
+      } else {
+        // This version has no captioned render of its own. Falling back to the
+        // original would play a different clip while claiming to be this version.
+        captionedVideoUrl = null;
       }
     }
   }
 
   // Current preview URL based on toggle
-  const previewUrl = showCaptions ? captionedVideoUrl : cleanVideoUrl;
+  const captionsShown = showCaptions && captionedVideoUrl !== null;
+  const previewUrl = captionsShown ? captionedVideoUrl : cleanVideoUrl;
 
   return (
     <div className="bg-white border border-gray-200 rounded-lg">
@@ -225,20 +230,22 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           <VideoPreview src={previewUrl} />
 
           {/* Caption toggle */}
-          <label
-            className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b"
-            title="Toggle between captioned and clean video preview"
-          >
-            <input
-              type="checkbox"
-              checked={showCaptions}
-              onChange={(e) => setShowCaptions(e.target.checked)}
-              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-            />
-            <span className="text-xs text-gray-700 font-medium">
-              Show Captions
-            </span>
-          </label>
+          {captionedVideoUrl !== null && (
+            <label
+              className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b"
+              title="Toggle between captioned and clean video preview"
+            >
+              <input
+                type="checkbox"
+                checked={captionsShown}
+                onChange={(e) => setShowCaptions(e.target.checked)}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="text-xs text-gray-700 font-medium">
+                Show Captions
+              </span>
+            </label>
+          )}
         </div>
 
         {/* Clip Info */}
@@ -298,9 +305,9 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
               href={previewUrl}
               download
               className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-              title={`Download ${showCaptions ? "captioned" : "clean"} version of this clip`}
+              title={`Download ${captionsShown ? "captioned" : "clean"} version of this clip`}
             >
-              📥 Download {showCaptions ? "With Captions" : "Clean"}
+              📥 Download {captionsShown ? "With Captions" : "Clean"}
             </a>
 
             {/* Version history dropdown */}
