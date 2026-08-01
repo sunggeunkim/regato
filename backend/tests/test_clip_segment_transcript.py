@@ -19,7 +19,7 @@ def _words(*specs):
     return [{"text": t, "start": s, "end": e} for t, s, e in specs]
 
 
-async def _setup(db, *, job_id, clip_id, segments, hull, words, override=None):
+async def _setup(db, *, job_id, clip_id, segments, hull, words, override=None, title="Clip"):
     """A clip plus a job transcript, and optionally a hand-edited override."""
     from app.config import settings
 
@@ -33,7 +33,7 @@ async def _setup(db, *, job_id, clip_id, segments, hull, words, override=None):
     total = sum(e - s for s, e in segments)
     db.add(ClipRecord(
         id=clip_id, job_id=job_id, index=0, artifact_name="story_001",
-        title="Clip", start_time=hull[0], end_time=hull[1], duration=total,
+        title=title, start_time=hull[0], end_time=hull[1], duration=total,
         virality_score=7,
         segments=json.dumps([{"start": s, "end": e} for s, e in segments]),
     ))
@@ -168,6 +168,23 @@ async def test_a_word_spanning_two_touching_segments_appears_once(user_client, d
     body = res.text
 
     assert body.count("seam") == 1, f"seam word duplicated in {body!r}"
+
+
+@pytest.mark.asyncio
+async def test_a_clip_with_a_blank_title_is_named_after_its_artifact(user_client, db):
+    """The analyzer can hand back an empty title, and the download still has to
+    produce a file - named after the clip's artifact instead."""
+    await _setup(
+        db, job_id="sx-job-8", clip_id="sx-clip-8",
+        segments=[(10.0, 20.0)],
+        hull=(10.0, 20.0),
+        words=_words(("hello", 11.0, 12.0)),
+        title="",
+    )
+
+    res = await user_client.get("/api/clips/sx-clip-8/subtitle?format=srt")
+    assert res.status_code == 200, res.text
+    assert res.headers["content-disposition"] == 'attachment; filename="story_001.srt"'
 
 
 @pytest.mark.asyncio
