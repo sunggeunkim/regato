@@ -26,7 +26,7 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
-    def extract_clip(self, source, start, end, output, padding=0.5):
+    def extract_clip(self, source, start, end, output):
         return self._touch(output)
 
     def crop_to_vertical(self, input_path, output_path):
@@ -190,7 +190,7 @@ async def test_a_clip_predating_stored_segments_reads_as_one_segment(
     assert [(s["start"], s["end"]) for s in clip["segments"]] == [(12.0, 42.0)]
 
 
-def _mock_extract_clip(source, start, end, output, padding=0.5):
+def _mock_extract_clip(source, start, end, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"extracted")
     return output
