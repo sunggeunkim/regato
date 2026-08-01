@@ -293,6 +293,9 @@ async def create_job_endpoint(
                     marker = "Copy" if copy_count == 1 else f"Copy {copy_count}"
                     # The marker goes in front of the whole name, prefix
                     # included, so the prefix must not be applied again below.
+                    # The raw video title is not stored on its own, so the
+                    # original's name is the only base available: a copy keeps
+                    # the prefix baked into it and drops this request's own.
                     title = f"{marker} - {base_title}"
                     title_prefix = None
     else:
