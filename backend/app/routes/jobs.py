@@ -617,11 +617,15 @@ async def retry_job_with_prompt(
         from app.worker import run_in_thread
 
         original_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-        await run_in_thread(
-            get_storage_backend().download,
-            storage_keys.job_source(job_id),
-            original_path,
-        )
+        if not original_path.exists():
+            # Only worth a fetch when the local copy is gone. In local mode
+            # download is a no-op, so a missing file here means missing for
+            # good; in s3 mode this pulls it back.
+            await run_in_thread(
+                get_storage_backend().download,
+                storage_keys.job_source(job_id),
+                original_path,
+            )
         if not original_path.exists():
             raise HTTPException(
                 status_code=400,

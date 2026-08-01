@@ -25,18 +25,21 @@ def _mock_extract_clip(source, start, end, output):
 
 
 def _mock_crop_to_vertical(input_path, output_path):
+    assert input_path.exists(), f"input missing: {input_path}"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"cropped")
     return output_path
 
 
 def _mock_burn_captions(video_path, words, output_path, caption_style=None):
+    assert video_path.exists(), f"input missing: {video_path}"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"captioned")
     return output_path
 
 
 def _mock_export_for_platform(input_path, platform, output_path, max_duration=None):
+    assert input_path.exists(), f"input missing: {input_path}"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"exported")
     return output_path

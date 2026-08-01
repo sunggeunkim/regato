@@ -133,6 +133,7 @@ async def _run_story_job(db, tmp_path, job_id="seg-job"):
     return job_id
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_story_clip_remembers_every_segment_it_was_built_from(
     user_client, approved_user, db, tmp_path
@@ -149,6 +150,7 @@ async def test_a_story_clip_remembers_every_segment_it_was_built_from(
     ] == _StoryAnalyzer.segments
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_story_clips_duration_excludes_the_gaps_between_its_segments(
     user_client, approved_user, db, tmp_path

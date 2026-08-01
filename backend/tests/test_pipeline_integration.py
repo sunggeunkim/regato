@@ -190,6 +190,7 @@ def _drain(queue) -> list[dict]:
 
 # ---- the test ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_run_pipeline_runs_end_to_end_with_fake_services(
     db, pipeline_user, tmp_path
@@ -334,6 +335,7 @@ async def test_waiting_for_gpu_is_saved_before_transcribing(
     assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_run_pipeline_cancels_between_clips(db, pipeline_user, tmp_path):
     """Requesting cancellation while clip N is processing halts the loop

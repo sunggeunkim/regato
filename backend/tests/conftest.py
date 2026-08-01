@@ -81,7 +81,7 @@ def _no_stray_pipelines(request):
 
     from app.services import pipeline
 
-    async def _do_not_run(job_id, source, deps=None):
+    async def _do_not_run(job_id, source, *, deps=None):
         return None
 
     original = pipeline.run_pipeline

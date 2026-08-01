@@ -100,6 +100,7 @@ async def _clips(client, job_id):
     return sorted(res.json()["clips"], key=lambda c: c["index"])
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_grouped_ranges_become_one_multi_segment_clip(
     user_client, approved_user, db, tmp_path
@@ -120,6 +121,7 @@ async def test_grouped_ranges_become_one_multi_segment_clip(
     assert clips[0]["end_time"] == 100.0
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_ungrouped_ranges_still_become_one_clip_each(
     user_client, approved_user, db, tmp_path
@@ -135,6 +137,7 @@ async def test_ungrouped_ranges_still_become_one_clip_each(
     assert [(s["start"], s["end"]) for s in clips[1]["segments"]] == [(50.0, 60.0)]
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_grouped_and_ungrouped_ranges_mix(
     user_client, approved_user, db, tmp_path
@@ -151,6 +154,7 @@ async def test_grouped_and_ungrouped_ranges_mix(
     assert [(s["start"], s["end"]) for s in grouped["segments"]] == [(10.0, 20.0), (50.0, 60.0)]
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_group_keeps_the_order_the_user_arranged(
     user_client, approved_user, db, tmp_path
