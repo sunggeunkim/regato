@@ -13,7 +13,6 @@ External surface (do not change without updating callers in routes/jobs.py):
 """
 
 import json
-import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone

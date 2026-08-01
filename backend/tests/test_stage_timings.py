@@ -84,6 +84,37 @@ async def test_a_cancelled_job_keeps_what_it_had():
 
 
 @pytest.mark.asyncio
+async def test_a_failed_save_does_not_change_what_the_job_reports():
+    """Recording a timing writes to the database, and it does that in a
+    ``finally``. If that write fails - a dropped connection, a restart, the very
+    thing per-stage saving exists to survive - the job must still come out
+    cancelled rather than failed. Timings must never rewrite the outcome of the
+    thing they measure."""
+    async def record_that_fails(name, seconds):
+        raise RuntimeError("the database went away")
+
+    class _CancelledStage:
+        name = "download"
+
+        async def run(self, ctx) -> None:
+            raise JobCancelledError("cancelled")
+
+    with pytest.raises(JobCancelledError):
+        await run_stages(
+            [_CancelledStage()],
+            ctx=None,
+            on_stage_finished=record_that_fails,
+        )
+
+    with pytest.raises(RuntimeError, match="transcribe blew up"):
+        await run_stages(
+            [_Stage("transcribe", fail=True)],
+            ctx=None,
+            on_stage_finished=record_that_fails,
+        )
+
+
+@pytest.mark.asyncio
 async def test_timings_are_returned_for_a_job(user_client, db):
     """They have to survive a restart to be worth anything, so they are read
     back from storage rather than from memory."""

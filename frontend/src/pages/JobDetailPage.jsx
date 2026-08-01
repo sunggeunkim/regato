@@ -43,8 +43,8 @@ function formatStageName(stage) {
 
 function formatStageSeconds(seconds) {
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const mins = Math.floor(seconds / 60);
-  return `${mins}m ${Math.round(seconds % 60)}s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
 }
 
 export default function JobDetailPage() {
