@@ -85,6 +85,20 @@ Caption burn-in (`POST /api/clips/{clip_id}/generate-captioned-edit`) uses the s
 
 This behaviour is covered by `backend/tests/test_clip_segment_transcript.py`.
 
+### Captioned Edit - `POST /api/clips/{clip_id}/generate-captioned-edit`
+
+This section covers only the `burn_captions` flag and the fields it can leave empty.
+
+The request body takes an optional `burn_captions` boolean, which defaults to `true`.
+A non-boolean value is rejected with a 400.
+
+The clean render is always produced, so every version has a `clean_filename` and a `clean_url`.
+The captioned render is produced only when `burn_captions` is true, because burning captions is a full re-encode of the whole file.
+When it is false, `captioned_filename` and `captioned_url` are both `null`, both in this response and wherever the version is read back.
+Consumers must handle that null rather than building a URL out of a missing filename.
+
+This behaviour is pinned by `backend/tests/test_burn_captions_flag.py`.
+
 ### Split - `POST /api/clips/{clip_id}/split`
 
 Splits a clip into two separate clips at the given timestamp. The original clip is updated to the first half, and a new clip record is created for the second half.

@@ -177,6 +177,11 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   // Determine preview video URL
   const clipName = `clip_${String(clip.index + 1).padStart(3, '0')}`;
 
+  // A version has captions only when it carries a captioned render of its own.
+  // `video_filename` is the old field name for the same thing.
+  const versionCaptionedFilename = (version) =>
+    version.captioned_filename || version.video_filename || null;
+
   // Get URLs based on active version or fallback to original
   let cleanVideoUrl = `/api/clips/${jobId}/${clipName}_cropped.mp4`; // Default fallback
   let captionedVideoUrl = `/api/clips/${jobId}/${clipName}_captioned.mp4`; // Default fallback
@@ -188,22 +193,18 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
       if (version.clean_filename) {
         cleanVideoUrl = `/api/clips/${jobId}/${version.clean_filename}`;
       }
-      if (version.captioned_filename) {
-        captionedVideoUrl = `/api/clips/${jobId}/${version.captioned_filename}`;
-      }
-      // Backward compatibility: support old video_filename field
-      if (!version.captioned_filename && version.video_filename) {
-        if (version.burn_captions === false) {
-          cleanVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
-        } else {
-          captionedVideoUrl = `/api/clips/${jobId}/${version.video_filename}`;
-        }
-      }
+      // Never fall back to the original render here: it would play a different
+      // clip while claiming to be the version the user selected.
+      const captionedFilename = versionCaptionedFilename(version);
+      captionedVideoUrl = captionedFilename
+        ? `/api/clips/${jobId}/${captionedFilename}`
+        : null;
     }
   }
 
   // Current preview URL based on toggle
-  const previewUrl = showCaptions ? captionedVideoUrl : cleanVideoUrl;
+  const captionsShown = showCaptions && captionedVideoUrl !== null;
+  const previewUrl = captionsShown ? captionedVideoUrl : cleanVideoUrl;
 
   return (
     <div className="bg-white border border-gray-200 rounded-lg">
@@ -225,20 +226,22 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
           <VideoPreview src={previewUrl} />
 
           {/* Caption toggle */}
-          <label
-            className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b"
-            title="Toggle between captioned and clean video preview"
-          >
-            <input
-              type="checkbox"
-              checked={showCaptions}
-              onChange={(e) => setShowCaptions(e.target.checked)}
-              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-            />
-            <span className="text-xs text-gray-700 font-medium">
-              Show Captions
-            </span>
-          </label>
+          {captionedVideoUrl !== null && (
+            <label
+              className="flex items-center gap-2 p-2 cursor-pointer bg-gray-50 hover:bg-gray-100 rounded-b"
+              title="Toggle between captioned and clean video preview"
+            >
+              <input
+                type="checkbox"
+                checked={captionsShown}
+                onChange={(e) => setShowCaptions(e.target.checked)}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="text-xs text-gray-700 font-medium">
+                Show Captions
+              </span>
+            </label>
+          )}
         </div>
 
         {/* Clip Info */}
@@ -298,9 +301,9 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
               href={previewUrl}
               download
               className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-              title={`Download ${showCaptions ? "captioned" : "clean"} version of this clip`}
+              title={`Download ${captionsShown ? "captioned" : "clean"} version of this clip`}
             >
-              📥 Download {showCaptions ? "With Captions" : "Clean"}
+              📥 Download {captionsShown ? "With Captions" : "Clean"}
             </a>
 
             {/* Version history dropdown */}
@@ -341,7 +344,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
                             {new Date(version.created_at).toLocaleString()}
                           </div>
                           <div className="text-xs text-gray-500">
-                            {version.burn_captions === false ? '🎬 Clean (no captions)' : '🎬 With captions'}
+                            {versionCaptionedFilename(version) ? '🎬 With captions' : '🎬 Clean (no captions)'}
                           </div>
                         </button>
                         <button
