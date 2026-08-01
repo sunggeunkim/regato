@@ -165,6 +165,10 @@ async def test_a_group_keeps_the_order_the_user_arranged(
     assert [(s["start"], s["end"]) for s in clips[0]["segments"]] == [
         (90.0, 100.0), (10.0, 20.0)
     ]
+    # The recorded span is still the outer bound of the material used, not the
+    # first start and last end, which would record a start after the end.
+    assert clips[0]["start_time"] == 10.0
+    assert clips[0]["end_time"] == 100.0
 
 
 async def _project(client) -> str:
@@ -209,4 +213,4 @@ async def test_ranges_in_different_groups_may_overlap(user_client):
             ]),
         },
     )
-    assert res.status_code != 400
+    assert res.status_code in (200, 201), res.text

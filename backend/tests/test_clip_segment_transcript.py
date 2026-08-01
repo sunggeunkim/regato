@@ -230,3 +230,58 @@ async def test_a_hand_edited_transcript_is_also_gathered_per_segment(user_client
     texts = [w["text"] for w in res.json()["words"]]
 
     assert texts == ["edited-one", "edited-two"]
+
+
+@pytest.mark.asyncio
+async def test_a_clip_that_opens_on_a_later_moment_keeps_both_segments_dialogue(
+    user_client, db
+):
+    """Manual grouping lets someone put a later moment first. The clip still
+    plays both segments, so the transcript has to carry both segments' words,
+    in the order they are heard."""
+    await _setup(
+        db, job_id="sx-job-9", clip_id="sx-clip-9",
+        segments=[(90.0, 100.0), (10.0, 20.0)],
+        hull=(10.0, 100.0),
+        words=_words(
+            ("earlier-source", 11.0, 12.0),
+            ("gap-word", 50.0, 51.0),
+            ("later-source", 91.0, 92.0),
+        ),
+    )
+
+    res = await user_client.get("/api/clips/sx-clip-9/transcript")
+    assert res.status_code == 200, res.text
+    texts = [w["text"] for w in res.json()["words"]]
+
+    assert texts == ["later-source", "earlier-source"]
+
+
+@pytest.mark.asyncio
+async def test_subtitle_timings_for_such_a_clip_follow_the_arranged_order(
+    user_client, db
+):
+    """The 90-100 segment plays first, so its dialogue is at the start of the
+    rendered clip and the 10-20 dialogue comes ten seconds later."""
+    # A cue holds eight words, so the opening segment gets eight of its own and
+    # the second segment's word lands in a cue of its own with its own timing.
+    opening = [(f"later-{i}", 91.0 + i, 91.5 + i) for i in range(8)]
+    await _setup(
+        db, job_id="sx-job-10", clip_id="sx-clip-10",
+        segments=[(90.0, 100.0), (10.0, 20.0)],
+        hull=(10.0, 100.0),
+        words=_words(("earlier-source", 11.0, 12.0), *opening),
+    )
+
+    res = await user_client.get("/api/clips/sx-clip-10/subtitle?format=vtt")
+    assert res.status_code == 200, res.text
+    body = res.text
+
+    assert "later-0" in body
+    assert "earlier-source" in body, "the second segment's dialogue was dropped"
+    # 91.0 is 1.0s into the segment the clip opens with, and its last word ends
+    # 8.5s in.
+    assert "00:00:01.000 --> 00:00:08.500" in body
+    # 11.0 is 1.0s into the second segment, which begins 10.0s into the clip.
+    assert "00:00:11.000 --> 00:00:12.000" in body
+    assert body.index("later-0") < body.index("earlier-source")

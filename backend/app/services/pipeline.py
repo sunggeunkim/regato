@@ -145,11 +145,18 @@ class ClipSource:
 
     @property
     def overall_start(self) -> float:
-        return self.segments[0][0]
+        """The earliest source time the clip touches.
+
+        Segments play in the order they were arranged, which need not be
+        chronological, so the outer bound is the smallest start rather than the
+        first one.
+        """
+        return min(start for start, _ in self.segments)
 
     @property
     def overall_end(self) -> float:
-        return self.segments[-1][1]
+        """The latest source time the clip touches. See ``overall_start``."""
+        return max(end for _, end in self.segments)
 
     @property
     def total_duration(self) -> float:
@@ -245,6 +252,7 @@ def _manual_clip_sources(segments_json: str) -> list[ClipSource]:
 
     ordered_groups: list[str] = []
     grouped: dict[str, list[dict]] = {}
+    first_position: dict[str, int] = {}
     singles: list[tuple[int, dict]] = []
 
     for position, seg in enumerate(raw):
@@ -254,6 +262,7 @@ def _manual_clip_sources(segments_json: str) -> list[ClipSource]:
             continue
         if group not in grouped:
             grouped[group] = []
+            first_position[group] = position
             ordered_groups.append(group)
         grouped[group].append(seg)
 
@@ -261,9 +270,7 @@ def _manual_clip_sources(segments_json: str) -> list[ClipSource]:
     # ungrouped selections keeps the order the user sees.
     placed: list[tuple[int, list[dict]]] = [(pos, [seg]) for pos, seg in singles]
     for group in ordered_groups:
-        members = grouped[group]
-        first_position = raw.index(members[0])
-        placed.append((first_position, members))
+        placed.append((first_position[group], grouped[group]))
     placed.sort(key=lambda item: item[0])
 
     sources: list[ClipSource] = []

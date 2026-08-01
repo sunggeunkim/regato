@@ -105,7 +105,8 @@ async def create_job_endpoint(
                     (float(seg["start"]), float(seg["end"]))
                 )
             for group, members in by_group.items():
-                for a, b in zip(sorted(members), sorted(members)[1:]):
+                ordered = sorted(members)
+                for a, b in zip(ordered, ordered[1:]):
                     if b[0] < a[1]:
                         raise HTTPException(
                             status_code=400,
