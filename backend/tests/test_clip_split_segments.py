@@ -77,7 +77,7 @@ async def _setup(db, *, job_id, clip_id, segments, artifact_name="clip_001"):
     db.add(ClipRecord(
         id=clip_id, job_id=job_id, index=0, artifact_name=artifact_name,
         title="Clip", description="d",
-        start_time=segments[0][0], end_time=segments[-1][1],
+        start_time=min(s for s, _ in segments), end_time=max(e for _, e in segments),
         duration=sum(e - s for s, e in segments),
         virality_score=7,
         segments=json.dumps([{"start": s, "end": e} for s, e in segments]),
@@ -103,20 +103,20 @@ async def test_splitting_at_a_segment_boundary_partitions_the_segments(user_clie
     """Three segments split on the seam between the first and second: one half
     gets the first segment, the other gets the remaining two."""
     await _setup(
-        db, job_id="sp-job-1", clip_id="sp-clip-1",
+        db, job_id="sps-job-1", clip_id="sps-clip-1",
         segments=[(10.0, 20.0), (50.0, 60.0), (80.0, 90.0)],
     )
 
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sp-clip-1/split", json={"split_time": 50.0}
+            "/api/clips/sps-clip-1/split", json={"split_time": 50.0}
         )
         assert res.status_code == 200, res.text
     finally:
         _stop_patches(patchers)
 
-    first, second = await _clips(user_client, "sp-job-1")
+    first, second = await _clips(user_client, "sps-job-1")
     assert [(s["start"], s["end"]) for s in first["segments"]] == [(10.0, 20.0)]
     assert [(s["start"], s["end"]) for s in second["segments"]] == [(50.0, 60.0), (80.0, 90.0)]
     assert first["duration"] == pytest.approx(10.0)
@@ -126,20 +126,20 @@ async def test_splitting_at_a_segment_boundary_partitions_the_segments(user_clie
 @pytest.mark.asyncio
 async def test_splitting_inside_a_segment_divides_that_segment(user_client, db):
     await _setup(
-        db, job_id="sp-job-2", clip_id="sp-clip-2",
+        db, job_id="sps-job-2", clip_id="sps-clip-2",
         segments=[(10.0, 20.0), (50.0, 60.0)],
     )
 
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sp-clip-2/split", json={"split_time": 55.0}
+            "/api/clips/sps-clip-2/split", json={"split_time": 55.0}
         )
         assert res.status_code == 200, res.text
     finally:
         _stop_patches(patchers)
 
-    first, second = await _clips(user_client, "sp-job-2")
+    first, second = await _clips(user_client, "sps-job-2")
     assert [(s["start"], s["end"]) for s in first["segments"]] == [(10.0, 20.0), (50.0, 55.0)]
     assert [(s["start"], s["end"]) for s in second["segments"]] == [(55.0, 60.0)]
     assert first["duration"] == pytest.approx(15.0)
@@ -151,12 +151,12 @@ async def test_splitting_in_a_gap_is_rejected(user_client, db):
     """A point between segments is not a point in the clip, so there is no
     sensible place to cut."""
     await _setup(
-        db, job_id="sp-job-3", clip_id="sp-clip-3",
+        db, job_id="sps-job-3", clip_id="sps-clip-3",
         segments=[(10.0, 20.0), (50.0, 60.0)],
     )
 
     res = await user_client.post(
-        "/api/clips/sp-clip-3/split", json={"split_time": 35.0}
+        "/api/clips/sps-clip-3/split", json={"split_time": 35.0}
     )
     assert res.status_code == 400
     assert "gap" in res.json()["detail"].lower()
@@ -169,7 +169,7 @@ async def test_splitting_a_story_clip_renders_the_original_half_under_its_own_na
     """The original half keeps the clip's recorded name, so its preview shows
     the split result rather than the pre-split video."""
     clips_dir = await _setup(
-        db, job_id="sp-job-4", clip_id="sp-clip-4",
+        db, job_id="sps-job-4", clip_id="sps-clip-4",
         segments=[(10.0, 40.0)], artifact_name="story_001",
     )
     (clips_dir / "story_001_captioned.mp4").write_bytes(b"pre-split")
@@ -177,13 +177,13 @@ async def test_splitting_a_story_clip_renders_the_original_half_under_its_own_na
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sp-clip-4/split", json={"split_time": 25.0}
+            "/api/clips/sps-clip-4/split", json={"split_time": 25.0}
         )
         assert res.status_code == 200, res.text
     finally:
         _stop_patches(patchers)
 
-    first, _ = await _clips(user_client, "sp-job-4")
+    first, _ = await _clips(user_client, "sps-job-4")
     preview = await user_client.get(first["preview_url"])
     assert preview.status_code == 200
     assert preview.content != b"pre-split", "the preview still plays the pre-split video"
@@ -194,14 +194,14 @@ async def test_splitting_a_story_clip_renders_the_original_half_under_its_own_na
 async def test_both_halves_record_the_name_they_were_rendered_under(user_client, db):
     """Neither half may rely on the index-derived fallback matching by luck."""
     clips_dir = await _setup(
-        db, job_id="sp-job-5", clip_id="sp-clip-5",
+        db, job_id="sps-job-5", clip_id="sps-clip-5",
         segments=[(10.0, 40.0)], artifact_name="story_001",
     )
 
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sp-clip-5/split", json={"split_time": 25.0}
+            "/api/clips/sps-clip-5/split", json={"split_time": 25.0}
         )
         assert res.status_code == 200
     finally:
@@ -210,7 +210,7 @@ async def test_both_halves_record_the_name_they_were_rendered_under(user_client,
     from app.db_models import ClipRecord as CR
     from sqlalchemy import select
 
-    rows = (await db.execute(select(CR).where(CR.job_id == "sp-job-5"))).scalars().all()
+    rows = (await db.execute(select(CR).where(CR.job_id == "sps-job-5"))).scalars().all()
     recorded = {row.index: row.artifact_name for row in rows}
     assert recorded == {0: "story_001", 1: "clip_002"}
 
@@ -228,38 +228,58 @@ async def test_a_half_left_with_less_than_a_second_of_footage_is_rejected(user_c
     measured on what each half actually keeps - the same rule trim applies.
     """
     await _setup(
-        db, job_id="sp-job-7", clip_id="sp-clip-7",
+        db, job_id="sps-job-7", clip_id="sps-clip-7",
         segments=[(10.0, 10.3), (60.0, 120.0)],
     )
 
     res = await user_client.post(
-        "/api/clips/sp-clip-7/split", json={"split_time": 60.0}
+        "/api/clips/sps-clip-7/split", json={"split_time": 60.0}
     )
     assert res.status_code == 400, res.text
     detail = res.json()["detail"]
     assert "first half" in detail
     assert "1 second" in detail
 
-    assert len(await _clips(user_client, "sp-job-7")) == 1
+    assert len(await _clips(user_client, "sps-job-7")) == 1
 
 
 @pytest.mark.asyncio
 async def test_splitting_a_single_segment_clip_is_unchanged(user_client, db):
     await _setup(
-        db, job_id="sp-job-6", clip_id="sp-clip-6", segments=[(10.0, 40.0)],
+        db, job_id="sps-job-6", clip_id="sps-clip-6", segments=[(10.0, 40.0)],
     )
 
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sp-clip-6/split", json={"split_time": 25.0}
+            "/api/clips/sps-clip-6/split", json={"split_time": 25.0}
         )
         assert res.status_code == 200
     finally:
         _stop_patches(patchers)
 
-    first, second = await _clips(user_client, "sp-job-6")
+    first, second = await _clips(user_client, "sps-job-6")
     assert (first["start_time"], first["end_time"]) == (10.0, 25.0)
     assert (second["start_time"], second["end_time"]) == (25.0, 40.0)
     assert [(s["start"], s["end"]) for s in first["segments"]] == [(10.0, 25.0)]
     assert [(s["start"], s["end"]) for s in second["segments"]] == [(25.0, 40.0)]
+
+
+@pytest.mark.asyncio
+async def test_splitting_a_non_chronological_clip_is_refused(user_client, db):
+    """A clip may open on a later moment than it closes on. There is no answer
+    to "split it at 15 seconds" for such a clip: that instant is before one
+    segment and after the other, so the user gets told why instead of an
+    arbitrary partition."""
+    await _setup(
+        db, job_id="sps-job-8", clip_id="sps-clip-8",
+        segments=[(90.0, 100.0), (10.0, 20.0)],
+    )
+
+    res = await user_client.post(
+        "/api/clips/sps-clip-8/split", json={"split_time": 15.0}
+    )
+    assert res.status_code == 400, res.text
+    assert "chronological" in res.json()["detail"]
+
+    assert len(await _clips(user_client, "sps-job-8")) == 1

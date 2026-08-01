@@ -94,6 +94,26 @@ async def create_job_endpoint(
                     raise ValueError
                 if float(seg["end"]) <= float(seg["start"]):
                     raise ValueError
+            # Ranges sharing a group are stitched into one clip, so overlapping
+            # members would play the same footage twice.
+            by_group: dict[str, list[tuple[float, float]]] = {}
+            for seg in segments:
+                group = seg.get("group")
+                if group is None:
+                    continue
+                by_group.setdefault(group, []).append(
+                    (float(seg["start"]), float(seg["end"]))
+                )
+            for group, members in by_group.items():
+                ordered = sorted(members)
+                for a, b in zip(ordered, ordered[1:]):
+                    if b[0] < a[1]:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"ranges in group '{group}' overlap",
+                        )
+        except HTTPException:
+            raise
         except (json.JSONDecodeError, ValueError, TypeError):
             raise HTTPException(
                 status_code=400,

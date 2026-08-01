@@ -80,6 +80,7 @@ Times are absolute source-video times, the timebase every persisted transcript u
 Returns the same words as a subtitle file, with the times mapped onto the rendered clip's own timeline.
 The rendered clip has the gaps removed, so each word is offset by the total duration of the segments that play before its own rather than by the clip's start time.
 A word overhanging the edge of a segment is trimmed to that segment, since only the part inside it is played.
+A clip's segments need not run in source-time order - manual grouping can put a later moment first - so both the transcript and the subtitles follow playback order rather than source time.
 Caption burn-in (`POST /api/clips/{clip_id}/generate-captioned-edit`) uses the same gathering and rebasing, so burned-in captions and downloaded subtitles agree.
 
 This behaviour is covered by `backend/tests/test_clip_segment_transcript.py`.
@@ -97,8 +98,11 @@ Splits a clip into two separate clips at the given timestamp. The original clip 
 
 **Validation:**
 - `split_time` is required
-- Must be at least 0.5 seconds after clip start time
-- Must be at least 0.5 seconds before clip end time
+- The clip's segments must run front to back in source time.
+  A clip that deliberately opens on a later moment than it closes on cannot be split by source time, because the same instant sits before one segment and after another, so any partition would be arbitrary.
+  Such a clip is rejected with a 400.
+- Must be at least 0.5 seconds after the clip's earliest segment start
+- Must be at least 0.5 seconds before the clip's latest segment end
 - Must not land in a gap between segments, since that moment is not part of the clip
 - Each half must keep at least 1 second of footage, measured as the sum of the ranges it keeps
 

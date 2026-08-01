@@ -507,6 +507,22 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
     return segments
 
 
+def _segment_hull(segments: list[tuple[float, float]]) -> tuple[float, float]:
+    """The outer bound of a clip's segments in source time.
+
+    Segments play in the order they were arranged, which need not be
+    chronological, so the bound is the smallest start and the largest end.
+    Taking the first start and the last end would hand back a start later than
+    the end for a clip that opens on a later moment.
+    """
+    return min(s for s, _ in segments), max(e for _, e in segments)
+
+
+def _segments_are_chronological(segments: list[tuple[float, float]]) -> bool:
+    """Whether the clip plays its source material front to back."""
+    return all(a[0] <= b[0] for a, b in zip(segments, segments[1:]))
+
+
 MINIMUM_CLIP_DURATION = 1.0
 
 
@@ -570,8 +586,7 @@ async def trim_clip_endpoint(
 
     total_duration = _require_minimum_duration(segments)
 
-    hull_start = segments[0][0]
-    hull_end = segments[-1][1]
+    hull_start, hull_end = _segment_hull(segments)
 
     job_id = clip.job_id
     clip_name = clip.resolved_artifact_name
@@ -630,28 +645,37 @@ async def trim_clip_endpoint(
 def _assign_words_to_segments(
     words: list[Word], segments: list[tuple[float, float]]
 ) -> list[tuple[int, Word]]:
-    """Pair each word with the one segment it belongs to, in segment order.
+    """Pair each word with the one segment it belongs to, in playback order.
 
     Segments are allowed to touch, so a word spanning the seam overlaps two of
-    them. It is only heard once, so it belongs to the first segment it overlaps
-    and is skipped by every later one.
+    them. It is only heard once, so it belongs to the earliest segment it
+    overlaps and is skipped by every later one.
 
-    Both lists are in ascending time order, so this is a single sweep with a
-    segment pointer that only moves forward. Scanning every word for every
-    segment instead would be quadratic, and the words it scans are the whole
+    A clip's segments need not run in ascending source time - manual grouping
+    lets someone deliberately put a later moment first - so the sweep walks the
+    segments in chronological order while carrying each one's position in the
+    clip. Sweeping in the clip's own order instead would leave the pointer past
+    every earlier segment and silently drop its dialogue. Scanning every word
+    for every segment would be quadratic, and the words it scans are the whole
     video's - not the clip's - on the path that reads the job transcript.
+
+    The result is ordered by the position each segment plays at, which is the
+    order the rebase onto the clip's timeline and the subtitles both need.
     """
     assigned: list[tuple[int, Word]] = []
-    ordered = sorted(words, key=lambda w: (w.start, w.end))
-    seg_index = 0
-    for w in ordered:
-        while seg_index < len(segments) and segments[seg_index][1] <= w.start:
-            seg_index += 1
-        if seg_index >= len(segments):
+    ordered_words = sorted(words, key=lambda w: (w.start, w.end))
+    chronological = sorted(range(len(segments)), key=lambda i: segments[i])
+    pointer = 0
+    for w in ordered_words:
+        while pointer < len(chronological) and segments[chronological[pointer]][1] <= w.start:
+            pointer += 1
+        if pointer >= len(chronological):
             break
+        seg_index = chronological[pointer]
         seg_start, seg_end = segments[seg_index]
         if w.end > seg_start and w.start < seg_end:
             assigned.append((seg_index, w))
+    assigned.sort(key=lambda pair: (pair[0], pair[1].start, pair[1].end))
     return assigned
 
 
@@ -1032,18 +1056,32 @@ async def split_clip_endpoint(
 
     split_time = float(split_time)
 
-    if split_time <= clip.start_time + 0.5:
+    clip_segments = clip.resolved_segments
+    # A clip may open on a later moment than it closes on. Splitting such a clip
+    # by source time has no answer: the same instant sits before one segment and
+    # after another, so any partition would be arbitrary.
+    if not _segments_are_chronological(clip_segments):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "this clip's segments are not in chronological order, "
+                "so it cannot be split by source time"
+            ),
+        )
+
+    hull_start, hull_end = _segment_hull(clip_segments)
+
+    if split_time <= hull_start + 0.5:
         raise HTTPException(
             status_code=400,
             detail="split_time must be at least 0.5 seconds after clip start",
         )
-    if split_time >= clip.end_time - 0.5:
+    if split_time >= hull_end - 0.5:
         raise HTTPException(
             status_code=400,
             detail="split_time must be at least 0.5 seconds before clip end",
         )
 
-    clip_segments = clip.resolved_segments
     if _split_point_is_in_a_gap(clip_segments, split_time):
         raise HTTPException(
             status_code=400,
@@ -1096,8 +1134,7 @@ async def split_clip_endpoint(
 
     for half in halves:
         h_segments = half["segments"]
-        h_start = h_segments[0][0]
-        h_end = h_segments[-1][1]
+        h_start, h_end = _segment_hull(h_segments)
         h_duration = half["duration"]
         h_index = half["index"]
         clip_name = half["artifact_name"]
