@@ -17,7 +17,7 @@ from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import create_job, get_job, list_user_jobs, update_job
 from app.models import JobOut
-from app.services.pipeline import is_pipeline_running, request_cancel
+from app.services.pipeline import claim_pipeline, release_pipeline, request_cancel
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
 
@@ -432,42 +432,52 @@ async def retry_job_endpoint(
     # to rescue the second, so the status alone cannot decide - but starting a
     # second pipeline on a job that really is running leaves two runs writing
     # the same job, transcript, clips and exports.
-    if is_pipeline_running(job_id):
+    #
+    # Claim the job here, before the first await. Everything below yields to the
+    # event loop, so a check that only looked would let a second retry arriving
+    # in that window pass too.
+    if not claim_pipeline(job_id):
         raise HTTPException(
             status_code=409,
             detail="This job is still running. Cancel it before retrying.",
         )
 
-    # Clear old clips from DB
-    await clear_clips(db, job_id)
+    try:
+        # Clear old clips from DB
+        await clear_clips(db, job_id)
 
-    # Reset job state and timestamps
-    await update_job(
-        db, job_id,
-        status="queued",
-        error=None,
-        progress_percent=0,
-        progress_message="",
-        started_at=None,
-        finished_at=None,
-    )
-    await db.commit()
+        # Reset job state and timestamps
+        await update_job(
+            db, job_id,
+            status="queued",
+            error=None,
+            progress_percent=0,
+            progress_message="",
+            started_at=None,
+            finished_at=None,
+        )
+        await db.commit()
 
-    # Clean up clip files on disk and R2
-    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
-    if clips_dir.exists():
-        shutil.rmtree(clips_dir)
-        clips_dir.mkdir()
-    get_storage_backend().delete_prefix(f"jobs/{job_id}/clips/")
+        # Clean up clip files on disk and R2
+        clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+        if clips_dir.exists():
+            shutil.rmtree(clips_dir)
+            clips_dir.mkdir()
+        get_storage_backend().delete_prefix(f"jobs/{job_id}/clips/")
 
-    # Reconstruct source
-    if job.source_type == "youtube":
-        source = job.source_url
-    else:
-        source = str(settings.data_dir / "jobs" / job_id / "source.mp4")
+        # Reconstruct source
+        if job.source_type == "youtube":
+            source = job.source_url
+        else:
+            source = str(settings.data_dir / "jobs" / job_id / "source.mp4")
 
-    from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
+        from app.services.pipeline import run_pipeline
+        asyncio.create_task(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
+    except BaseException:
+        # The run never started, so nothing will release the claim. Leaving it
+        # would make a failed retry permanently unretryable.
+        release_pipeline(job_id)
+        raise
 
     return {"job_id": job_id, "status": "queued"}
 
@@ -522,17 +532,6 @@ async def retry_job_with_prompt(
         raise HTTPException(
             status_code=400,
             detail="Can only retry completed, failed, or cancelled jobs",
-        )
-
-    # A live status can mean two very different things: a run that is genuinely
-    # working, or one stranded by a restart with nothing behind it. Retry exists
-    # to rescue the second, so the status alone cannot decide - but starting a
-    # second pipeline on a job that really is running leaves two runs writing
-    # the same job, transcript, clips and exports.
-    if is_pipeline_running(job_id):
-        raise HTTPException(
-            status_code=409,
-            detail="This job is still running. Cancel it before retrying.",
         )
 
     # Extract and validate prompt data

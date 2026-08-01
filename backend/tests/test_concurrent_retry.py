@@ -10,10 +10,29 @@ The two cases look identical in the database. Telling them apart is the whole
 problem.
 """
 
+import asyncio
+
 import pytest
 
 from app.db_models import JobRecord, Project
 from app.services import pipeline
+
+
+@pytest.fixture(autouse=True)
+def _no_real_pipeline(monkeypatch):
+    """Retry launches the pipeline as a background task. These tests are about
+    who is allowed to launch it, not what it does, so record the launches
+    instead of downloading and transcribing anything."""
+    launched: list[str] = []
+
+    async def fake_run_pipeline(job_id, source, **kwargs):
+        launched.append(job_id)
+        with pipeline.running_pipeline(job_id):
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(pipeline, "run_pipeline", fake_run_pipeline)
+    yield launched
+    pipeline._live_pipelines.clear()
 
 
 async def _job(db, *, job_id, status):
@@ -51,6 +70,57 @@ async def test_retrying_a_job_stranded_by_a_restart_is_allowed(user_client, db):
 
 
 @pytest.mark.asyncio
+async def test_two_retries_arriving_together_start_only_one_pipeline(
+    user_client, db, _no_real_pipeline,
+):
+    """The window the guard has to cover. Both requests read the same stored
+    status and neither can see the other's uncommitted write, so the only thing
+    that can tell them apart is the claim - which has to be taken before the
+    handler's first await, or both get through and two pipelines end up writing
+    the same job."""
+    await _job(db, job_id="cr-race", status="failed")
+
+    first, second = await asyncio.gather(
+        user_client.post("/api/jobs/cr-race/retry"),
+        user_client.post("/api/jobs/cr-race/retry"),
+    )
+
+    codes = sorted([first.status_code, second.status_code])
+    assert codes == [200, 409], f"expected exactly one retry to be accepted, got {codes}"
+
+    refused = first if first.status_code == 409 else second
+    assert "still running" in refused.json()["detail"].lower()
+
+    await asyncio.sleep(0)
+    assert _no_real_pipeline == ["cr-race"], "exactly one pipeline must be launched"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_fails_before_launching_releases_its_claim(
+    user_client, db, monkeypatch,
+):
+    """A claim taken by a handler that then blows up must not survive it, or a
+    single failed retry would leave the job unretryable forever."""
+    from app.routes import jobs as jobs_route
+
+    await _job(db, job_id="cr-boom", status="failed")
+
+    async def exploding_clear_clips(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(jobs_route, "clear_clips", exploding_clear_clips)
+
+    with pytest.raises(RuntimeError):
+        await user_client.post("/api/jobs/cr-boom/retry")
+
+    assert not pipeline.is_pipeline_running("cr-boom")
+
+    monkeypatch.undo()
+    res = await user_client.post("/api/jobs/cr-boom/retry")
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_retrying_a_finished_job_is_unaffected(user_client, db):
     await _job(db, job_id="cr-done", status="complete")
 
@@ -66,11 +136,10 @@ async def test_retry_with_prompt_already_refuses_a_running_job(user_client, db):
     and the protection is easy to remove by accident."""
     await _job(db, job_id="cr-live-2", status="analyzing")
 
-    with pipeline.running_pipeline("cr-live-2"):
-        res = await user_client.post(
-            "/api/jobs/cr-live-2/retry-with-prompt",
-            json={"system_prompt": "Find the best bits"},
-        )
+    res = await user_client.post(
+        "/api/jobs/cr-live-2/retry-with-prompt",
+        json={"system_prompt": "Find the best bits"},
+    )
 
     assert res.status_code == 400
     assert "completed, failed, or cancelled" in res.json()["detail"]
@@ -110,6 +179,10 @@ async def test_startup_marks_jobs_stranded_by_a_restart_as_failed(db):
 
     await _job(db, job_id="cr-boot-live", status="transcribing")
     await _job(db, job_id="cr-boot-done", status="complete")
+    live = await db.get(JobRecord, "cr-boot-live")
+    live.progress_percent = 40
+    live.progress_message = "Transcribing..."
+    await db.commit()
 
     await fail_stranded_jobs(db)
     await db.commit()
@@ -122,3 +195,9 @@ async def test_startup_marks_jobs_stranded_by_a_restart_as_failed(db):
     assert stranded.status == "failed"
     assert "restart" in (stranded.error or "").lower()
     assert finished.status == "complete", "a finished job must not be touched"
+
+    # Finished like any other terminal transition, so the job does not show no
+    # elapsed time beside a progress message reading "Transcribing...".
+    assert stranded.finished_at is not None
+    assert stranded.progress_percent == 0
+    assert stranded.progress_message == ""

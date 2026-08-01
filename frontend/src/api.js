@@ -102,6 +102,10 @@ export async function deleteJob(jobId) {
 
 export async function retryJob(jobId) {
   const res = await fetch(`${API_BASE}/jobs/${jobId}/retry`, { method: "POST" });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw new Error(error.detail || `Failed to retry job: ${res.status}`);
+  }
   return res.json();
 }
 

@@ -1,4 +1,6 @@
+import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,8 +8,6 @@ from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
-import logging
-
 from app.database import AsyncSessionLocal, Base, engine
 from app.routes import (
     admin, auth, audio, clip_library, clips, health, jobs,
@@ -157,6 +157,10 @@ async def fail_stranded_jobs(db) -> int:
     Nothing can be running when the process has only just started, so a job in
     a live status is a leftover from a run that died with the previous process.
     Left alone it looks busy forever, and nothing ever moves it.
+
+    Finished like any other terminal transition: with a finish time, and with
+    the mid-run progress cleared, so the job does not sit there showing no
+    elapsed time beside a message reading "Transcribing...".
     """
     from sqlalchemy import select
 
@@ -166,8 +170,12 @@ async def fail_stranded_jobs(db) -> int:
         select(JobRecord).where(JobRecord.status.in_(LIVE_JOB_STATUSES))
     )
     stranded = result.scalars().all()
+    now = datetime.now(timezone.utc)
     for job in stranded:
         job.status = "failed"
         job.error = "Interrupted by a server restart. Retry to run it again."
+        job.finished_at = now
+        job.progress_percent = 0
+        job.progress_message = ""
     await db.flush()
     return len(stranded)

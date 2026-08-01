@@ -9,6 +9,10 @@ External surface (do not change without updating callers in routes/jobs.py):
 
 - ``run_pipeline(job_id, source)``
 - ``request_cancel(job_id)``
+- ``claim_pipeline(job_id)``
+- ``release_pipeline(job_id)``
+- ``is_pipeline_running(job_id)``
+- ``running_pipeline(job_id)``
 - ``JobCancelledError``
 """
 
@@ -38,6 +42,10 @@ __all__ = [
     "ClipSource",
     "request_cancel",
     "run_pipeline",
+    "claim_pipeline",
+    "release_pipeline",
+    "is_pipeline_running",
+    "running_pipeline",
     "default_deps",
 ]
 
@@ -65,13 +73,34 @@ def is_pipeline_running(job_id: str) -> bool:
     return job_id in _live_pipelines
 
 
+def claim_pipeline(job_id: str) -> bool:
+    """Claim a job for a pipeline about to start; True if this caller won it.
+
+    Checking and claiming happen together with no await in between, so two
+    retries arriving at once cannot both pass. A caller that starts a request
+    before the task exists must claim here and release again if it fails to
+    launch, or the job would stay unretryable.
+    """
+    if job_id in _live_pipelines:
+        return False
+    _live_pipelines.add(job_id)
+    return True
+
+
+def release_pipeline(job_id: str) -> None:
+    """Give up a claim, for a caller that claimed but never started a run."""
+    _live_pipelines.discard(job_id)
+
+
 @contextmanager
 def running_pipeline(job_id: str):
     """Mark a job as having a live pipeline for the duration of the run.
 
-    Registered on the way in and cleared on the way out however the run ends,
-    because a crashed run that stayed registered would leave its job
-    permanently unretryable - turning a transient failure into a stuck job.
+    Takes over a claim the caller already made rather than making a second one,
+    so the job stays claimed continuously from the request handler through to
+    the end of the run. Cleared on the way out however the run ends, because a
+    crashed run that stayed registered would leave its job permanently
+    unretryable - turning a transient failure into a stuck job.
     """
     _live_pipelines.add(job_id)
     try:
