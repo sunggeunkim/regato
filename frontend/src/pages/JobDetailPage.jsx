@@ -6,6 +6,7 @@ import ClipList from "../components/ClipList";
 import TagManager from "../components/TagManager";
 import TranscriptViewer from "../components/TranscriptViewer";
 import TranslationPanel from "../components/TranslationPanel";
+import { statusLabel } from "../jobStatus";
 import SceneViewer from "../components/SceneViewer";
 import PromptEditor from "../components/PromptEditor";
 import { useSSE } from "../hooks/useSSE";
@@ -103,11 +104,12 @@ export default function JobDetailPage() {
   const isFailed = job?.status === "failed";
   const isCancelled = job?.status === "cancelled";
   // Show retry option for jobs in intermediate states (they can retry if stuck)
+  const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
   const intermediateStates = ["downloading", "waiting_for_gpu", "transcribing", "analyzing", "extracting", "cropping", "captioning", "exporting"];
   const canRetryIntermediate = job && intermediateStates.includes(job.status);
 
   const effectiveProgress = progress || (isRunning && STATUS_TO_STEP[job.status]
-    ? { step: STATUS_TO_STEP[job.status], percent: job.progress_percent || 0, message: job.progress_message || `${job.status.charAt(0).toUpperCase() + job.status.slice(1)}...` }
+    ? { step: STATUS_TO_STEP[job.status], percent: job.progress_percent || 0, message: job.progress_message || `${capitalise(statusLabel(job.status))}...` }
     : null);
 
   // Calculate elapsed time from database timestamps

@@ -227,3 +227,42 @@ async def test_a_job_that_never_waits_is_not_reported_as_waiting():
     )
 
     assert events == ["started"]
+
+
+@pytest.mark.asyncio
+async def test_the_gpu_is_not_released_while_a_cancelled_thread_still_runs():
+    """A thread cannot be interrupted. If cancelling the await freed the GPU,
+    the next transcription would run alongside a Whisper call still using it -
+    which is the corruption the lock exists to prevent."""
+    running = threading.Event()
+    release = threading.Event()
+    overlapped = False
+    first_finished = False
+
+    def first(_: str) -> str:
+        nonlocal first_finished
+        running.set()
+        release.wait(timeout=10)
+        first_finished = True
+        return "transcript"
+
+    def second(_: str) -> str:
+        nonlocal overlapped
+        overlapped = not first_finished
+        return "transcript"
+
+    victim = asyncio.create_task(run_transcription_in_thread(first, "a.mp4"))
+    assert await asyncio.to_thread(running.wait, 5), "the first call never started"
+
+    victim.cancel()
+    await asyncio.sleep(0.1)
+
+    follower = asyncio.create_task(run_transcription_in_thread(second, "b.mp4"))
+    await asyncio.sleep(0.1)
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await victim
+    await follower
+
+    assert not overlapped, "a transcription started while a cancelled one held the GPU"

@@ -22,6 +22,10 @@ _executor = ThreadPoolExecutor(max_workers=4)
 _transcription_lock: asyncio.Lock | None = None
 _transcription_lock_loop: asyncio.AbstractEventLoop | None = None
 
+# Everyone holding or waiting for the GPU, so a job can tell whether it is about
+# to queue. See run_transcription_in_thread.
+_gpu_contenders = 0
+
 
 def _gpu_lock() -> asyncio.Lock:
     global _transcription_lock, _transcription_lock_loop
@@ -56,17 +60,50 @@ async def run_transcription_in_thread(
     waiting rather than working - a distinction that is invisible from the
     outside, because both look like a long silence.
     """
-    lock = _gpu_lock()
+    global _gpu_contenders
 
-    # Reported before awaiting, and only when the GPU is genuinely taken. A job
-    # that never waits must not claim it did, or an idle GPU looks busy.
-    if lock.locked() and on_queued is not None:
-        await on_queued()
+    # Counting everyone in this region, rather than asking whether the lock is
+    # held, is what makes the notice exact. lock.locked() is a snapshot: between
+    # one holder releasing and the next waiter waking it reads free, so a job
+    # could skip the notice and then queue behind that waiter anyway - sitting
+    # silently while the page still showed the previous stage.
+    _gpu_contenders += 1
+    try:
+        # Anyone else here means we are about to wait for them. A job that does
+        # not wait must not claim it did, or an idle GPU looks busy.
+        if _gpu_contenders > 1 and on_queued is not None:
+            await on_queued()
 
-    async with lock:
-        if check_cancelled is not None:
-            check_cancelled()
-        if on_started is not None:
-            await on_started()
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(_executor, func, *args)
+        lock = _gpu_lock()
+        await lock.acquire()
+        handed_over = False
+        try:
+            if check_cancelled is not None:
+                check_cancelled()
+            if on_started is not None:
+                await on_started()
+
+            loop = asyncio.get_event_loop()
+
+            # Submitted to the executor directly, rather than through
+            # run_in_executor, to get the future that tracks the THREAD. The
+            # asyncio wrapper is marked cancelled the moment this task is,
+            # while the thread carries on regardless - so a release tied to it
+            # would free the GPU with Whisper still running on it.
+            #
+            # Nothing can interrupt a thread mid-Whisper, and once a task is
+            # cancelled every further await in it raises immediately, so it
+            # cannot wait the thread out either. Releasing from the thread's
+            # own completion is the only point that means what it says.
+            work = _executor.submit(func, *args)
+            work.add_done_callback(
+                lambda _: loop.call_soon_threadsafe(lock.release)
+            )
+            handed_over = True
+
+            return await asyncio.wrap_future(work)
+        finally:
+            if not handed_over:
+                lock.release()
+    finally:
+        _gpu_contenders -= 1
