@@ -1,3 +1,4 @@
+import time
 from typing import Any, Awaitable, Callable, Protocol
 
 
@@ -20,10 +21,22 @@ async def run_stages(
     ctx,
     *,
     check_cancelled: Callable[[], None] = _noop_cancel_check,
+    on_stage_finished: Callable[[str, float], Awaitable[None]] | None = None,
 ) -> None:
+    """Run each stage in turn, reporting how long each one took.
+
+    ``on_stage_finished`` fires whether the stage succeeded or raised, because a
+    job that failed is exactly when the timings are most worth having: they say
+    how far it got and where the time went.
+    """
     for stage in stages:
         check_cancelled()
-        await stage.run(ctx)
+        started = time.monotonic()
+        try:
+            await stage.run(ctx)
+        finally:
+            if on_stage_finished is not None:
+                await on_stage_finished(stage.name, time.monotonic() - started)
 
 
 class ProgressReporter:

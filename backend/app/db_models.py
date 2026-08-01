@@ -185,6 +185,10 @@ class JobRecord(Base):
     story_config: Mapped[str | None] = mapped_column(Text, nullable=True)
     title_prefix: Mapped[str | None] = mapped_column(String(200), nullable=True)
     shared_with_tenant: Mapped[bool] = mapped_column(Boolean, default=False)
+    # How long each pipeline stage took, as JSON {stage: seconds}. Written as
+    # stages finish rather than at the end, so a job that fails or is cancelled
+    # keeps the timings for what it did complete.
+    stage_timings: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

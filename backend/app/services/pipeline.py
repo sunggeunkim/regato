@@ -13,6 +13,7 @@ External surface (do not change without updating callers in routes/jobs.py):
 """
 
 import json
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -191,6 +192,7 @@ class PipelineContext:
     story_config: dict | None = None
     title_prefix: str | None = None
 
+    stage_timings: dict[str, float] = field(default_factory=dict)
     transcript: Transcript | None = None
     clip_sources: list[ClipSource] = field(default_factory=list)
 
@@ -769,7 +771,18 @@ async def run_pipeline(job_id: str, source: str, *, deps: PipelineDeps | None = 
             AnalyzeStage(),
             ProcessClipsStage(),
         ]
-        await run_stages(stages, ctx, check_cancelled=check_cancelled)
+        # Written as each stage finishes rather than at the end, so a job that
+        # fails or is cancelled still says how far it got and where the time
+        # went - which is when the timings are most worth having.
+        async def record_timing(stage_name: str, seconds: float) -> None:
+            ctx.stage_timings[stage_name] = round(seconds, 3)
+            await _save(deps, job_id, stage_timings=json.dumps(ctx.stage_timings))
+
+        await run_stages(
+            stages, ctx,
+            check_cancelled=check_cancelled,
+            on_stage_finished=record_timing,
+        )
 
         await _save(
             deps,
