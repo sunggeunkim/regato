@@ -602,6 +602,43 @@ async def trim_clip_endpoint(
     }
 
 
+def _gather_words_in_segments(raw_words: list[dict], segments: list[tuple[float, float]]) -> list[Word]:
+    """Collect the words falling inside each segment, in segment order.
+
+    A clip is only the footage inside its segments, so a word between them is
+    dialogue the viewer never hears. Filtering against the hull instead would
+    keep all of it.
+    """
+    gathered: list[Word] = []
+    for seg_start, seg_end in segments:
+        for w in raw_words:
+            if w["end"] > seg_start and w["start"] < seg_end:
+                gathered.append(Word(text=w["text"], start=w["start"], end=w["end"]))
+    return gathered
+
+
+def _rebase_to_clip_timeline(words: list[Word], segments: list[tuple[float, float]]) -> list[Word]:
+    """Map source-video times onto the rendered clip's own timeline.
+
+    The rendered clip has the gaps removed, so a word is offset by the total
+    duration of the segments that play before its own. Subtracting the hull
+    start instead leaves every word after the first gap late by the removed
+    time, and the drift compounds with each gap.
+    """
+    rebased: list[Word] = []
+    elapsed = 0.0
+    for seg_start, seg_end in segments:
+        for w in words:
+            if w.end > seg_start and w.start < seg_end:
+                rebased.append(Word(
+                    text=w.text,
+                    start=w.start - seg_start + elapsed,
+                    end=w.end - seg_start + elapsed,
+                ))
+        elapsed += seg_end - seg_start
+    return rebased
+
+
 def _load_clip_transcript_words(job_id: str, clip: ClipRecord) -> list[Word]:
     """Load transcript words for a clip, checking for clip-specific override first.
 
@@ -626,10 +663,11 @@ def _load_clip_transcript_words(job_id: str, clip: ClipRecord) -> list[Word]:
             # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
             clip_transcript_data = json.loads(clip_transcript_path.read_text())
             all_words = clip_transcript_data.get("words", [])
-            # Filter to clip boundaries (editor saves ±30s context words)
-            words = [w for w in all_words if w["end"] > start_time and w["start"] < end_time]
+            # The editor saves context words either side of the clip, and a
+            # multi-segment clip also has gaps in the middle - both are dropped.
+            words = _gather_words_in_segments(all_words, clip.resolved_segments)
             logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(words)} words (filtered from {len(all_words)})")
-            return [Word(text=w["text"], start=w["start"], end=w["end"]) for w in words]
+            return words
 
     # Fall back to original transcript
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
@@ -639,14 +677,12 @@ def _load_clip_transcript_words(job_id: str, clip: ClipRecord) -> list[Word]:
         return []
 
     transcript_data = json.loads(transcript_path.read_text())
-    clip_words = []
-    for seg in transcript_data.get("segments", []):
-        for w in seg.get("words", []):
-            # Include word if it overlaps with the clip's time range
-            if w["end"] > start_time and w["start"] < end_time:
-                clip_words.append(Word(text=w["text"], start=w["start"], end=w["end"]))
-
-    return clip_words
+    raw_words = [
+        w
+        for seg in transcript_data.get("segments", [])
+        for w in seg.get("words", [])
+    ]
+    return _gather_words_in_segments(raw_words, clip.resolved_segments)
 
 
 @router.get("/clips/{clip_id}/transcript")
@@ -1219,10 +1255,7 @@ async def generate_captioned_edit(
     # Captions burn onto the cropped video, which starts at 0:00, so the burn-in
     # needs clip-relative timestamps. `words` stays absolute - that is the timebase
     # every persisted transcript uses.
-    relative_words = [
-        Word(text=w.text, start=w.start - clip.start_time, end=w.end - clip.start_time)
-        for w in words
-    ]
+    relative_words = _rebase_to_clip_timeline(words, clip.resolved_segments)
 
     # Load caption style (clip-specific or job default)
     clip_style_path = clips_dir / f"{clip_name}_caption_style.json"
@@ -1639,37 +1672,13 @@ async def download_clip_subtitle(
     if format not in ["srt", "vtt"]:
         raise HTTPException(status_code=400, detail="Format must be 'srt' or 'vtt'")
 
-    # Load transcript words for this clip
-    clip_name = clip.resolved_artifact_name
-    job_id = clip.job_id
-
-    # Try clip-specific transcript first
-    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
-    clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-
-    if clip_transcript_path.exists():
-        # Use clip-specific edited transcript
-        clip_transcript_data = json.loads(clip_transcript_path.read_text())
-        words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in clip_transcript_data.get("words", [])]
-    else:
-        # Fall back to original transcript
-        transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-        get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
-
-        if not transcript_path.exists():
-            raise HTTPException(status_code=404, detail="Transcript not found")
-
-        transcript_data = json.loads(transcript_path.read_text())
-        all_words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in transcript_data.get("words", [])]
-
-        # Filter words within clip time range
-        words = [w for w in all_words if clip.start_time <= w.start <= clip.end_time]
-
-        # Adjust timestamps to be relative to clip start
-        words = [
-            Word(text=w.text, start=w.start - clip.start_time, end=w.end - clip.start_time)
-            for w in words
-        ]
+    # Subtitles play against the rendered clip, so the words are gathered per
+    # segment and rebased onto that timeline. This shares the same loader every
+    # other consumer uses rather than reading the transcript its own way.
+    words = _rebase_to_clip_timeline(
+        _load_clip_transcript_words(clip.job_id, clip),
+        clip.resolved_segments,
+    )
 
     if not words:
         raise HTTPException(status_code=404, detail="No transcript available for this clip")
