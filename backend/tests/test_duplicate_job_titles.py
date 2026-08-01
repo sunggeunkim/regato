@@ -93,6 +93,26 @@ async def test_an_explicit_title_is_still_respected(user_client, db):
 
 
 @pytest.mark.asyncio
+async def test_a_copy_of_a_still_unnamed_job_is_left_for_the_pipeline(user_client, db):
+    """A YouTube job has no name until the download stage reads it from the
+    video. Re-submitting the URL before that happens must not freeze a
+    made-up name onto the copy: with nothing to copy from, the job is left
+    unnamed so the pipeline names it the same way it names a first submission.
+    """
+    project_id = await _project(user_client)
+    first = await _create(user_client, project_id, URL, prefix="Round2")
+    assert await _title(db, first["job_id"]) is None
+
+    second = await _create(user_client, project_id, URL, prefix="Round2")
+
+    assert await _title(db, second["job_id"]) is None
+    stored = await db.get(JobRecord, second["job_id"])
+    assert stored.title_prefix == "Round2", (
+        "the request's own prefix must survive so the pipeline can use it"
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_different_url_is_not_treated_as_a_copy(user_client, db):
     project_id = await _project(user_client)
     await _create(user_client, project_id, URL, title="Sermon")

@@ -5,7 +5,7 @@ import shutil
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, Form
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -260,26 +260,41 @@ async def create_job_endpoint(
 
         # Naming a re-submission of a URL already seen.
         if not title:
-            existing_jobs_result = await db.execute(
-                select(JobRecord)
-                .where(JobRecord.source_url == youtube_url)
-                .where(JobRecord.user_id == user.id)
-                .order_by(JobRecord.created_at.asc())
+            is_prior_submission = (JobRecord.source_url == youtube_url) & (
+                JobRecord.user_id == user.id
             )
-            existing_jobs = existing_jobs_result.scalars().all()
+            copy_count = (
+                await db.execute(
+                    select(func.count())
+                    .select_from(JobRecord)
+                    .where(is_prior_submission)
+                )
+            ).scalar_one()
 
-            if existing_jobs:
+            if copy_count:
                 # Build from the ORIGINAL job, not the most recent one. Taking
                 # the newest would wrap the previous copy's name, so every
                 # re-submission would grow the title by another marker.
-                base_title = _strip_copy_marker(existing_jobs[0].title or "Untitled")
+                original_title = (
+                    await db.execute(
+                        select(JobRecord.title)
+                        .where(is_prior_submission)
+                        .order_by(JobRecord.created_at.asc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
 
-                copy_count = len(existing_jobs)
-                marker = "Copy" if copy_count == 1 else f"Copy {copy_count}"
-                # The marker goes in front of the whole name, prefix included,
-                # so the prefix must not be applied again below.
-                title = f"{marker} - {base_title}"
-                title_prefix = None
+                # A YouTube job has no title until the download stage reads it
+                # from the video. If the original is still unnamed there is
+                # nothing to copy, so leave this job unnamed too and let the
+                # pipeline name it the way it names a first submission.
+                if original_title:
+                    base_title = _strip_copy_marker(original_title)
+                    marker = "Copy" if copy_count == 1 else f"Copy {copy_count}"
+                    # The marker goes in front of the whole name, prefix
+                    # included, so the prefix must not be applied again below.
+                    title = f"{marker} - {base_title}"
+                    title_prefix = None
     else:
         source_type = "upload"
         source_url = None
