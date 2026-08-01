@@ -125,6 +125,52 @@ async def test_a_single_segment_clip_is_unchanged(user_client, db):
 
 
 @pytest.mark.asyncio
+async def test_a_word_overhanging_the_first_segment_never_gets_a_negative_time(
+    user_client, db
+):
+    """Only the part of a word inside the segment is played. A word that starts
+    just before the clip does would otherwise rebase to a negative time, which
+    SRT formats as a nonsense cue like -1:59:59,500."""
+    await _setup(
+        db, job_id="sx-job-6", clip_id="sx-clip-6",
+        segments=[(10.0, 20.0), (50.0, 60.0)],
+        hull=(10.0, 60.0),
+        words=_words(
+            ("straddler", 9.5, 10.3),
+            ("later", 51.0, 52.0),
+        ),
+    )
+
+    res = await user_client.get("/api/clips/sx-clip-6/subtitle?format=srt")
+    assert res.status_code == 200
+    body = res.text
+
+    assert "straddler" in body
+    assert "-" not in body.split("-->")[0], f"negative timestamp in {body!r}"
+    assert "1:59:59" not in body
+    # Trimmed to the segment, the word opens the clip at 0:00.
+    assert body.startswith("1\n00:00:00,000 --> ")
+
+
+@pytest.mark.asyncio
+async def test_a_word_spanning_two_touching_segments_appears_once(user_client, db):
+    """Segments are allowed to touch, and a word across that seam overlaps both.
+    The viewer hears it once, so it must be subtitled once."""
+    await _setup(
+        db, job_id="sx-job-7", clip_id="sx-clip-7",
+        segments=[(10.0, 20.0), (20.0, 30.0)],
+        hull=(10.0, 30.0),
+        words=_words(("seam", 19.5, 20.5)),
+    )
+
+    res = await user_client.get("/api/clips/sx-clip-7/subtitle?format=srt")
+    assert res.status_code == 200
+    body = res.text
+
+    assert body.count("seam") == 1, f"seam word duplicated in {body!r}"
+
+
+@pytest.mark.asyncio
 async def test_the_clip_transcript_view_also_excludes_gap_dialogue(user_client, db):
     """The editor reads the same words; it must not offer the user text that is
     not in their clip."""

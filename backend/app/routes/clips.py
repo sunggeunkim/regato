@@ -602,19 +602,37 @@ async def trim_clip_endpoint(
     }
 
 
+def _assign_words_to_segments(
+    words: list[Word], segments: list[tuple[float, float]]
+) -> list[tuple[int, Word]]:
+    """Pair each word with the one segment it belongs to, in segment order.
+
+    Segments are allowed to touch, so a word spanning the seam overlaps two of
+    them. It is only heard once, so it belongs to the first segment it overlaps
+    and is skipped by every later one.
+    """
+    assigned: list[tuple[int, Word]] = []
+    claimed: set[int] = set()
+    for seg_index, (seg_start, seg_end) in enumerate(segments):
+        for word_index, w in enumerate(words):
+            if word_index in claimed:
+                continue
+            if w.end > seg_start and w.start < seg_end:
+                claimed.add(word_index)
+                assigned.append((seg_index, w))
+    return assigned
+
+
 def _gather_words_in_segments(raw_words: list[dict], segments: list[tuple[float, float]]) -> list[Word]:
     """Collect the words falling inside each segment, in segment order.
 
     A clip is only the footage inside its segments, so a word between them is
     dialogue the viewer never hears. Filtering against the hull instead would
-    keep all of it.
+    keep all of it. Times stay absolute - that is the timebase every persisted
+    transcript uses.
     """
-    gathered: list[Word] = []
-    for seg_start, seg_end in segments:
-        for w in raw_words:
-            if w["end"] > seg_start and w["start"] < seg_end:
-                gathered.append(Word(text=w["text"], start=w["start"], end=w["end"]))
-    return gathered
+    words = [Word(text=w["text"], start=w["start"], end=w["end"]) for w in raw_words]
+    return [w for _, w in _assign_words_to_segments(words, segments)]
 
 
 def _rebase_to_clip_timeline(words: list[Word], segments: list[tuple[float, float]]) -> list[Word]:
@@ -624,18 +642,27 @@ def _rebase_to_clip_timeline(words: list[Word], segments: list[tuple[float, floa
     duration of the segments that play before its own. Subtracting the hull
     start instead leaves every word after the first gap late by the removed
     time, and the drift compounds with each gap.
+
+    A word can start before its segment or run past the end of it, and only the
+    part inside the segment is played, so each word is trimmed to its segment
+    first. Without that a word overhanging the first segment's start lands at a
+    negative time, which is not a subtitle timestamp anything can render.
     """
-    rebased: list[Word] = []
+    offsets: list[float] = []
     elapsed = 0.0
     for seg_start, seg_end in segments:
-        for w in words:
-            if w.end > seg_start and w.start < seg_end:
-                rebased.append(Word(
-                    text=w.text,
-                    start=w.start - seg_start + elapsed,
-                    end=w.end - seg_start + elapsed,
-                ))
+        offsets.append(elapsed - seg_start)
         elapsed += seg_end - seg_start
+
+    rebased: list[Word] = []
+    for seg_index, w in _assign_words_to_segments(words, segments):
+        seg_start, seg_end = segments[seg_index]
+        offset = offsets[seg_index]
+        rebased.append(Word(
+            text=w.text,
+            start=max(w.start, seg_start) + offset,
+            end=min(w.end, seg_end) + offset,
+        ))
     return rebased
 
 
@@ -646,7 +673,6 @@ def _load_clip_transcript_words(job_id: str, clip: ClipRecord) -> list[Word]:
     the editor writes it under. Overrides saved before the name was recorded
     live under the index-derived name, so that is tried as a fallback.
     """
-    start_time, end_time = clip.start_time, clip.end_time
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     candidate_names = [clip.resolved_artifact_name]
