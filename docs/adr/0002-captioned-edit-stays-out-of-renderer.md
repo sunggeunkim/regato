@@ -41,7 +41,7 @@ the deepening #34 set out to achieve.
 ## Consequences
 
 - `generate-captioned-edit` keeps its current shape: download cropped →
-  `captioner.burn_captions` (only when the request asks for it) → copy clean →
+  `captioner.burn_captions` (when enabled; default: `true`) → copy clean →
   version bookkeeping.
 - The rendering module's interface stays focused on render-from-source-and-export.
 - A future architecture review should not re-suggest this migration.
