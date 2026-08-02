@@ -34,8 +34,12 @@ export default function WordTrack({
         );
       }
 
-      // Find if this word is the current one (under playhead)
-      const isCurrent = activeWordIdx === currentWordIndex;
+      // Find if this word is the current one (under playhead). A word outside
+      // the clip has no active index, and there is no current word while the
+      // playhead sits in a silence - both are -1, so comparing them alone would
+      // light up every word on the track at once, every time the video plays
+      // through a pause.
+      const isCurrent = activeWordIdx >= 0 && activeWordIdx === currentWordIndex;
 
       // Check if word is edited
       const isEdited = allWords && Array.from(editedWordIndices).some(editedIdx => {

@@ -1,9 +1,9 @@
 """Splitting a clip that is made of several segments.
 
-Split takes a point in time and produces two clips. When the clip is a single
-range that is obvious. When it is several ranges the segments have to be
-partitioned between the halves, and a split point that lands in a gap is not a
-point in the clip at all.
+Split takes a position on the rendered clip - where the playhead sits in the
+video the user is watching - and produces two clips. When the clip is a single
+range that is the same thing as a source time. When it is several ranges the
+segments have to be partitioned between the halves.
 
 Split also renders each half, and it has been naming those renders from an
 integer index rather than from the clip's own recorded name - so splitting a
@@ -110,7 +110,7 @@ async def test_splitting_at_a_segment_boundary_partitions_the_segments(user_clie
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sps-clip-1/split", json={"split_time": 50.0}
+            "/api/clips/sps-clip-1/split", json={"clip_offset": 10.0}
         )
         assert res.status_code == 200, res.text
     finally:
@@ -133,7 +133,7 @@ async def test_splitting_inside_a_segment_divides_that_segment(user_client, db):
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sps-clip-2/split", json={"split_time": 55.0}
+            "/api/clips/sps-clip-2/split", json={"clip_offset": 15.0}
         )
         assert res.status_code == 200, res.text
     finally:
@@ -147,9 +147,10 @@ async def test_splitting_inside_a_segment_divides_that_segment(user_client, db):
 
 
 @pytest.mark.asyncio
-async def test_splitting_in_a_gap_is_rejected(user_client, db):
-    """A point between segments is not a point in the clip, so there is no
-    sensible place to cut."""
+async def test_a_source_time_is_no_longer_accepted(user_client, db):
+    """Source time is exactly the form that could name a moment the clip does
+    not contain, such as the gap between 20 and 50 here. An old caller sending
+    one is told what replaced it rather than having it silently misread."""
     await _setup(
         db, job_id="sps-job-3", clip_id="sps-clip-3",
         segments=[(10.0, 20.0), (50.0, 60.0)],
@@ -159,7 +160,9 @@ async def test_splitting_in_a_gap_is_rejected(user_client, db):
         "/api/clips/sps-clip-3/split", json={"split_time": 35.0}
     )
     assert res.status_code == 400
-    assert "gap" in res.json()["detail"].lower()
+    assert "clip_offset" in res.json()["detail"]
+
+    assert len(await _clips(user_client, "sps-job-3")) == 1
 
 
 @pytest.mark.asyncio
@@ -177,7 +180,7 @@ async def test_splitting_a_story_clip_renders_the_original_half_under_its_own_na
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sps-clip-4/split", json={"split_time": 25.0}
+            "/api/clips/sps-clip-4/split", json={"clip_offset": 15.0}
         )
         assert res.status_code == 200, res.text
     finally:
@@ -201,7 +204,7 @@ async def test_both_halves_record_the_name_they_were_rendered_under(user_client,
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sps-clip-5/split", json={"split_time": 25.0}
+            "/api/clips/sps-clip-5/split", json={"clip_offset": 15.0}
         )
         assert res.status_code == 200
     finally:
@@ -220,27 +223,68 @@ async def test_both_halves_record_the_name_they_were_rendered_under(user_client,
 
 
 @pytest.mark.asyncio
-async def test_a_half_left_with_less_than_a_second_of_footage_is_rejected(user_client, db):
-    """The hull says the first half is 50 seconds long; the footage says 0.3.
+async def test_the_bounds_are_measured_on_footage_kept_not_on_the_span(user_client, db):
+    """This clip spans 110 seconds of video and keeps 60.3 of them.
 
-    Once the halves get partitioned segments rather than the whole span, a
-    guard against the hull stops meaning anything, so the minimum has to be
-    measured on what each half actually keeps - the same rule trim applies.
+    Both ends prove the same thing. A cut 0.6 seconds in is 0.6 seconds of
+    footage however far apart the pieces sit, so it is refused. A cut 59.8 in
+    is a third of the way across the span but 0.5 from the end of what plays,
+    so it is refused too - measuring against the span would have allowed it.
     """
     await _setup(
         db, job_id="sps-job-7", clip_id="sps-clip-7",
         segments=[(10.0, 10.3), (60.0, 120.0)],
     )
 
-    res = await user_client.post(
-        "/api/clips/sps-clip-7/split", json={"split_time": 60.0}
+    near_start = await user_client.post(
+        "/api/clips/sps-clip-7/split", json={"clip_offset": 0.6}
     )
-    assert res.status_code == 400, res.text
-    detail = res.json()["detail"]
-    assert "first half" in detail
-    assert "1 second" in detail
+    assert near_start.status_code == 400, near_start.text
+    assert "after the start of the clip" in near_start.json()["detail"]
+
+    near_end = await user_client.post(
+        "/api/clips/sps-clip-7/split", json={"clip_offset": 59.8}
+    )
+    assert near_end.status_code == 400, near_end.text
+    assert "before the end of the clip" in near_end.json()["detail"]
 
     assert len(await _clips(user_client, "sps-job-7")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offset,expected",
+    [
+        ('"halfway"', "must be a number"),
+        ("NaN", "must be a finite number"),
+        ("Infinity", "must be a finite number"),
+        ("-Infinity", "must be a finite number"),
+    ],
+)
+async def test_an_offset_that_is_not_a_real_number_is_refused(
+    user_client, db, offset, expected
+):
+    """Said plainly, rather than as a 500 or as arithmetic on nonsense.
+
+    A word where a number belongs used to reach float() and come back as a 500.
+    NaN converts fine and slips past both bounds, because every comparison
+    against it is false, and was only caught after the partition by the
+    minimum-duration rule - which reported a half that "would keep only nan
+    seconds", describing the arithmetic rather than the mistake.
+    """
+    await _setup(
+        db, job_id="sps-job-9", clip_id="sps-clip-9", segments=[(10.0, 40.0)],
+    )
+
+    res = await user_client.post(
+        "/api/clips/sps-clip-9/split",
+        content=f'{{"clip_offset": {offset}}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 400, res.text
+    assert expected in res.json()["detail"]
+
+    assert len(await _clips(user_client, "sps-job-9")) == 1
 
 
 @pytest.mark.asyncio
@@ -252,7 +296,7 @@ async def test_splitting_a_single_segment_clip_is_unchanged(user_client, db):
     patchers = _apply_patches()
     try:
         res = await user_client.post(
-            "/api/clips/sps-clip-6/split", json={"split_time": 25.0}
+            "/api/clips/sps-clip-6/split", json={"clip_offset": 15.0}
         )
         assert res.status_code == 200
     finally:
@@ -266,20 +310,28 @@ async def test_splitting_a_single_segment_clip_is_unchanged(user_client, db):
 
 
 @pytest.mark.asyncio
-async def test_splitting_a_non_chronological_clip_is_refused(user_client, db):
-    """A clip may open on a later moment than it closes on. There is no answer
-    to "split it at 15 seconds" for such a clip: that instant is before one
-    segment and after the other, so the user gets told why instead of an
-    arbitrary partition."""
+async def test_splitting_a_non_chronological_clip_cuts_where_the_viewer_is(user_client, db):
+    """A clip may open on a later moment than it closes on, and that is still
+    splittable: the viewer's playhead runs 0 to the clip's duration and every
+    position on it belongs to exactly one segment.
+
+    Here the clip plays 90-100 first and 10-20 second. Fifteen seconds in, the
+    viewer is five seconds into the second piece, at source time 15.
+    """
     await _setup(
         db, job_id="sps-job-8", clip_id="sps-clip-8",
         segments=[(90.0, 100.0), (10.0, 20.0)],
     )
 
-    res = await user_client.post(
-        "/api/clips/sps-clip-8/split", json={"split_time": 15.0}
-    )
-    assert res.status_code == 400, res.text
-    assert "chronological" in res.json()["detail"]
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/sps-clip-8/split", json={"clip_offset": 15.0}
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
 
-    assert len(await _clips(user_client, "sps-job-8")) == 1
+    first, second = await _clips(user_client, "sps-job-8")
+    assert [(s["start"], s["end"]) for s in first["segments"]] == [(90.0, 100.0), (10.0, 15.0)]
+    assert [(s["start"], s["end"]) for s in second["segments"]] == [(15.0, 20.0)]
