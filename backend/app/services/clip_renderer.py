@@ -170,6 +170,32 @@ async def export_video(
     return exports
 
 
+def _clear_previous_intermediates(clips_dir: Path, name: str) -> None:
+    """Remove the working files a previous render of this clip left behind.
+
+    A render is free to write fewer segment files than the one before it, and
+    whatever the earlier render left is not part of this clip any more. Leaving
+    those files is how a later step ends up reading a video of a shape the clip
+    no longer has, which fails as wrong output rather than as an error.
+
+    The clip's finished files are left alone: the per-platform exports, the saved
+    versions and the preview are all rewritten by this render or belong to the
+    user, and deleting them up front would take them away for the whole time the
+    render runs - and for good if it fails.
+    """
+    if not clips_dir.exists():
+        return
+    doomed = [
+        clips_dir / f"{name}_raw.mp4",
+        clips_dir / f"{name}_merged.mp4",
+        clips_dir / f"{name}_mixed.mp4",
+        clips_dir / f"{name}_overlaid.mp4",
+        *clips_dir.glob(f"{name}_seg[0-9][0-9]_*.mp4"),
+    ]
+    for path in doomed:
+        path.unlink(missing_ok=True)
+
+
 async def render_clip(
     deps: RenderDeps, request: RenderRequest, *, on_step: OnStep | None = None
 ) -> RenderResult:
@@ -182,6 +208,7 @@ async def render_clip(
     """
     step = on_step or _noop
     multi_segment = len(request.segments) > 1
+    _clear_previous_intermediates(request.clips_dir, request.name)
 
     # Step A: extract + crop + optional caption, per segment
     segment_outputs: list[Path] = []

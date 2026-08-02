@@ -172,6 +172,34 @@ async def test_render_caption_disabled_skips_caption(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_re_render_clears_the_previous_render_intermediates(tmp_path):
+    """A clip re-rendered into fewer segments must not leave the extra ones
+    behind. A leftover from a shape the clip no longer has is only ever a thing
+    for some later step to mistake for part of this clip."""
+    svc = _FakeFfmpeg("svc")
+    # What a previous three-segment render of this clip left in the directory.
+    for seg in ("seg00", "seg01", "seg02"):
+        for kind in ("raw", "cropped", "captioned"):
+            (tmp_path / f"clip_001_{seg}_{kind}.mp4").write_bytes(b"old")
+    (tmp_path / "clip_001_merged.mp4").write_bytes(b"old")
+    # A version a user saved from that render, and another clip's files.
+    (tmp_path / "clip_001_captioned_my_cut.mp4").write_bytes(b"keep")
+    (tmp_path / "clip_002_seg02_cropped.mp4").write_bytes(b"keep")
+
+    await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)]),
+    )
+
+    assert not (tmp_path / "clip_001_seg02_cropped.mp4").exists()
+    assert not (tmp_path / "clip_001_seg02_raw.mp4").exists()
+    assert not (tmp_path / "clip_001_seg02_captioned.mp4").exists()
+    assert (tmp_path / "clip_001_seg01_cropped.mp4").read_bytes() == b"svc"
+    assert (tmp_path / "clip_001_captioned_my_cut.mp4").read_bytes() == b"keep"
+    assert (tmp_path / "clip_002_seg02_cropped.mp4").read_bytes() == b"keep"
+
+
+@pytest.mark.asyncio
 async def test_render_emits_steps(tmp_path):
     svc = _FakeFfmpeg("svc")
     steps = []
