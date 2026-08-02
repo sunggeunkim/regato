@@ -230,6 +230,8 @@ A version entry looks like this:
 
 - `name` is what the user typed.
   It must be unique within the clip.
+  It is also the identifier the read, activate and delete endpoints use, and the read and delete ones carry it in the URL path, so a name containing a character that does not survive a URL path - a slash above all - names a version that cannot be read back or deleted.
+  Nothing rejects such a name when it is saved.
 - The filename fields are bare names, not paths.
   Each names a file in the job's `clips` directory and, with `storage_keys.clip_export`, an object in storage.
 - `captioned_filename` is `null` when the version was saved without burning captions, and `caption_style_filename` is `null` when the clip had no caption style of its own at the time.
@@ -327,6 +329,16 @@ It is marked `"timebase": "absolute"` and carries the clip's current boundaries 
 It becomes the active version.
 The adoption happens once: the next call sees a non-empty list and does nothing.
 
+Two things about an adopted `Original` are worth knowing before relying on it.
+
+Its `clean_filename` is recorded whether or not the copy was made.
+When the cropped video is not available the entry still names a clean file, and nothing writes it, so the name points at a file that does not exist.
+A consumer building a URL from `clean_filename` has to be ready for that URL to 404.
+
+Its `captioned_filename` is the clip's canonical render, `{artifact_name}_captioned.mp4`, not a copy made for the version.
+Deleting the `Original` version therefore deletes the clip's own captioned render, because delete removes every file the entry names.
+Once that file is gone the clip cannot be adopted again either, since adoption is what its presence triggers.
+
 ### Read a version - `GET /api/clips/{clip_id}/version/{version_name}`
 
 Returns what the editor needs to restore a version: its words, its caption style and its boundaries.
@@ -351,14 +363,17 @@ An unknown version name is a 404.
 `boundaries` is always complete, with the fallbacks described above filled in.
 
 **Reading a version whose timebase is unrecorded.**
-Word times in the response are always absolute source times.
+A version marked `"timebase": "absolute"` is returned unchanged, so its word times are absolute source times.
 Versions written before the `timebase` field existed are not consistent: an edited version stored clip-relative times, while an adopted `Original` stored absolute ones, and nothing on disk distinguishes them.
 The endpoint works out which reading is right rather than guessing.
-Both readings were produced by keeping only the words inside the clip, so it first asks which of the two - the times as written, or the times shifted forward by the clip's start - lands inside the clip's boundaries, with a one-second tolerance at each edge.
+Both readings were produced by keeping only the words inside the clip, so it first asks which of the two - the times as written, or the times shifted forward by the clip's start - lands inside the clip's hull, with a one-second tolerance at each edge.
+The test is against the hull, `start_time` to `end_time`, not against the individual segments, so for a multi-segment clip a word sitting in a gap still counts as fitting.
 When exactly one fits, that is the answer.
 When both fit, which happens for a clip late enough in the video that the unshifted times also land inside it, it compares each reading against the word start times in the job transcript and takes the one that lines up with more real words.
 Editing only ever changed word text, never timings, so the matching reading is the correct one.
 When neither fits, and when the job transcript is unavailable, the file is returned as written.
+That last case is the one gap in the guarantee: an unmarked version whose stored times fit neither reading comes back exactly as stored, so a caller cannot assume every response is absolute.
+The response carries no timebase marker of its own, so there is nothing in it that says which case applied.
 
 ### Choose the active version - `POST /api/clips/{clip_id}/active-version`
 
