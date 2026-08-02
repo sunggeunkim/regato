@@ -46,6 +46,10 @@ Tests use **SQLite in-memory** (not PostgreSQL) via `aiosqlite`. The `conftest.p
 
 All async tests require `@pytest.mark.asyncio`.
 
+The same suite runs in CI, defined once in `.github/workflows/tests.yml`.
+It runs on every pull request, and `deploy.yml` calls it as a `test` job the build depends on, so a red suite stops the deploy before anything is built or shipped.
+The frontend job runs `npm run build` and `npm run test --if-present`, which is a no-op until a `test` script exists in `frontend/package.json`.
+
 A stub standing in for a real tool must demand what the real tool demands, or it passes on code the real tool would reject. Pipeline stage stubs assert that their input video exists, the way ffmpeg and Whisper do; see `tests/test_retry_uploaded_source.py`.
 
 ## Architecture
@@ -133,7 +137,7 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 
 ## Pull request reviews
 
-CodeRabbit reviews every pull request, alongside the `claude-review` check and the no-mistakes gate.
+CodeRabbit reviews every pull request, alongside the `claude-review` check, the `Tests` workflow and the no-mistakes gate.
 
 Address every review comment before merging, and reply to each one saying what was done.
 A reply is not optional even when the finding is declined: say why, so the reasoning lives on the pull request rather than in a chat log nobody will find later.
