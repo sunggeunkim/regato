@@ -1630,19 +1630,21 @@ async def list_clip_versions(
             original_clean_filename = f"{clip_name}_clean_original.mp4"
             original_clean_path = clips_dir / original_clean_filename
             edit_base_filename = clip.resolved_edit_base_filename
+            clean_written = False
             if edit_base_filename:
                 cropped_path = clips_dir / edit_base_filename
                 get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
                 if cropped_path.exists():
                     shutil.copy(cropped_path, original_clean_path)
                     get_storage_backend().upload(original_clean_path, storage_keys.clip_export(job_id, original_clean_filename))
+                    clean_written = True
 
             # Create version entry for original
             original_version = {
                 "name": "Original",
                 "created_at": created_at,
                 "captioned_filename": f"{clip_name}_captioned.mp4",
-                "clean_filename": original_clean_filename,
+                "clean_filename": original_clean_filename if clean_written else None,
                 "transcript_filename": transcript_filename,
                 "caption_style_filename": style_filename,
                 "timebase": "absolute",

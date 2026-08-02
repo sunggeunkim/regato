@@ -429,3 +429,37 @@ async def test_merging_a_legacy_multi_segment_clip_ignores_a_stale_render(
     await real_run(**captured)
 
     assert merged_from == [b"first-clip-video", b"second-clip-extracted"]
+
+
+@pytest.mark.asyncio
+async def test_the_adopted_original_version_never_names_a_clean_file_it_did_not_write(
+    user_client, db
+):
+    """The migration adopts a clip's first render as a version called "Original".
+
+    It copies the clip's uncaptioned video to stand as that version's clean
+    file, but it can only do that for a clip that recorded which file its render
+    wrote. A clip from before that was recorded has a preview and no recorded
+    base, so no copy happens - and a version naming a file nobody created is the
+    same silent artefact this module exists to prevent. A caller downloading it
+    gets a missing file rather than an error.
+    """
+    clips_dir = await _seed_clip(
+        db, job_id="ce-job-orig", clip_id="ce-clip-orig",
+        segments=[(10.0, 20.0), (30.0, 40.0)],
+        edit_base_filename=None,  # rendered before the clip recorded its base
+    )
+    # A preview exists, so the migration runs. Its uncaptioned video does not.
+    (clips_dir / "clip_001_captioned.mp4").write_bytes(b"the-preview")
+
+    res = await user_client.get("/api/clips/ce-clip-orig/versions")
+    assert res.status_code == 200, res.text
+
+    original = next(
+        v for v in res.json()["versions"] if v["name"] == "Original"
+    )
+    named = original["clean_filename"]
+    assert named is None, (
+        f"the version names {named!r} as its clean file, but nothing wrote it"
+    )
+    assert list(clips_dir.glob("*_clean_original.mp4")) == []
