@@ -23,6 +23,7 @@ from app.services.pipeline import (
     release_pipeline,
     request_cancel,
 )
+from app.services.source_cache import SourceDigest, source_key_for_url
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
 
@@ -290,6 +291,7 @@ async def create_job_endpoint(
         source_type = "youtube"
         source_url = youtube_url
         source_filename = None
+        source_key = source_key_for_url(youtube_url)
         source = youtube_url
 
         # Naming a re-submission of a URL already seen.
@@ -342,12 +344,19 @@ async def create_job_endpoint(
         MAX_UPLOAD_BYTES = settings.upload_max_size_mb * 1024 * 1024
         total_written = 0
         CHUNK_SIZE = 1024 * 1024  # 1 MB chunks
+        # Which video this is, worked out from the bytes on their way past. An
+        # upload has no URL to name it by, so the content is the only identity
+        # it has - and this is the one moment the whole file goes through our
+        # hands. Hashing it later would mean reading gigabytes back off disk on
+        # every run and every retry.
+        digest = SourceDigest()
 
         with open(video_path, "wb") as f:
             while True:
                 chunk = await file.read(CHUNK_SIZE)
                 if not chunk:
                     break
+                digest.update(chunk)
                 total_written += len(chunk)
                 if total_written > MAX_UPLOAD_BYTES:
                     # Clean up partial file
@@ -358,6 +367,7 @@ async def create_job_endpoint(
                     )
                 f.write(chunk)
 
+        source_key = digest.key()
         get_storage_backend().upload(video_path, storage_keys.job_source(job_id))
         source = str(video_path)
 
@@ -376,6 +386,7 @@ async def create_job_endpoint(
         project_id=project_id,
         source_url=source_url,
         source_filename=source_filename,
+        source_key=source_key,
         title=title,
         platforms=platforms,
         mode=mode,
@@ -703,6 +714,12 @@ async def retry_job_with_prompt(
         project_id=job.project_id,
         source_url=job.source_url,
         source_filename=job.source_filename,
+        # Same video, so the same key - inherited rather than recomputed,
+        # because for an upload the bytes are the only evidence and re-reading
+        # them would mean another pass over gigabytes. A job made before keys
+        # were recorded has none to inherit; when its source is a link the key
+        # is still there for the reading, so this run picks one up.
+        source_key=job.source_key or source_key_for_url(job.source_url),
         title=new_title,
         platforms=job.platforms,
         mode=job.mode,
@@ -1089,6 +1106,7 @@ async def batch_create_jobs(
             source_type="youtube",
             project_id=project_id,
             source_url=url,
+            source_key=source_key_for_url(url),
         )
         job_ids.append(job_id)
 
@@ -1150,6 +1168,7 @@ async def ab_test_create(
             source_type="youtube",
             project_id=project_id,
             source_url=source,
+            source_key=source_key_for_url(source),
             prompt_version_id=pv_id,
         )
         job_ids.append(job_id)

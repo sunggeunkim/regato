@@ -1,0 +1,59 @@
+# ADR 0004 - a source key names the video behind a job
+
+## Status
+
+Accepted
+
+## Context
+
+A job knows how it was submitted - a URL or an uploaded file - but not *which video* it is about.
+Those are different questions, and only the second one is useful for avoiding repeated work.
+
+Nothing in the system can currently answer "have we already done this for this video".
+Transcription, the most expensive step and the one contending for a single shared GPU, is skipped only when the *same job id* runs again.
+Submitting the same link twice, retrying with a different prompt, running a batch, or setting up an A/B test all mint new job ids and transcribe identical audio from scratch.
+The same is true of the source video itself: each of those downloads and stores its own copy.
+
+Both of those fixes need one agreed answer to "is this the same video", and neither can be built until a job records it.
+
+## Decision
+
+Every job records a `source_key`: a short string naming the video, in one of two forms.
+
+**A YouTube link is keyed on its video id: `youtube:{video_id}`.**
+The id is the only part of a link that says which video it is.
+Everything else says how the link was copied: a `t=` timestamp, a `list=` playlist, YouTube's own `si=` share tracking, `www` or `m` or `music`, `youtu.be` instead of `youtube.com`, `/shorts/` or `/embed/` or `/live/` instead of `/watch`.
+All of those normalize away, so every way of writing a link to one video produces one key.
+The id itself is taken exactly as written, because YouTube ids are case sensitive and lowercasing them would merge unrelated videos.
+
+**An uploaded file is keyed on its bytes: `sha256:{hex}`.**
+An upload has no name of its own that means anything - two people can upload the same recording under different filenames, and one person can upload two different recordings under the same one.
+The content is the only honest identity it has.
+The digest is computed inside the streaming loop that already writes the upload to disk in 1 MB chunks, so hashing rides along on bytes that are in hand.
+Hashing it later would mean reading multi-gigabyte files back off disk on every run and every retry, which would cost more than the work being saved.
+
+**A source we cannot identify has no key.**
+A link on a host we have no id scheme for gets `NULL` rather than a borrowed `youtube:` key, because a made-up key is worse than no key: it lets two unrelated videos collide on one identity.
+
+**Jobs created before this column existed read as `NULL`, and there is no backfill.**
+`NULL` means "unknown video", and its rule is simple enough that nothing downstream needs to branch on it: a job with no key takes part in nothing keyed on the video, and otherwise runs exactly like any other job.
+A backfill could only guess, and guessing wrong here means one job silently reusing another job's video.
+
+**Retrying with a new prompt inherits the original job's key rather than recomputing it.**
+A retry is a fresh run over the same video, so it is about the same video by definition.
+Inheriting also matters for uploads, where the bytes are the only evidence and re-reading them is exactly what we refuse to do.
+A job predating the column has nothing to inherit; when its source is a link, the key is read from the URL, so old jobs pick one up on their next retry.
+
+## Consequences
+
+- `JobRecord.source_key` is nullable and indexed, because the question asked of it is "which other jobs share this key", asked across the whole table.
+- Every path that creates a job record sets it: plain creation from a link or an upload, retry-with-prompt, batch creation, and A/B test creation.
+  Each has a test, because a path that forgets produces a job that quietly takes part in nothing, with no error to notice.
+  Plain retry is not one of them: it re-runs the same job id in place, so there is no new record and nothing to propagate.
+- Identity lives in `backend/app/services/source_cache.py`, which is where the reuse rules built on top of it will go.
+- Two YouTube jobs share a key if and only if they name the same video id.
+  Two uploads share a key if and only if their files are byte identical - a re-encode, a trim, or a different container is a different video as far as this is concerned, which is the conservative direction: it costs a cache miss, never a wrong hit.
+- A YouTube job and an upload of that same video do not share a key.
+  Recognising that would mean fetching and hashing the YouTube video before knowing whether it was worth it.
+- `routes/clips.py` uses `source_key` as a local variable name for an *object storage key*.
+  That is a different concept that happens to share a name; the two must not be conflated.

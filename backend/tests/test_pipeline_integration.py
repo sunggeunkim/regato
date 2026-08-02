@@ -418,3 +418,36 @@ async def test_a_new_run_does_not_inherit_an_older_runs_cancel(
     assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
     assert len(fakes["downloader"].calls) == 1
     assert len(fakes["transcriber"].calls) == 1
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_a_job_with_no_source_key_runs_the_whole_pipeline(
+    db, pipeline_user, tmp_path
+):
+    """Jobs made before source keys existed have none, and no stage may care.
+    "We do not know which video this is" is never a reason to behave
+    differently: the run is the ordinary run, and the key is still absent at
+    the end because nothing invented one."""
+    from tests.conftest import TestSessionLocal
+
+    job_id = "pipe-no-source-key"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=pipeline_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+        source_key=None,
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
+    assert loaded.source_key is None
+    assert len(loaded.clips) == 2
+    assert len(fakes["transcriber"].calls) == 1

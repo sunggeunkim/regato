@@ -164,6 +164,14 @@ class JobRecord(Base):
     source_type: Mapped[str] = mapped_column(String(20), nullable=False)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Which video this job is about, independent of how it was submitted:
+    # "youtube:{video_id}" for a link, "sha256:{hex}" for an upload. Two jobs
+    # carrying the same key are about the same video. NULL means the source
+    # could not be identified, including every job created before this column
+    # existed; such a job takes part in nothing that is keyed on the video.
+    # Indexed because the question asked of it is "which other jobs share this
+    # key", over the whole table.
+    source_key: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
     title: Mapped[str | None] = mapped_column(String(500), nullable=True)
     platforms: Mapped[str] = mapped_column(String(100), nullable=False, default="instagram,youtube,tiktok")
     mode: Mapped[str] = mapped_column(String(10), nullable=False, default="ai")
