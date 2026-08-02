@@ -1,7 +1,9 @@
 # Deploy regato to a Proxmox LXC via GitHub Actions
 
-Stand up CI/CD that builds container images on push to `master`, ships them to
-GHCR, and rolls out to a Proxmox LXC over Tailscale. The LXC sits behind the
+Stand up CI/CD that, on push to `master`, runs the test suite, builds container
+images, ships them to GHCR, and rolls out to a Proxmox LXC over Tailscale. The
+build job waits on the suite (`.github/workflows/tests.yml`, called from
+`deploy.yml`), so a red run never reaches the host. The LXC sits behind the
 existing Cloudflare Tunnel that already serves `regamoment.com`. Postgres and
 Garage S3 already live on TrueNAS (`MIGRATE_DB_TO_TRUENAS.md`,
 `MIGRATE_R2_TO_GARAGE.md`); this is the last piece — moving the app itself off
@@ -415,9 +417,10 @@ gh workflow run "Build and deploy"
 gh run watch
 ```
 
-Or push a no-op commit to `master`. The job builds both images, pushes to
-GHCR, scps `docker-compose.prod.yml` to `/opt/regato/`, runs `docker compose
-pull && up -d`, and curls `/api/health` until it answers.
+Or push a no-op commit to `master`. The run first executes the backend and
+frontend test jobs; only if they pass does the build job start. It builds both
+images, pushes to GHCR, scps `docker-compose.prod.yml` to `/opt/regato/`, runs
+`docker compose pull && up -d`, and curls `/api/health` until it answers.
 
 ### 8. Cutover
 

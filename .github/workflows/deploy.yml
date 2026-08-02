@@ -14,7 +14,13 @@ env:
   IMAGE_OWNER: ${{ github.repository_owner }}
 
 jobs:
+  # The suite runs on the exact commit that is about to be built, and the build
+  # waits for it. A red suite stops here instead of reaching the host.
+  test:
+    uses: ./.github/workflows/tests.yml
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
