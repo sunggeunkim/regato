@@ -75,7 +75,7 @@ The clip is stored with `start_time`/`end_time` as the hull of those ranges and 
 
 Returns the words spoken inside the clip, taken from the clip's own edited transcript when one exists and from the job transcript otherwise.
 A word counts as inside the clip when it overlaps one of the clip's segments, so for a multi-segment clip the dialogue in the gaps - footage the viewer never hears - is left out.
-Times are absolute source-video times, the timebase every persisted transcript uses.
+Times are absolute source-video times.
 
 ### Subtitle Download - `GET /api/clips/{clip_id}/subtitle?format=srt|vtt`
 
