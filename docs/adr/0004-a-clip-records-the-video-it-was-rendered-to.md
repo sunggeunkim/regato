@@ -31,8 +31,8 @@ Here it drifted along a second axis - the clip's segment shape - and the drift w
 **Every render writes one uncaptioned video for the whole clip, whatever its segment shape.**
 A single-range clip already had one: its crop.
 A multi-segment render now stitches its per-segment crops into the same `{name}_cropped.mp4`.
-That is one extra merge pass per multi-segment render when captions are burned, and it is worth paying: without it no file holds the clip as a viewer sees it minus captions, and the only way to caption the clip later is to guess.
-When captions are off, the crops *are* the segment outputs, so the same stitch serves as the final video and there is no extra pass at all.
+That is one extra merge pass per multi-segment render, and it is worth paying: without it no file holds the clip as a viewer sees it minus captions, and the only way to caption the clip later is to guess.
+The one case that costs nothing extra is a clip with captions off that asked for a plain cut, where the same stitch is also the final video.
 
 **That stitch is always a plain cut, whatever transition the clip carries.**
 The file exists to run on the clip's nominal timeline - the plain sum of its segment durations - because that is the only timeline the stored transcript can be rebased onto.
@@ -41,9 +41,14 @@ A crossfade eats `fade_duration` (0.5s by default) of running time at every join
 A story clip crossfades by default, so this would have been the common case, and it is the same silent-wrong-output failure this whole decision is about, only smaller: a version that plays and looks finished, with captions that do not line up with the audio.
 The alternative - recording the clip's transition and fade duration and subtracting them in the rebase - was rejected as more moving parts for a worse outcome, since it makes every future caption path depend on getting merger arithmetic right.
 
-**A multi-segment captioned render merges twice, and neither pass is redundant.**
-The first stitches the bare crops into the cut edit base; the second stitches the captioned segments into the final video with the clip's own transition.
-The two passes take different inputs and now produce different videos.
+**The final video always carries the clip's transition, and that is a separate file from the edit base whenever the two would differ.**
+The edit base is the crops, cut together, for the caption path.
+The final video is what a viewer watches, so it keeps whatever transition the clip asked for.
+A multi-segment render therefore merges a second time into `{name}_merged.mp4` when captions were burned - the inputs are then the captioned segments rather than the bare crops - or when the transition is anything other than a cut, even with captions off.
+Only a captions-off clip that asked for a plain cut gets both jobs out of one stitch.
+Skipping the second pass for a captions-off crossfading clip would hand the user butt-joined segments where the clip asked for fades, with no error - a silent loss of what they chose, which is the failure mode this whole decision exists to remove.
+
+Neither pass is redundant: they take different inputs, or different joins, or both.
 The cheaper shape - merge once, then burn captions once onto the merged file - was considered and not taken.
 It needs the burn to rebase word timings onto the merged timeline, which is precisely what goes wrong under crossfade, and it changes the caption path for every clip in the pipeline rather than fixing only this bug.
 
@@ -63,7 +68,7 @@ The clip's `_cropped.mp4` is likewise left in place rather than deleted first, s
 
 - A story clip, a clip trimmed into several ranges, and the many-ranged half of a split can all be captioned and re-exported, from their own video.
 - Clips rendered before this shipped keep working if they are a single range, and are refused with an actionable message if they are not. Re-rendering one fixes it, because the re-render records the file.
-- Multi-segment renders with captions on cost one extra merge pass.
+- Multi-segment renders cost one extra merge pass, except for a captions-off clip that asked for a plain cut, where the edit base is also the final video.
 - A captioned version rendered from a crossfading clip's edit base has hard cuts where the preview crossfades. That is a deliberate trade: correct captions over matching transitions. The preview itself is unaffected - its captions are burned per segment before the merge, so they stay locked to their frames whatever the transition.
 - The clip-merge pipeline reads the same recorded file. A clip that records nothing falls straight through to its raw extracted video rather than to a `_cropped.mp4` by convention, for the same reason every other consumer refuses it.
 - `{name}_cropped.mp4` now means "this clip's whole video, cropped, no captions" for every clip, rather than "the crop, if this clip happens to be one range".

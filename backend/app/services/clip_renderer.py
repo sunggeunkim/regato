@@ -266,15 +266,18 @@ async def render_clip(
         edit_base, storage_keys.clip_cropped(request.job_id, request.name)
     )
 
-    # Step B2: merge the captioned segments, when there are any. With captions
-    # off the segment outputs are the crops, so the stitch above already is it.
-    # This pass is not a repeat of Step B: different inputs, captioned segments
-    # rather than bare crops, and the clip's own transition rather than a cut.
-    if multi_segment and captions_enabled:
-        await step("merging", f"Merging {len(segment_outputs)} captioned segments...")
+    # Step B2: the video a viewer actually watches, which always carries the
+    # clip's transition. That is a different job from the edit base above, so it
+    # is a different file whenever the two would differ: when captions were
+    # burned the inputs are the captioned segments rather than bare crops, and
+    # when the clip crossfades the joins are fades rather than cuts. Only a
+    # captions-off clip that asked for a plain cut gets both from the one stitch.
+    transition = request.transition or "cut"
+    if multi_segment and (captions_enabled or transition != "cut"):
+        await step("merging", f"Merging {len(segment_outputs)} segments...")
         merged_path = request.clips_dir / f"{request.name}_merged.mp4"
         await deps.run_in_thread(
-            deps.merger.merge_clips, segment_outputs, merged_path, request.transition or "cut"
+            deps.merger.merge_clips, segment_outputs, merged_path, transition
         )
         final_video = merged_path
     elif multi_segment:
