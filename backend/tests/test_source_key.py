@@ -155,6 +155,10 @@ def test_a_path_from_a_key_is_safe_to_use_as_one():
 @pytest.mark.parametrize(
     "not_a_key",
     [
+        # "Unknown video" is the stored value on plenty of jobs, so handing it
+        # here is the mistake a caller is most likely to make. It has to be
+        # refused the way every other non-key is, not crash somewhere else.
+        None,
         "",
         "dQw4w9WgXcQ",              # no kind at all
         "vimeo:12345",              # a kind we never mint

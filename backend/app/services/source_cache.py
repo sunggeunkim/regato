@@ -69,7 +69,7 @@ def source_key_for_url(url: str | None) -> str | None:
     return f"youtube:{video_id}"
 
 
-def source_key_path(source_key: str) -> str:
+def source_key_path(source_key: str | None) -> str:
     """The key as a path: ``youtube:abc`` becomes ``youtube/abc``.
 
     Anything stored per video - the shared copy of the source video, a cached
@@ -84,7 +84,21 @@ def source_key_path(source_key: str) -> str:
     part of a path that has to work everywhere. Splitting on it instead gives
     one directory per kind of key, which also keeps a video id and a digest
     from ever sharing a name.
+
+    ``None`` - the stored value for "unknown video" - is not a path and never
+    becomes one. It is refused the same way any other non-key is, because a
+    caller that forgot to check should hear it from here rather than from a
+    crash somewhere further along.
+
+    What comes out is unique per key only on a store that tells upper and lower
+    case apart, which the places these paths are used - a Linux data directory
+    and an S3-compatible bucket - do. YouTube ids are case sensitive, so two
+    different videos can differ only in case; on a case-insensitive filesystem,
+    Windows or SMB or default macOS, those two would land on one path. Anything
+    that mirrors this layout onto such a store has to encode the id first.
     """
+    if source_key is None:
+        raise ValueError("not a source key: None")
     kind, _, value = source_key.partition(":")
     if kind not in _KEY_KINDS or not _PATH_SAFE.fullmatch(value):
         # Only keys this module minted may become paths. Anything else is a

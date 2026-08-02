@@ -44,6 +44,20 @@ Two reasons to decide it here rather than leave it to whoever needs it first.
 The small one is that a colon is percent-encoded in URLs and is an illegal filename character on Windows and SMB shares, so it cannot appear in a path that has to work everywhere.
 The larger one is that a transcript cache and a shared video store are separate pieces of work that will not consult each other, and two independently invented layouts for one identity is how the same video ends up filed under two names.
 Only keys this module minted may become paths: the kind must be one of the two and the value must be plain URL-safe characters, so a "key" carrying `..` or a slash raises rather than writing outside the directory it named.
+`NULL` is not a key and never becomes a path either; passing it raises the same refusal, so a caller that forgot the "unknown video" case hears about it there rather than in a crash further along.
+
+Two limits on the layout, written down here because whoever builds on it will otherwise assume they are not there.
+
+The first is case.
+The id keeps its case, so two ids differing only in case are two paths - but only on a store that tells upper and lower case apart.
+That holds for the places these paths are used, a Linux data directory and an S3-compatible bucket, and it does not hold on Windows, SMB, or a default macOS filesystem, where those two videos would land on one path.
+Anything that mirrors this layout onto such a store has to encode the id first.
+
+The second is tenancy.
+The path names the video and nothing else, so anything filed under it is shared by every tenant, and two tenants uploading byte-identical files land on one path by construction.
+That is deliberate for what the key is for - a transcript of a video is the same transcript whoever asked for it - but it is a decision about *stored bytes*, and this ADR does not make it.
+Whoever first stores something per video decides whether that store may be global, and if it may not, scopes it above this path rather than inside it.
+Today nothing reads by key at all: a job only records one.
 
 **Jobs created before this column existed read as `NULL`, and there is no backfill.**
 `NULL` means "unknown video", and its rule is simple enough that nothing downstream needs to branch on it: a job with no key takes part in nothing keyed on the video, and otherwise runs exactly like any other job.
