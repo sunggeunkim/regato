@@ -277,7 +277,8 @@ For a multi-segment clip saved before the field existed the gaps are genuinely l
 - A transcript for the clip must be available, either the clip's own edited one or the job's
 
 **What it writes:**
-The clean render is always produced, as a copy of the cropped video, so every version has a `clean_filename` and a `clean_url`.
+The clean render is always produced, as a copy of the cropped video, so every version saved through this endpoint has a `clean_filename` and a `clean_url` backed by a real file.
+That holds because the endpoint refuses to save at all without the cropped video; an `Original` adopted by the listing endpoint is weaker, as described there.
 The captioned render is produced only when `burn_captions` is true, because burning captions is a full re-encode of the whole file.
 When it is false, `captioned_filename` and `captioned_url` are both `null`, both in this response and wherever the version is read back.
 Consumers must handle that null rather than building a URL out of a missing filename.
