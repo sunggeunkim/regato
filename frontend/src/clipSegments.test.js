@@ -123,6 +123,15 @@ describe("adding a segment", () => {
     expect(segments.map((s) => s.start)).toEqual([100, 10, 50]);
   });
 
+  it("refuses until the video's length is known, rather than guessing past its end", () => {
+    // The player reports its duration a moment after the editor opens. Adding
+    // before then would claim footage that may not exist, and the render would
+    // come back shorter than the clip says it is.
+    const { segments, error } = addSegmentAt(THREE, 80, {});
+    expect(error).toMatch(/still loading/i);
+    expect(segments).toBe(THREE);
+  });
+
   it("clamps to the end of the video rather than running past it", () => {
     const { segments, error } = addSegmentAt(THREE, 118, {
       length: 5,

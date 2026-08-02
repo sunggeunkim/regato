@@ -456,6 +456,12 @@ async def test_source_video_success(user_client, db):
         res = await user_client.get("/api/jobs/sv-job-1/source-video")
         assert res.status_code == 200
         assert res.headers["content-type"] == "video/mp4"
+        # Nothing downloads this route: it exists so the clip editor's player
+        # can scrub the original video. Offering it as an attachment tells the
+        # browser to save the file instead of playing it, and a player that
+        # never loads reports no duration - which the editor needs to know how
+        # long the video is before it will let a segment be added to it.
+        assert "attachment" not in res.headers.get("content-disposition", "")
     finally:
         _stop_patches(patchers)
 

@@ -6,6 +6,7 @@ import WordEditorSidebar from "./WordEditorSidebar";
 import BottomSheet from "./BottomSheet";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import SegmentPanel from "./SegmentPanel";
+import ClipTimeline from "./ClipTimeline";
 import { trimClip, splitClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
 import {
   addSegmentAt,
@@ -224,14 +225,19 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     [words, segments],
   );
 
-  // Derived state: context words (all words in the context window)
+  // Context is what surrounds the segment being trimmed - the words a user can
+  // pull into it by extending an edge. A word already in the clip is never
+  // context, even when it sits beyond this segment's edges: another segment
+  // further along the video is still part of the clip, and counting it twice
+  // would draw it twice on the timeline.
+  const inTheClip = useMemo(() => new Set(activeWords), [activeWords]);
   const contextWordsBefore = useMemo(() =>
-    words.filter(w => w.end > contextStart && w.end <= trimStart),
-    [words, contextStart, trimStart]
+    words.filter(w => w.end > contextStart && w.end <= trimStart && !inTheClip.has(w)),
+    [words, contextStart, trimStart, inTheClip]
   );
   const contextWordsAfter = useMemo(() =>
-    words.filter(w => w.start >= trimEnd && w.start < contextEnd),
-    [words, trimEnd, contextEnd]
+    words.filter(w => w.start >= trimEnd && w.start < contextEnd && !inTheClip.has(w)),
+    [words, trimEnd, contextEnd, inTheClip]
   );
 
   // Derived state: all visible words (active + context)
@@ -700,6 +706,14 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             }}
             onSeek={handleSeek}
           />
+
+          {segments.length > 1 && (
+            <ClipTimeline
+              segments={segments}
+              currentTime={currentTime}
+              onSeek={handleSeek}
+            />
+          )}
 
           {/* Thumbnail strip */}
           <div className="mb-3">

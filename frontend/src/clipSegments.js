@@ -73,12 +73,18 @@ export function clipToSourceTime(segments, clipTime) {
 export function addSegmentAt(segments, sourceTime, { length = 5, videoDuration } = {}) {
   const refuse = (error) => ({ segments, index: -1, error });
 
+  // Without the video's length there is nothing to clamp against, and a
+  // segment claiming footage past the end renders shorter than it says it is -
+  // which puts the clip's stored duration out of step with what it plays.
+  if (!Number.isFinite(videoDuration) || videoDuration <= 0) {
+    return refuse("Still loading the video - try again in a moment.");
+  }
+
   const covered = segments.some((s) => sourceTime >= s.start && sourceTime <= s.end);
   if (covered) return refuse("That moment is already in the clip.");
 
-  const limit = videoDuration ?? sourceTime + length;
   const start = Math.max(0, sourceTime);
-  const end = Math.min(limit, start + length);
+  const end = Math.min(videoDuration, start + length);
   if (end - start < 0.1) {
     return refuse("Not enough video left here to add a segment.");
   }
@@ -160,7 +166,7 @@ const SPLIT_MARGIN = 0.5;
 export function splitRefusalReason(segments, sourceTime) {
   const offset = sourceToClipTime(segments, sourceTime);
   if (offset === null) {
-    return "The playhead is in a gap, which is not part of this clip.";
+    return "The playhead is between segments, so it is not part of this clip. Move it using the clip timeline.";
   }
   if (offset < SPLIT_MARGIN) {
     return "The playhead is too close to the start of the clip to split there.";

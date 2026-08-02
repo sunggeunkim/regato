@@ -1276,11 +1276,10 @@ async def get_source_video(
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
 
-    return FileResponse(
-        path=source_path,
-        media_type="video/mp4",
-        filename=f"source_{job_id[:8]}.mp4",
-    )
+    # Served inline, with no filename: this route feeds the clip editor's video
+    # player, and naming a file turns the response into an attachment, which
+    # tells the browser to save it rather than play it.
+    return FileResponse(path=source_path, media_type="video/mp4")
 
 
 @router.get("/jobs/{job_id}/frame")
