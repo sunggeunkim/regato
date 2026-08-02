@@ -273,12 +273,12 @@ For a multi-segment clip saved before the field existed the gaps are genuinely l
 - `version_name` is required and must not be blank after trimming surrounding whitespace
 - `version_name` must not match a version the clip already has, which is rejected with a 400 asking for a unique name
 - `burn_captions` is optional and defaults to `true`; a non-boolean value is rejected with a 400
-- The clip's cropped video must be available, locally or in storage
+- The clip's uncaptioned video must be available, locally or in storage. That is the file the clip's render recorded, not a name worked out from the clip's shape - see [Re-encoding a clip needs to know which file holds its video](#re-encoding-a-clip-needs-to-know-which-file-holds-its-video). A clip that records no such file and is not a single range is refused with a 409
 - A transcript for the clip must be available, either the clip's own edited one or the job's
 
 **What it writes:**
-The clean render is always produced, as a copy of the cropped video, so every version saved through this endpoint has a `clean_filename` and a `clean_url` backed by a real file.
-That holds because the endpoint refuses to save at all without the cropped video; an `Original` adopted by the listing endpoint is weaker, as described there.
+The clean render is always produced, as a copy of the clip's uncaptioned video, so every version saved through this endpoint has a `clean_filename` and a `clean_url` backed by a real file.
+That holds because the endpoint refuses to save at all when it cannot resolve that video; an `Original` adopted by the listing endpoint is weaker, as described there.
 The captioned render is produced only when `burn_captions` is true, because burning captions is a full re-encode of the whole file.
 When it is false, `captioned_filename` and `captioned_url` are both `null`, both in this response and wherever the version is read back.
 Consumers must handle that null rather than building a URL out of a missing filename.
@@ -335,9 +335,9 @@ The adoption happens once: the next call sees a non-empty list and does nothing.
 
 Two things about an adopted `Original` are worth knowing before relying on it.
 
-Its `clean_filename` is recorded whether or not the copy was made.
-When the cropped video is not available the entry still names a clean file, and nothing writes it, so the name points at a file that does not exist.
-A consumer building a URL from `clean_filename` has to be ready for that URL to 404.
+Its `clean_filename` is `null` when no clean copy was made.
+That happens for a clip that records no uncaptioned video of its own, which is any multi-segment clip rendered before that file was recorded, and it means the version has a captioned render but nothing to show without captions.
+The entry never names a file nobody wrote, so a consumer can trust the name it is given - but it does have to handle the `null`, the same way it already handles a `null` `captioned_filename` from a version saved with `burn_captions` false.
 
 Its `captioned_filename` is the clip's canonical render, `{artifact_name}_captioned.mp4`, not a copy made for the version.
 Deleting the `Original` version therefore deletes the clip's own captioned render, because delete removes every file the entry names.
