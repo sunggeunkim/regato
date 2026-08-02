@@ -1,0 +1,73 @@
+name: Tests
+
+# Runs on every pull request, and is called by the deploy workflow before it
+# builds anything, so nothing reaches production without a green suite.
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Superseded pull request runs are pointless, so cancel them. A run called by
+  # deploy must never be cancelled, because cancelling it cancels the deploy.
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Several tests shell out to a real ffmpeg (for example test_faststart.py,
+      # which checks the box order of the files we serve). The runner image does
+      # not ship one.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          # Same Python the backend image runs in production.
+          python-version: '3.11'
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Run backend tests
+        working-directory: backend
+        run: uv run pytest tests/
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      # There is no `test` script on master yet - vitest arrives with the
+      # multi-segment editor work (#68). `--if-present` makes this a no-op until
+      # that lands and a real run the moment it does, so this job never has to be
+      # edited again.
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm run test --if-present
