@@ -48,7 +48,7 @@ All async tests require `@pytest.mark.asyncio`.
 
 The same suite runs in CI, defined once in `.github/workflows/tests.yml`.
 It runs on every pull request, and `deploy.yml` calls it as a `test` job the build depends on, so a red suite stops the deploy before anything is built or shipped.
-The frontend job runs `npm run build` and `npm run test --if-present`, which now runs the Vitest suite; a separate `frontend-tests.yml` workflow runs it too.
+The frontend job builds and then runs `npm test`, which is the Vitest suite in `frontend/src/*.test.js`.
 
 A stub standing in for a real tool must demand what the real tool demands, or it passes on code the real tool would reject. Pipeline stage stubs assert that their input video exists, the way ffmpeg and Whisper do; see `tests/test_retry_uploaded_source.py`.
 

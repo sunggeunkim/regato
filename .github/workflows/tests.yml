@@ -74,10 +74,9 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-      # There is no `test` script on master yet - vitest arrives with the
-      # multi-segment editor work (#68). `--if-present` makes this a no-op until
-      # that lands and a real run the moment it does, so this job never has to be
-      # edited again.
+      # Not `--if-present`. That guard was here only while there was no `test`
+      # script to run; keeping it now would turn deleting the suite into a green
+      # build rather than the failure it should be.
       - name: Run frontend tests
         working-directory: frontend
-        run: npm run test --if-present
+        run: npm test
