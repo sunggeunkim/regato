@@ -13,6 +13,7 @@ import {
   totalDuration,
   validationError,
   wordsInSegments,
+  wordsInWindow,
 } from "./clipSegments";
 
 const THREE = [
@@ -228,6 +229,16 @@ describe("whether the playhead is somewhere the clip can be split", () => {
     expect(splitRefusalReason(THREE, 109.8)).toMatch(/too close to the end/);
   });
 
+  it("refuses a cut that would leave a half too short to be a clip", () => {
+    // The first half keeps exactly the offset asked for, so anything under a
+    // second leaves a half the backend will not save. Offering the button and
+    // then failing the save is the worst of both.
+    expect(splitRefusalReason(THREE, 10.7)).toMatch(/too close to the start/);
+    expect(splitRefusalReason(THREE, 109.3)).toMatch(/too close to the end/);
+    expect(splitRefusalReason(THREE, 11.0)).toBeNull();
+    expect(splitRefusalReason(THREE, 109.0)).toBeNull();
+  });
+
   it("measures the rendered clip even when the segments play out of order", () => {
     const arranged = [
       { start: 100, end: 110 },
@@ -237,6 +248,31 @@ describe("whether the playhead is somewhere the clip can be split", () => {
     // though it is 0.2 seconds into its own segment.
     expect(splitRefusalReason(arranged, 10.2)).toBeNull();
     expect(splitRefusalReason(arranged, 100.2)).toMatch(/too close to the start/);
+  });
+});
+
+describe("the words a view of the source video can draw", () => {
+  const WORDS = [
+    { text: "before", start: 5, end: 8 },
+    { text: "straddling", start: 19, end: 21 },
+    { text: "inside", start: 30, end: 32 },
+    { text: "far-later", start: 900, end: 902 },
+  ];
+
+  it("keeps what the window covers, including a word straddling an edge", () => {
+    expect(wordsInWindow(WORDS, 20, 100).map((w) => w.text)).toEqual([
+      "straddling",
+      "inside",
+    ]);
+  });
+
+  it("drops a word from a segment the window is nowhere near", () => {
+    // The whole point: for a multi-segment clip these words are in the clip,
+    // but the track covers one segment's surroundings and has no position for
+    // them - it would pin this one past the right-hand end of itself.
+    expect(wordsInWindow(WORDS, 0, 100).map((w) => w.text)).not.toContain(
+      "far-later",
+    );
   });
 });
 

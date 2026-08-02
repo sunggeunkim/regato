@@ -178,7 +178,7 @@ async def main():
         await db.commit()
 
     print(f"SESSION_COOKIE={token}")
-    print(f"JOB_URL=http://localhost:5273/jobs/{JOB_ID}")
+    print(f"JOB_URL=http://localhost:5173/jobs/{JOB_ID}")
 
 
 asyncio.run(main())

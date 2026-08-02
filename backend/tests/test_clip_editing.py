@@ -353,7 +353,7 @@ async def test_split_clip_missing_clip_offset(user_client, db):
 
 @pytest.mark.asyncio
 async def test_split_clip_too_close_to_start(user_client, db):
-    """The cut must be at least 0.5s into the rendered clip."""
+    """The cut must be at least a second into the rendered clip."""
     await _setup_job_with_clip(
         db, project_id="sp-proj-3", job_id="sp-job-3", clip_id="sp-clip-3",
         clip_start=10.0, clip_end=40.0,
@@ -368,7 +368,7 @@ async def test_split_clip_too_close_to_start(user_client, db):
 
 @pytest.mark.asyncio
 async def test_split_clip_too_close_to_end(user_client, db):
-    """The cut must be at least 0.5s before the end of the rendered clip."""
+    """The cut must be at least a second before the end of the rendered clip."""
     await _setup_job_with_clip(
         db, project_id="sp-proj-4", job_id="sp-job-4", clip_id="sp-clip-4",
         clip_start=10.0, clip_end=40.0,

@@ -151,8 +151,10 @@ export function validationError(segments) {
 
 // How close to either end of the rendered clip a split may be asked for.
 // Mirrors MINIMUM_SPLIT_MARGIN in the backend's clips route, so the button is
-// disabled for the same reason the server would refuse.
-const SPLIT_MARGIN = 0.5;
+// disabled for the same reason the server would refuse. That is the same second
+// a clip must keep to be a clip at all: the first half keeps exactly the offset
+// asked for, so a cut closer in than one second leaves a half too short to save.
+const SPLIT_MARGIN = 1.0;
 
 /**
  * Why the clip cannot be split where the playhead is, or null when it can.
@@ -189,6 +191,21 @@ export function wordsInSegments(words, segments) {
   return segments.flatMap((s) =>
     words.filter((w) => w.end > s.start && w.start < s.end),
   );
+}
+
+/**
+ * The words a view covering [start, end] of the source video can draw.
+ *
+ * The word track lays words out as a fraction of the window it is given, so a
+ * word outside that window has no position on it: an earlier one is pinned to
+ * the left edge, piling up with every other one, and a later one lands off the
+ * right of the track. A clip's other segments can sit anywhere in the video, so
+ * they have to be filtered out of the track even though they are in the clip.
+ *
+ * A word straddling an edge is kept, because part of it is genuinely in view.
+ */
+export function wordsInWindow(words, start, end) {
+  return words.filter((w) => w.end > start && w.start < end);
 }
 
 /** True when the segments are not in ascending source order. */

@@ -571,9 +571,12 @@ def _segment_hull(segments: list[tuple[float, float]]) -> tuple[float, float]:
 
 MINIMUM_CLIP_DURATION = 1.0
 
-# How close to either end of a clip a split may be asked for. A cut right on
-# the edge would leave one half with nothing in it.
-MINIMUM_SPLIT_MARGIN = 0.5
+# How close to either end of a clip a split may be asked for. The cut is an
+# offset into the rendered clip, so the first half keeps exactly that many
+# seconds and the second half keeps the rest: the margin and the minimum a clip
+# must keep are therefore the same number, and saying so here stops the two
+# drifting into a window where the button is offered and the split refused.
+MINIMUM_SPLIT_MARGIN = MINIMUM_CLIP_DURATION
 
 
 def _require_minimum_duration(
@@ -1108,7 +1111,18 @@ async def split_clip_endpoint(
             ),
         )
 
-    clip_offset = float(clip_offset)
+    # An offset that is not a number at all reached float() and came back out as
+    # a 500. NaN does convert, and both bounds below let it through because every
+    # comparison against NaN is false; it is caught after the partition, but by
+    # the minimum-duration rule, which reports it as a half that "would keep only
+    # nan seconds". Both are the same question asked at the wrong moment, so ask
+    # it here, where the answer can say what is actually wrong with the request.
+    try:
+        clip_offset = float(clip_offset)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="clip_offset must be a number")
+    if not math.isfinite(clip_offset):
+        raise HTTPException(status_code=400, detail="clip_offset must be a finite number")
 
     clip_segments = clip.resolved_segments
     clip_length = sum(end - start for start, end in clip_segments)
@@ -1116,12 +1130,18 @@ async def split_clip_endpoint(
     if clip_offset < MINIMUM_SPLIT_MARGIN:
         raise HTTPException(
             status_code=400,
-            detail="clip_offset must be at least 0.5 seconds after the start of the clip",
+            detail=(
+                f"clip_offset must be at least {MINIMUM_SPLIT_MARGIN:g} seconds "
+                "after the start of the clip"
+            ),
         )
     if clip_offset > clip_length - MINIMUM_SPLIT_MARGIN:
         raise HTTPException(
             status_code=400,
-            detail="clip_offset must be at least 0.5 seconds before the end of the clip",
+            detail=(
+                f"clip_offset must be at least {MINIMUM_SPLIT_MARGIN:g} seconds "
+                "before the end of the clip"
+            ),
         )
 
     first_segments, second_segments = _partition_at_clip_offset(clip_segments, clip_offset)

@@ -223,27 +223,68 @@ async def test_both_halves_record_the_name_they_were_rendered_under(user_client,
 
 
 @pytest.mark.asyncio
-async def test_a_half_left_with_less_than_a_second_of_footage_is_rejected(user_client, db):
-    """The hull says the first half is 50 seconds long; the footage says 0.6.
+async def test_the_bounds_are_measured_on_footage_kept_not_on_the_span(user_client, db):
+    """This clip spans 110 seconds of video and keeps 60.3 of them.
 
-    Once the halves get partitioned segments rather than the whole span, a
-    guard against the hull stops meaning anything, so the minimum has to be
-    measured on what each half actually keeps - the same rule trim applies.
+    Both ends prove the same thing. A cut 0.6 seconds in is 0.6 seconds of
+    footage however far apart the pieces sit, so it is refused. A cut 59.8 in
+    is a third of the way across the span but 0.5 from the end of what plays,
+    so it is refused too - measuring against the span would have allowed it.
     """
     await _setup(
         db, job_id="sps-job-7", clip_id="sps-clip-7",
         segments=[(10.0, 10.3), (60.0, 120.0)],
     )
 
-    res = await user_client.post(
+    near_start = await user_client.post(
         "/api/clips/sps-clip-7/split", json={"clip_offset": 0.6}
     )
-    assert res.status_code == 400, res.text
-    detail = res.json()["detail"]
-    assert "first half" in detail
-    assert "1 second" in detail
+    assert near_start.status_code == 400, near_start.text
+    assert "after the start of the clip" in near_start.json()["detail"]
+
+    near_end = await user_client.post(
+        "/api/clips/sps-clip-7/split", json={"clip_offset": 59.8}
+    )
+    assert near_end.status_code == 400, near_end.text
+    assert "before the end of the clip" in near_end.json()["detail"]
 
     assert len(await _clips(user_client, "sps-job-7")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offset,expected",
+    [
+        ('"halfway"', "must be a number"),
+        ("NaN", "must be a finite number"),
+        ("Infinity", "must be a finite number"),
+        ("-Infinity", "must be a finite number"),
+    ],
+)
+async def test_an_offset_that_is_not_a_real_number_is_refused(
+    user_client, db, offset, expected
+):
+    """Said plainly, rather than as a 500 or as arithmetic on nonsense.
+
+    A word where a number belongs used to reach float() and come back as a 500.
+    NaN converts fine and slips past both bounds, because every comparison
+    against it is false, and was only caught after the partition by the
+    minimum-duration rule - which reported a half that "would keep only nan
+    seconds", describing the arithmetic rather than the mistake.
+    """
+    await _setup(
+        db, job_id="sps-job-9", clip_id="sps-clip-9", segments=[(10.0, 40.0)],
+    )
+
+    res = await user_client.post(
+        "/api/clips/sps-clip-9/split",
+        content=f'{{"clip_offset": {offset}}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 400, res.text
+    assert expected in res.json()["detail"]
+
+    assert len(await _clips(user_client, "sps-job-9")) == 1
 
 
 @pytest.mark.asyncio

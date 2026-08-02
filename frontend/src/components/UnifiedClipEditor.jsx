@@ -19,6 +19,7 @@ import {
   updateSegment,
   validationError,
   wordsInSegments,
+  wordsInWindow,
 } from "../clipSegments";
 
 // Utility functions from ClipEditor
@@ -65,7 +66,14 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // window on the whole span would squash the piece you are editing down to a
   // sliver of a timeline that is mostly footage the clip does not contain.
   const contextStart = Math.max(0, trimStart - CONTEXT_SECONDS);
-  const contextEnd = trimEnd + CONTEXT_SECONDS; // Clamped by the video's own length
+  // Clamped by the video's own length once that is known, so the window never
+  // offers footage there is none of - the trim inputs accept anything up to
+  // this edge, and a clip claiming time past the end renders shorter than it
+  // says it is. Before the metadata loads there is nothing to clamp against.
+  const contextEnd = Math.max(
+    trimEnd,
+    Math.min(videoDuration ?? Infinity, trimEnd + CONTEXT_SECONDS),
+  );
   const contextDuration = contextEnd - contextStart;
 
   const setTrimStart = (value) =>
@@ -246,10 +254,19 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     [words, trimEnd, contextEnd, inTheClip]
   );
 
-  // Derived state: all visible words (active + context)
-  const visibleWords = useMemo(() =>
-    [...contextWordsBefore, ...activeWords, ...contextWordsAfter],
-    [contextWordsBefore, activeWords, contextWordsAfter]
+  // The words the track below can actually draw. It covers the window around
+  // the segment being trimmed, and a clip's other segments can sit anywhere in
+  // the video, so their words have no position on it. They are still in the
+  // clip - they are in `activeWords`, they are counted, they are captioned -
+  // and the panel above is where the rest of the clip is shown.
+  const visibleWords = useMemo(
+    () =>
+      wordsInWindow(
+        [...contextWordsBefore, ...activeWords, ...contextWordsAfter],
+        contextStart,
+        contextEnd,
+      ),
+    [contextWordsBefore, activeWords, contextWordsAfter, contextStart, contextEnd]
   );
 
   // Derived state: current word (contains playhead)
