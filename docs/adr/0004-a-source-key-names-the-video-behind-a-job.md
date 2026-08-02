@@ -37,6 +37,14 @@ A link on a host we have no id scheme for gets `NULL` rather than a borrowed `yo
 The same applies to a YouTube link whose id position holds something that is not an id - a video id is exactly eleven URL-safe base64 characters, and anything else is not one, however the link was written.
 That also keeps the key inside the column that stores it, so a long string in a link cannot turn job creation into a database error.
 
+**A key becomes a path by splitting on the colon: `youtube/{id}` and `sha256/{hex}`.**
+The stored key keeps its colon - the column format does not change - but `source_key_path` is the one place that says how a key becomes somewhere to put something.
+Anything stored per video needs that: the shared copy of the source video, and a cached transcript, each as a local file path and as an object key.
+Two reasons to decide it here rather than leave it to whoever needs it first.
+The small one is that a colon is percent-encoded in URLs and is an illegal filename character on Windows and SMB shares, so it cannot appear in a path that has to work everywhere.
+The larger one is that a transcript cache and a shared video store are separate pieces of work that will not consult each other, and two independently invented layouts for one identity is how the same video ends up filed under two names.
+Only keys this module minted may become paths: the kind must be one of the two and the value must be plain URL-safe characters, so a "key" carrying `..` or a slash raises rather than writing outside the directory it named.
+
 **Jobs created before this column existed read as `NULL`, and there is no backfill.**
 `NULL` means "unknown video", and its rule is simple enough that nothing downstream needs to branch on it: a job with no key takes part in nothing keyed on the video, and otherwise runs exactly like any other job.
 A backfill could only guess, and guessing wrong here means one job silently reusing another job's video.
@@ -54,6 +62,7 @@ A job predating the column has nothing to inherit; when its source is a link, th
   Plain retry is not one of them: it re-runs the same job id in place, so there is no new record and nothing to propagate.
   The clip-merge endpoint in `routes/clips.py` is not one of them either, and deliberately so: a merge job stitches clips from several jobs together, so there is no single video it is about, and `NULL` says exactly that.
 - Identity lives in `backend/app/services/source_cache.py`, which is where the reuse rules built on top of it will go.
+- `source_key_path` is the only sanctioned way to turn a key into a path component, so `storage_keys` builders and any local-disk layout compose it rather than splitting the key themselves.
 - Two YouTube jobs share a key if and only if they name the same video id.
   Two uploads share a key if and only if their files are byte identical - a re-encode, a trim, or a different container is a different video as far as this is concerned, which is the conservative direction: it costs a cache miss, never a wrong hit.
 - A YouTube job and an upload of that same video do not share a key.

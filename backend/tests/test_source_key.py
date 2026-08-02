@@ -9,7 +9,11 @@ import hashlib
 
 import pytest
 
-from app.services.source_cache import SourceDigest, source_key_for_url
+from app.services.source_cache import (
+    SourceDigest,
+    source_key_for_url,
+    source_key_path,
+)
 
 
 def test_youtube_watch_url_keys_on_the_video_id():
@@ -100,6 +104,15 @@ def test_a_source_we_cannot_identify_has_no_key(url):
     assert source_key_for_url(url) is None
 
 
+def test_an_id_with_a_newline_glued_to_it_is_not_that_video():
+    # parse_qs decodes %0A, so a link can put a newline right after eleven
+    # legal characters. Accepting it would mint a second key for a video that
+    # already has one, which reads as a cache miss forever.
+    assert source_key_for_url(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ%0A"
+    ) is None
+
+
 def test_a_key_stays_inside_the_column_that_stores_it():
     # source_key is a VARCHAR(200), and a link can put anything at all in the
     # id position. A key that overflows the column would fail the insert and
@@ -111,6 +124,52 @@ def test_a_key_stays_inside_the_column_that_stores_it():
     ):
         key = source_key_for_url(url)
         assert key is None or len(key) <= 200
+
+
+def test_a_youtube_key_becomes_a_path_under_its_own_directory():
+    assert source_key_path(
+        source_key_for_url("https://youtu.be/dQw4w9WgXcQ")
+    ) == "youtube/dQw4w9WgXcQ"
+
+
+def test_an_upload_key_becomes_a_path_under_a_different_directory():
+    digest = SourceDigest()
+    digest.update(b"an upload")
+    hex_digest = hashlib.sha256(b"an upload").hexdigest()
+
+    assert source_key_path(digest.key()) == f"sha256/{hex_digest}"
+
+
+def test_a_path_from_a_key_is_safe_to_use_as_one():
+    # The point of the split is that what comes out can be a directory name on
+    # any filesystem and a path segment in a URL without escaping. A colon
+    # fails both: illegal on Windows and SMB, percent-encoded in a URL.
+    for key in ("youtube:dQw4w9WgXcQ", f"sha256:{'a' * 64}"):
+        path = source_key_path(key)
+        kind, _, value = path.partition("/")
+        assert ":" not in path
+        assert kind in ("youtube", "sha256")
+        assert value and ".." not in value and "/" not in value
+
+
+@pytest.mark.parametrize(
+    "not_a_key",
+    [
+        "",
+        "dQw4w9WgXcQ",              # no kind at all
+        "vimeo:12345",              # a kind we never mint
+        "youtube:",                 # nothing to name
+        "youtube:../../etc/passwd",  # the reason the value is checked
+        "sha256:../secrets",
+        "youtube:a/b",
+    ],
+)
+def test_only_a_key_we_minted_can_become_a_path(not_a_key):
+    # Every caller of this passes a stored source_key. One that does not is a
+    # bug, and turning it into a path anyway is how a write lands outside the
+    # directory it was meant for.
+    with pytest.raises(ValueError):
+        source_key_path(not_a_key)
 
 
 def test_an_uploaded_file_is_keyed_on_its_bytes():

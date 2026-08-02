@@ -25,7 +25,14 @@ _ID_CARRYING_PATHS = ("shorts", "embed", "live", "v")
 # takes the "unknown video" path rather than being stored verbatim. Without
 # this a link can carry an arbitrarily long string into a bounded column and
 # turn job creation into a database error.
-_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+# The two kinds of key, which are also the two directories a key can name.
+_KEY_KINDS = ("youtube", "sha256")
+
+# What may appear after the kind. Deliberately narrow: no dot, no slash, so a
+# key can never climb out of the directory it names or reach a second one.
+_PATH_SAFE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _is_youtube_host(host: str) -> bool:
@@ -57,9 +64,34 @@ def source_key_for_url(url: str | None) -> str | None:
         # noise about how the link was copied, not about which video it is.
         video_id = parse_qs(parsed.query).get("v", [None])[0]
 
-    if not video_id or not _VIDEO_ID.match(video_id):
+    if not video_id or not _VIDEO_ID.fullmatch(video_id):
         return None
     return f"youtube:{video_id}"
+
+
+def source_key_path(source_key: str) -> str:
+    """The key as a path: ``youtube:abc`` becomes ``youtube/abc``.
+
+    Anything stored per video - the shared copy of the source video, a cached
+    transcript - has to turn a key into somewhere to put it, both as a local
+    file path and as an object key. That translation is decided once, here,
+    rather than invented separately by each thing that needs it, because two
+    independently invented layouts for the same identity is how a store ends up
+    with the same video filed under two names.
+
+    The colon does not survive the trip. It is percent-encoded in URLs and is
+    an illegal filename character on Windows and on SMB shares, so it cannot be
+    part of a path that has to work everywhere. Splitting on it instead gives
+    one directory per kind of key, which also keeps a video id and a digest
+    from ever sharing a name.
+    """
+    kind, _, value = source_key.partition(":")
+    if kind not in _KEY_KINDS or not _PATH_SAFE.fullmatch(value):
+        # Only keys this module minted may become paths. Anything else is a
+        # caller mistake, and letting it through is how a "key" containing ..
+        # or a slash turns into a write outside the directory it belongs in.
+        raise ValueError(f"not a source key: {source_key!r}")
+    return f"{kind}/{value}"
 
 
 class SourceDigest:
