@@ -50,6 +50,10 @@ class _FakeFfmpeg:
         self.calls.append(("export", input_path, platform, output_path, max_duration))
         return self._touch(output_path)
 
+    def mix_audio(self, video_path, audio_track_path, output_path, volume, fade_in, fade_out):
+        self.calls.append(("mix", video_path, audio_track_path, output_path, volume))
+        return self._touch(output_path)
+
 
 class _FakeStorage:
     def __init__(self):
@@ -58,19 +62,42 @@ class _FakeStorage:
     def upload(self, local_path, key):
         self.uploads.append((Path(local_path).name, key))
 
+    def download(self, key, local_path):
+        # Local mode downloads nothing: the file is already at its canonical path.
+        return None
+
+
+class _FakeSessionMaker:
+    """Stands in for the session factory, answering every lookup with one row."""
+
+    def __init__(self, row):
+        self._row = row
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def execute(self, statement):
+        return SimpleNamespace(scalar_one_or_none=lambda: self._row)
+
 
 async def _run_in_thread(func, *args):
     return func(*args)
 
 
-def _deps(svc, storage):
+def _deps(svc, storage, *, session_maker=None, data_dir=Path("/tmp")):
     return RenderDeps(
         extractor=svc, cropper=svc, captioner=svc, merger=svc,
         audio_mixer=svc, overlay=svc, exporter=svc,
         run_in_thread=_run_in_thread,
         storage_backend_factory=lambda: storage,
-        session_maker=None,
-        data_dir=Path("/tmp"),
+        session_maker=session_maker,
+        data_dir=data_dir,
     )
 
 
@@ -270,6 +297,31 @@ async def test_render_emits_steps(tmp_path):
     assert "crop" in steps
     assert "caption" in steps
     assert "export" in steps
+
+
+@pytest.mark.asyncio
+async def test_the_preview_object_carries_the_mixed_video(tmp_path):
+    """With remote storage there is no local file to serve, so the preview a
+    viewer gets is whatever was uploaded under the preview key. Uploading the
+    pre-mix render would leave remote previews silent while local ones play the
+    music."""
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+    track = SimpleNamespace(project_id="proj1", filename="bed.mp3")
+    track_path = tmp_path / "projects" / "proj1" / "audio" / "bed.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"music")
+
+    result = await render_clip(
+        _deps(svc, storage, session_maker=_FakeSessionMaker(track), data_dir=tmp_path),
+        _request(tmp_path, audio_config={"audio_track_id": "track-1", "volume": 0.2}),
+    )
+
+    assert result.final_video.name == "clip_001_mixed.mp4"
+    assert (
+        "clip_001_mixed.mp4",
+        "jobs/job1/clips/clip_001_captioned.mp4",
+    ) in storage.uploads
 
 
 @pytest.mark.asyncio

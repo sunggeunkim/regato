@@ -285,17 +285,6 @@ async def render_clip(
     else:
         final_video = segment_outputs[0]
 
-    # This is the file the clip's preview URL resolves to. The object store gets
-    # it under the preview key; local mode has no upload step, so the local file
-    # has to be sitting at that name too or the preview serves whatever stale
-    # render happens to be there - or nothing at all.
-    preview_path = request.clips_dir / f"{request.name}_captioned.mp4"
-    if final_video != preview_path:
-        shutil.copyfile(final_video, preview_path)
-    deps.storage_backend_factory().upload(
-        final_video, storage_keys.clip_captioned(request.job_id, request.name)
-    )
-
     # Step C: optional background-music mix
     if request.audio_config and request.audio_config.get("audio_track_id"):
         audio_track_path = await _resolve_audio_track(deps, request.audio_config["audio_track_id"])
@@ -340,6 +329,21 @@ async def render_clip(
                 outro_dur,
             )
             final_video = overlaid_path
+
+    # The file the clip's preview URL resolves to, taken here at the end rather
+    # than after the merge, because the music mix and the intro/outro overlays
+    # each replace the final video. The preview is the only thing most people
+    # look at, so it has to be the clip they will get: a preview missing the
+    # track someone just added reads as a failed mix, not as a preview that
+    # stops short. The object store gets it under the preview key; local mode has
+    # no upload step, so the local file has to be sitting at that name too or the
+    # preview serves whatever stale render happens to be there - or nothing at all.
+    preview_path = request.clips_dir / f"{request.name}_captioned.mp4"
+    if final_video != preview_path:
+        shutil.copyfile(final_video, preview_path)
+    deps.storage_backend_factory().upload(
+        final_video, storage_keys.clip_captioned(request.job_id, request.name)
+    )
 
     # Step E: export per platform (shared tail)
     exports = await export_video(
