@@ -168,7 +168,13 @@ const SPLIT_MARGIN = 1.0;
 export function splitRefusalReason(segments, sourceTime) {
   const offset = sourceToClipTime(segments, sourceTime);
   if (offset === null) {
-    return "The playhead is between segments, so it is not part of this clip. Move it using the clip timeline.";
+    // A clip of one piece has no clip timeline - it would be a relabelled copy
+    // of the one below it - so pointing there would send most users looking for
+    // a control that is not on their screen. For them the playhead is simply
+    // outside the clip, which the timeline they do have can fix.
+    return segments.length > 1
+      ? "The playhead is between segments, so it is not part of this clip. Move it using the clip timeline."
+      : "The playhead is outside the clip, so there is nothing to split there. Move it inside the highlighted range.";
   }
   if (offset < SPLIT_MARGIN) {
     return "The playhead is too close to the start of the clip to split there.";

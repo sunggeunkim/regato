@@ -110,8 +110,11 @@ def refuse_unless_clearly_a_dev_machine():
             "Refusing to run: this wipes every table it touches.\n"
             "Set REGATO_DEV_SEED=yes-wipe-my-local-database if that is what you want."
         )
-    host = urlsplit(settings.database_url.split("://", 1)[-1].split("@")[-1]).hostname
-    host = host or urlsplit("//" + settings.database_url.split("@")[-1]).hostname
+    # Everything after the last "@" is host/port/database; a URL with no
+    # credentials has no "@" at all, and rsplit leaves it whole either way. The
+    # "//" is what makes urlsplit read it as a network location rather than a path.
+    target = settings.database_url.split("://", 1)[-1].rsplit("@", 1)[-1]
+    host = urlsplit(f"//{target}").hostname
     if host not in LOCAL_HOSTS:
         sys.exit(f"Refusing to run: the database is at {host!r}, which is not this machine.")
 

@@ -56,11 +56,6 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const trimStart = active.start;
   const trimEnd = active.end;
 
-  // The transcript is fetched once, so it has to cover anywhere the editor can
-  // go: the whole span of the clip plus room to extend past either end.
-  const loadStart = Math.max(0, clip.start_time - CONTEXT_SECONDS);
-  const loadEnd = clip.end_time + CONTEXT_SECONDS;
-
   // The timeline below shows a window around the segment being trimmed, not
   // around the whole clip. For a clip of one segment those are the same thing,
   // which is the point - that view is unchanged. For a clip of several, a
@@ -194,7 +189,11 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
         // No clip-specific transcript, use full transcript as-is
       }
 
-      setWords(allWords.filter((w) => w.end >= loadStart && w.start <= loadEnd));
+      // The whole transcript, not a window around the clip. The editor can now
+      // add a piece from anywhere in the video, and a window around where the
+      // clip happened to be when it opened would leave that piece with no words
+      // at all - no captions for it after a save, and nothing to trim against.
+      setWords(allWords);
     } catch (err) {
       console.error('❌ loadTranscript error:', err);
       setWordsError(err.message || "Failed to load transcript");
@@ -506,7 +505,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       setError(splitRefusal);
       return;
     }
-    if (!confirm(`Split this clip in two at ${formatTimeInput(splitOffset)} into it?`)) {
+    if (!confirm(`Split this clip in two, ${formatTimeInput(splitOffset)} into the clip?`)) {
       return;
     }
     setIsSplitting(true);
@@ -708,7 +707,12 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               const { segments: next, error } = removeSegment(segments, i);
               setSegments(next);
               setSegmentError(error);
-              if (!error && activeIndex >= next.length) setActiveIndex(next.length - 1);
+              if (error) return;
+              // Removing a piece earlier in the list shifts every later one down
+              // by one, so holding the index would silently move the trim
+              // controls onto a different piece than the one being edited.
+              if (i < activeIndex) setActiveIndex(activeIndex - 1);
+              else if (i === activeIndex) setActiveIndex(Math.min(i, next.length - 1));
             }}
             onMove={(i, direction) => {
               const next = moveSegment(segments, i, direction);

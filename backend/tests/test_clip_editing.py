@@ -872,3 +872,4 @@ async def test_edited_transcript_survives_reload(user_client, db):
         ("THIS", 15.0),
         ("a", 25.0),
     ]
+

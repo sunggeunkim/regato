@@ -37,13 +37,35 @@ export default function ClipTimeline({ segments, currentTime, onSeek }) {
       </div>
 
       <div
-        className="relative h-6 flex rounded overflow-hidden cursor-pointer bg-gray-100"
+        className="relative h-6 flex rounded overflow-hidden cursor-pointer bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        role="slider"
+        tabIndex={0}
+        aria-label="Position in the clip as it plays"
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={offset ?? 0}
+        aria-valuetext={offset === null ? "between segments" : formatTime(offset)}
         onClick={(e) => {
           const box = e.currentTarget.getBoundingClientRect();
           const at = ((e.clientX - box.left) / box.width) * total;
           onSeek(clipToSourceTime(segments, at));
         }}
-        title="Click to move the playhead to that moment of the clip"
+        // This is the only surface that positions the playhead on the rendered
+        // clip, and splitting asks a question about that timeline, so without
+        // keys a keyboard user could not split a multi-segment clip at all.
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 1 : 0.1;
+          const from = offset ?? 0;
+          let next = null;
+          if (e.key === "ArrowLeft") next = Math.max(0, from - step);
+          else if (e.key === "ArrowRight") next = Math.min(total, from + step);
+          else if (e.key === "Home") next = 0;
+          else if (e.key === "End") next = total;
+          if (next === null) return;
+          e.preventDefault();
+          onSeek(clipToSourceTime(segments, next));
+        }}
+        title="Click or use the arrow keys to move the playhead to that moment of the clip"
       >
         {segments.map((s, i) => (
           <div

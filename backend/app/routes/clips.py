@@ -527,9 +527,18 @@ def _coerce_bounds(start_raw, end_raw, label: str) -> tuple[float, float]:
 def _parse_segment_list(raw) -> list[tuple[float, float]]:
     """Validate a caller-supplied list of source ranges for one clip.
 
-    Segments must be ordered and must not overlap: the renderer stitches them in
-    the order given, so an overlapping or reversed list would silently duplicate
-    or drop footage rather than fail. Returns them as (start, end) pairs.
+    The list is playback order, and that is the user's to decide: a clip may
+    open on a later moment than it closes on, which is the whole point of
+    arranging a story from beats. So the order is kept exactly as given and
+    never sorted.
+
+    Segments must not overlap, which is a fact about the ranges rather than
+    about their position in the list - the renderer stitches them in the order
+    given, so an overlap would play the same footage twice however they are
+    arranged. Judging it by comparing each segment to the one before it in the
+    list only works for a list that ascends, and would reject an arrangement
+    that is perfectly renderable. Returns them as (start, end) pairs, in the
+    order given.
     """
     if not isinstance(raw, list) or not raw:
         raise HTTPException(status_code=400, detail="segments must be a non-empty list")
@@ -540,21 +549,21 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
         )
 
     segments: list[tuple[float, float]] = []
-    previous_end: float | None = None
     for index, seg in enumerate(raw):
         if not isinstance(seg, dict) or "start" not in seg or "end" not in seg:
             raise HTTPException(
                 status_code=400,
                 detail=f"segment {index} must be an object with start and end",
             )
-        start, end = _coerce_bounds(seg["start"], seg["end"], f"segment {index}")
-        if previous_end is not None and start < previous_end:
+        segments.append(_coerce_bounds(seg["start"], seg["end"], f"segment {index}"))
+
+    in_source_order = sorted(segments)
+    for earlier, later in zip(in_source_order, in_source_order[1:]):
+        if later[0] < earlier[1]:
             raise HTTPException(
                 status_code=400,
-                detail="segments must be ordered and must not overlap",
+                detail="segments must not overlap, or the same moment would play twice",
             )
-        previous_end = end
-        segments.append((start, end))
     return segments
 
 
@@ -1120,7 +1129,7 @@ async def split_clip_endpoint(
     try:
         clip_offset = float(clip_offset)
     except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="clip_offset must be a number")
+        raise HTTPException(status_code=400, detail="clip_offset must be a number") from None
     if not math.isfinite(clip_offset):
         raise HTTPException(status_code=400, detail="clip_offset must be a finite number")
 
