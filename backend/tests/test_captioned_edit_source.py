@@ -179,8 +179,11 @@ async def test_a_multi_segment_half_of_a_split_is_captioned_from_its_own_video(
     monkeypatch.setattr("app.services.merger.merge_clips", _mock_merge_clips)
     monkeypatch.setattr("app.services.exporter.export_for_platform", _mock_export_for_platform)
 
+    # Split takes a position on the rendered clip, not a source time. This clip
+    # plays 10s-20s then 50s-60s then 80s-90s, so ten seconds in is the moment
+    # the second range starts.
     split = await user_client.post(
-        "/api/clips/ce-clip-4/split", json={"split_time": 50.0}
+        "/api/clips/ce-clip-4/split", json={"clip_offset": 10.0}
     )
     assert split.status_code == 200, split.text
 
