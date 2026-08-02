@@ -101,6 +101,12 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS title_prefix VARCHAR(200)"
         ))
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS source_key VARCHAR(200)"
+        ))
+        await conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_jobs_source_key ON jobs (source_key)"
+        ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
         stranded = await fail_stranded_jobs(db)

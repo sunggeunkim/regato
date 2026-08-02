@@ -47,6 +47,10 @@ class FakeTranscriber:
         self.calls: list[tuple] = []
 
     def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:
+        # Whisper cannot transcribe a file that is not there, so neither may
+        # this. A stand-in that accepts a missing input lets a pipeline that
+        # never produced one pass.
+        assert Path(video_path).exists(), f"source video missing: {video_path}"
         self.calls.append((video_path, job_dir))
         words = [
             Word(start=0.0, end=1.0, text="Hello"),
@@ -97,24 +101,34 @@ class FakeFfmpegService:
         self.name = name
         self.calls: list[tuple] = []
 
+    def _require(self, path) -> None:
+        # ffmpeg fails when its input is not there, so this fails too. A
+        # stand-in that quietly invents an output for a missing input passes
+        # code that the real tool would reject.
+        assert Path(path).exists(), f"{self.name} input missing: {path}"
+
     def _touch(self, path: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.name.encode())
         return path
 
     def extract_clip(self, source, start, end, output):
+        self._require(source)
         self.calls.append(("extract", source, start, end, output))
         return self._touch(output)
 
     def crop_to_vertical(self, input_path, output_path):
+        self._require(input_path)
         self.calls.append(("crop", input_path, output_path))
         return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
+        self._require(video_path)
         self.calls.append(("caption", video_path, len(words), output_path))
         return self._touch(output_path)
 
     def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        self._require(input_path)
         self.calls.append(("export", input_path, platform, output_path, max_duration))
         return self._touch(output_path)
 
@@ -417,4 +431,37 @@ async def test_a_new_run_does_not_inherit_an_older_runs_cancel(
     loaded = await get_job(db, job_id)
     assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
     assert len(fakes["downloader"].calls) == 1
+    assert len(fakes["transcriber"].calls) == 1
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_a_job_with_no_source_key_runs_the_whole_pipeline(
+    db, pipeline_user, tmp_path
+):
+    """Jobs made before source keys existed have none, and no stage may care.
+    "We do not know which video this is" is never a reason to behave
+    differently: the run is the ordinary run, and the key is still absent at
+    the end because nothing invented one."""
+    from tests.conftest import TestSessionLocal
+
+    job_id = "pipe-no-source-key"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=pipeline_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+        source_key=None,
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
+    assert loaded.source_key is None
+    assert len(loaded.clips) == 2
     assert len(fakes["transcriber"].calls) == 1
