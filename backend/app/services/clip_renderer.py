@@ -260,7 +260,7 @@ async def render_clip(
     # drift late, and further behind at every further join.
     edit_base = request.clips_dir / f"{request.name}_cropped.mp4"
     if multi_segment:
-        await step("merging", f"Merging {len(cropped_outputs)} segments...")
+        await step("merging", "Stitching the clip video...")
         await deps.run_in_thread(deps.merger.merge_clips, cropped_outputs, edit_base, "cut")
     deps.storage_backend_factory().upload(
         edit_base, storage_keys.clip_cropped(request.job_id, request.name)
