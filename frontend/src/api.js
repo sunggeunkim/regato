@@ -500,12 +500,20 @@ export async function reExportClip(clipId, platforms) {
   return res.json();
 }
 
-export async function splitClip(clipId, splitTime) {
+/**
+ * Cut a clip in two at a position on the rendered clip - seconds from the
+ * start of the video the user is watching, not a moment in the source.
+ */
+export async function splitClip(clipId, clipOffset) {
   const res = await fetch(`${API_BASE}/clips/${clipId}/split`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ split_time: splitTime }),
+    body: JSON.stringify({ clip_offset: clipOffset }),
   });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw new Error(error.detail || "Could not split the clip");
+  }
   return res.json();
 }
 

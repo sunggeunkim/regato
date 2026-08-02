@@ -61,30 +61,38 @@ export function clipToSourceTime(segments, clipTime) {
 /**
  * Insert a new segment at a source-video moment.
  *
- * Placed in the list by where it starts, so the segments a user sees stay in a
- * sensible order without silently reordering ones they arranged themselves.
+ * The list is playback order, which is the user's to decide. While it is still
+ * in source order - which is every clip until somebody reorders one - the new
+ * piece slots in where it belongs, so an ordinary clip stays readable. Once it
+ * is not, the new piece goes on the end: rearranging what somebody arranged
+ * deliberately, as a side effect of adding, would be the worse surprise.
+ *
  * Refuses a position already covered, since that would play the same footage
  * twice.
  */
 export function addSegmentAt(segments, sourceTime, { length = 5, videoDuration } = {}) {
+  const refuse = (error) => ({ segments, index: -1, error });
+
   const covered = segments.some((s) => sourceTime >= s.start && sourceTime <= s.end);
-  if (covered) return { segments, error: "That moment is already in the clip." };
+  if (covered) return refuse("That moment is already in the clip.");
 
   const limit = videoDuration ?? sourceTime + length;
   const start = Math.max(0, sourceTime);
   const end = Math.min(limit, start + length);
   if (end - start < 0.1) {
-    return { segments, error: "Not enough video left here to add a segment." };
+    return refuse("Not enough video left here to add a segment.");
   }
 
   const added = { start, end };
   const overlapping = segments.some((s) => added.start < s.end && added.end > s.start);
   if (overlapping) {
-    return { segments, error: "That would overlap a segment already in the clip." };
+    return refuse("That would overlap a segment already in the clip.");
   }
 
-  const next = [...segments, added].sort((a, b) => a.start - b.start);
-  return { segments: next, error: null };
+  const next = isOutOfOrder(segments)
+    ? [...segments, added]
+    : [...segments, added].sort((a, b) => a.start - b.start);
+  return { segments: next, index: next.indexOf(added), error: null };
 }
 
 export function removeSegment(segments, index) {
@@ -133,6 +141,48 @@ export function validationError(segments) {
     }
   }
   return null;
+}
+
+// How close to either end of the rendered clip a split may be asked for.
+// Mirrors MINIMUM_SPLIT_MARGIN in the backend's clips route, so the button is
+// disabled for the same reason the server would refuse.
+const SPLIT_MARGIN = 0.5;
+
+/**
+ * Why the clip cannot be split where the playhead is, or null when it can.
+ *
+ * The playhead is a source time, but the question is about the rendered clip -
+ * the video the user is watching, running from 0 to the total footage kept.
+ * Measuring against the source instead is the mistake this replaces: it put
+ * the whole of a multi-segment clip out of reach and treated the gaps as if
+ * they were part of it.
+ */
+export function splitRefusalReason(segments, sourceTime) {
+  const offset = sourceToClipTime(segments, sourceTime);
+  if (offset === null) {
+    return "The playhead is in a gap, which is not part of this clip.";
+  }
+  if (offset < SPLIT_MARGIN) {
+    return "The playhead is too close to the start of the clip to split there.";
+  }
+  if (offset > totalDuration(segments) - SPLIT_MARGIN) {
+    return "The playhead is too close to the end of the clip to split there.";
+  }
+  return null;
+}
+
+/**
+ * The words the clip says, in the order it says them.
+ *
+ * A word counts as in a segment when it overlaps it at all, matching how the
+ * renderer cuts: a word straddling an edge is still heard. Taking the segments
+ * in turn rather than filtering the whole list keeps the result in playback
+ * order, so a clip that opens on a later moment reads the way it plays.
+ */
+export function wordsInSegments(words, segments) {
+  return segments.flatMap((s) =>
+    words.filter((w) => w.end > s.start && w.start < s.end),
+  );
 }
 
 /** True when the segments are not in ascending source order. */

@@ -9,8 +9,10 @@ import {
   removeSegment,
   segmentsOf,
   sourceToClipTime,
+  splitRefusalReason,
   totalDuration,
   validationError,
+  wordsInSegments,
 } from "./clipSegments";
 
 const THREE = [
@@ -95,6 +97,11 @@ describe("adding a segment", () => {
     expect(segments.map((s) => s.start)).toEqual([10, 50, 80, 100]);
   });
 
+  it("says where the new segment landed, so the editor can select it", () => {
+    const { segments, index } = addSegmentAt(THREE, 80, { videoDuration: 200 });
+    expect(segments[index]).toEqual({ start: 80, end: 85 });
+  });
+
   it("refuses a moment already in the clip, which would play it twice", () => {
     const { segments, error } = addSegmentAt(THREE, 55, { videoDuration: 200 });
     expect(error).toMatch(/already in the clip/);
@@ -104,6 +111,16 @@ describe("adding a segment", () => {
   it("refuses when the new segment would overlap an existing one", () => {
     const { error } = addSegmentAt(THREE, 47, { length: 5, videoDuration: 200 });
     expect(error).toMatch(/overlap/);
+  });
+
+  it("appends to a set the user arranged, rather than undoing the arrangement", () => {
+    const arranged = [
+      { start: 100, end: 110 },
+      { start: 10, end: 20 },
+    ];
+    const { segments, error } = addSegmentAt(arranged, 50, { videoDuration: 200 });
+    expect(error).toBeNull();
+    expect(segments.map((s) => s.start)).toEqual([100, 10, 50]);
   });
 
   it("clamps to the end of the video rather than running past it", () => {
@@ -179,6 +196,66 @@ describe("what can be saved", () => {
         { start: 10, end: 55 },
       ]),
     ).toMatch(/overlap/);
+  });
+});
+
+describe("whether the playhead is somewhere the clip can be split", () => {
+  it("accepts a moment inside the clip, well away from either end", () => {
+    expect(splitRefusalReason(THREE, 55)).toBeNull();
+  });
+
+  it("refuses a moment in a gap, which is not part of the clip", () => {
+    expect(splitRefusalReason(THREE, 30)).toMatch(/not part of this clip/);
+  });
+
+  it("refuses too near the start of the rendered clip, not of the source", () => {
+    // 100.2 is 20.2 seconds into the rendered clip but only 0.2 into its own
+    // segment; what matters is the rendered position, so this is fine.
+    expect(splitRefusalReason(THREE, 100.2)).toBeNull();
+    expect(splitRefusalReason(THREE, 10.2)).toMatch(/too close to the start/);
+  });
+
+  it("refuses too near the end of the rendered clip", () => {
+    expect(splitRefusalReason(THREE, 109.8)).toMatch(/too close to the end/);
+  });
+
+  it("measures the rendered clip even when the segments play out of order", () => {
+    const arranged = [
+      { start: 100, end: 110 },
+      { start: 10, end: 20 },
+    ];
+    // Source 10.2 is 10.2 seconds into this clip, comfortably inside it, even
+    // though it is 0.2 seconds into its own segment.
+    expect(splitRefusalReason(arranged, 10.2)).toBeNull();
+    expect(splitRefusalReason(arranged, 100.2)).toMatch(/too close to the start/);
+  });
+});
+
+describe("the words a clip actually says", () => {
+  const WORDS = [
+    { text: "before", start: 5, end: 8 },
+    { text: "first", start: 12, end: 14 },
+    { text: "gap", start: 30, end: 32 },
+    { text: "second", start: 52, end: 54 },
+    { text: "after", start: 150, end: 152 },
+  ];
+
+  it("keeps only the words inside a segment, dropping the gaps", () => {
+    expect(wordsInSegments(WORDS, THREE).map((w) => w.text)).toEqual([
+      "first",
+      "second",
+    ]);
+  });
+
+  it("reads them in playback order, not in source order", () => {
+    const arranged = [
+      { start: 50, end: 65 },
+      { start: 10, end: 20 },
+    ];
+    expect(wordsInSegments(WORDS, arranged).map((w) => w.text)).toEqual([
+      "second",
+      "first",
+    ]);
   });
 });
 
