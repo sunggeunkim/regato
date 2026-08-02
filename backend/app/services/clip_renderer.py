@@ -208,6 +208,7 @@ async def render_clip(
     """
     step = on_step or _noop
     multi_segment = len(request.segments) > 1
+    captions_enabled = request.caption_enabled and request.transcript is not None
     _clear_previous_intermediates(request.clips_dir, request.name)
 
     # Step A: extract + crop + optional caption, per segment
@@ -228,7 +229,7 @@ async def render_clip(
         await deps.run_in_thread(deps.cropper.crop_to_vertical, raw_path, cropped_path)
         cropped_outputs.append(cropped_path)
 
-        if request.caption_enabled and request.transcript is not None:
+        if captions_enabled:
             await step("caption", f"Captioning segment {seg_idx + 1}...")
             words = request.transcript.get_words_in_range(seg_start, seg_end)
             captioned_path = request.clips_dir / f"{seg_name}_captioned.mp4"
@@ -249,19 +250,27 @@ async def render_clip(
     # multi-segment one needs its crops stitched, and that stitch is worth a pass
     # of its own: without it there is no file holding the clip as the viewer sees
     # it, and the only way to caption the clip later is to guess at a leftover.
+    #
+    # The stitch is always a plain cut, whatever transition the clip carries,
+    # because this file has to run on the clip's nominal timeline - the plain sum
+    # of its segment durations. That is the only timeline the stored transcript
+    # can be rebased onto: a caption burn later offsets each word by the
+    # durations of the segments before it. A crossfade eats fade_duration of
+    # running time at every join, so a crossfaded base with those timings would
+    # drift late, and further behind at every further join.
     edit_base = request.clips_dir / f"{request.name}_cropped.mp4"
     if multi_segment:
         await step("merging", f"Merging {len(cropped_outputs)} segments...")
-        await deps.run_in_thread(
-            deps.merger.merge_clips, cropped_outputs, edit_base, request.transition or "cut"
-        )
+        await deps.run_in_thread(deps.merger.merge_clips, cropped_outputs, edit_base, "cut")
     deps.storage_backend_factory().upload(
         edit_base, storage_keys.clip_cropped(request.job_id, request.name)
     )
 
     # Step B2: merge the captioned segments, when there are any. With captions
     # off the segment outputs are the crops, so the stitch above already is it.
-    if multi_segment and segment_outputs != cropped_outputs:
+    # This pass is not a repeat of Step B: different inputs, captioned segments
+    # rather than bare crops, and the clip's own transition rather than a cut.
+    if multi_segment and captions_enabled:
         await step("merging", f"Merging {len(segment_outputs)} captioned segments...")
         merged_path = request.clips_dir / f"{request.name}_merged.mp4"
         await deps.run_in_thread(

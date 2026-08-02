@@ -129,11 +129,26 @@ async def test_render_multi_segment_merges(tmp_path):
     assert kinds.count("crop") == 2
     assert kinds.count("caption") == 2
     # Two stitches: the crops into the clip's uncaptioned video, and the
-    # captioned segments into the final one. Both carry the transition, so a
-    # captioned version burned from the first cuts where the preview cuts.
+    # captioned segments into the final one.
     assert kinds.count("merge") == 2
     assert result.final_video.name == "clip_001_merged.mp4"
-    assert all(c[3] == "crossfade" for c in svc.calls if c[0] == "merge")
+
+
+@pytest.mark.asyncio
+async def test_edit_base_is_cut_even_when_the_clip_crossfades(tmp_path):
+    """A crossfade eats fade time at every join, so a crossfaded edit base would
+    run shorter than the sum of its segments - the timeline a caption burn
+    rebases words onto later. The base is stitched with a plain cut so those
+    timings hold; only the final video gets the clip's transition."""
+    svc = _FakeFfmpeg("svc")
+    result = await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)], transition="crossfade"),
+    )
+
+    merges = {c[2]: c[3] for c in svc.calls if c[0] == "merge"}
+    assert merges[result.edit_base] == "cut"
+    assert merges[result.final_video] == "crossfade"
 
 
 @pytest.mark.asyncio

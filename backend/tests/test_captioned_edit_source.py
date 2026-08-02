@@ -368,3 +368,64 @@ async def test_a_story_clip_is_captioned_from_the_video_its_pipeline_run_made(
     )
     assert res.status_code == 200, res.text
     assert burned_from == [b"[1.0-3.0][6.0-8.0]"]
+
+
+@pytest.mark.asyncio
+async def test_merging_a_legacy_multi_segment_clip_ignores_a_stale_render(
+    user_client, db, monkeypatch
+):
+    """Merging is the fourth consumer of a clip's uncaptioned video, and it used
+    to name that file by the same convention. For a multi-segment clip rendered
+    before the file was recorded, the file under that name is a leftover from a
+    render of a different shape, and merging it in puts footage the user never
+    chose into a finished video with no error anywhere."""
+    from app.routes import clips as clips_routes
+
+    recorded = await _seed_clip(
+        db, job_id="mg-src-1", clip_id="mg-src-clip-1",
+        segments=[(10.0, 20.0)], edit_base_filename="clip_001_cropped.mp4",
+    )
+    (recorded / "clip_001_cropped.mp4").write_bytes(b"first-clip-video")
+
+    legacy = await _seed_clip(
+        db, job_id="mg-src-2", clip_id="mg-src-clip-2",
+        segments=[(10.0, 20.0), (30.0, 40.0)],
+    )
+    (legacy / "clip_001_cropped.mp4").write_bytes(b"stale-single-segment-render")
+    (legacy / "clip_001.mp4").write_bytes(b"second-clip-extracted")
+
+    real_run = clips_routes._run_merge_pipeline
+    captured = {}
+
+    async def _capture(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(clips_routes, "_run_merge_pipeline", _capture)
+
+    res = await user_client.post(
+        "/api/clips/merge",
+        json={
+            "clip_ids": ["mg-src-clip-1", "mg-src-clip-2"],
+            "transition": "none",
+            "platforms": ["instagram"],
+        },
+    )
+    assert res.status_code == 200, res.text
+
+    merged_from = []
+
+    def _spy_merge(paths, output, transition="cut", fade_duration=0.5):
+        merged_from.extend(_read(p) for p in paths)
+        return _write(output, b"".join(_read(p) for p in paths))
+
+    monkeypatch.setattr("app.services.merger.merge_clips", _spy_merge)
+    monkeypatch.setattr(
+        "app.services.exporter.export_for_platform",
+        lambda input_path, platform, output_path, max_duration=None: _write(
+            output_path, _read(input_path)
+        ),
+    )
+
+    await real_run(**captured)
+
+    assert merged_from == [b"first-clip-video", b"second-clip-extracted"]

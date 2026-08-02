@@ -232,6 +232,11 @@ class ClipRecord(Base):
     # shape, and guessing it is how captions ended up burned onto a leftover file
     # from a render with a different shape. NULL for clips rendered before this
     # was recorded.
+    #
+    # Every write site records "{artifact_name}_cropped.mp4" today, so in
+    # practice the value carries one bit: this render wrote a whole-clip
+    # uncaptioned video. The column is here to tell a recorded render from a
+    # guess, not because the name varies - there is no case where it differs.
     edit_base_filename: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

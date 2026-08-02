@@ -312,7 +312,10 @@ async def merge_clips_endpoint(
     asyncio.create_task(
         _run_merge_pipeline(
             job_id=job_id,
-            clip_records=[(c.job_id, c.resolved_artifact_name) for c in clip_records],
+            clip_records=[
+                (c.job_id, c.resolved_artifact_name, c.resolved_edit_base_filename)
+                for c in clip_records
+            ],
             transition=merger_transition,
             fade_duration=float(fade_duration),
             platforms=platform_list,
@@ -325,7 +328,7 @@ async def merge_clips_endpoint(
 
 async def _run_merge_pipeline(
     job_id: str,
-    clip_records: list[tuple[str, str]],
+    clip_records: list[tuple[str, str, str | None]],
     transition: str,
     fade_duration: float,
     platforms: list[str],
@@ -351,17 +354,32 @@ async def _run_merge_pipeline(
             await db.commit()
         event_bus.publish(job_id, "progress", {"percent": 10, "message": "Collecting source clips..."})
 
-        # Collect clip file paths (prefer captioned, fall back to cropped, then
-        # the raw extracted clip). Keys come from the storage-keys builders.
+        # Collect clip file paths: the preview first, then the clip's own
+        # uncaptioned video, then the raw extracted clip. Keys come from the
+        # storage-keys builders.
+        #
+        # The uncaptioned video is only ever the file the clip records. There is
+        # no fall back to a bare {name}_cropped.mp4 by convention: for a clip
+        # made of several ranges nothing under that name belongs to this clip,
+        # it is a leftover from a render of a different shape, and merging it in
+        # would put the wrong footage in a finished video with no error anywhere.
         clip_paths = []
-        for source_job_id, clip_name in clip_records:
+        for source_job_id, clip_name, edit_base_filename in clip_records:
             candidates = [
-                ("_captioned.mp4", storage_keys.clip_captioned(source_job_id, clip_name)),
-                ("_cropped.mp4", storage_keys.clip_cropped(source_job_id, clip_name)),
-                (".mp4", storage_keys.clip_extracted(source_job_id, clip_name)),
+                (
+                    f"{clip_name}_captioned.mp4",
+                    storage_keys.clip_captioned(source_job_id, clip_name),
+                ),
             ]
-            for suffix, key in candidates:
-                candidate = settings.data_dir / "jobs" / source_job_id / "clips" / f"{clip_name}{suffix}"
+            if edit_base_filename:
+                candidates.append(
+                    (edit_base_filename, storage_keys.clip_cropped(source_job_id, clip_name))
+                )
+            candidates.append(
+                (f"{clip_name}.mp4", storage_keys.clip_extracted(source_job_id, clip_name))
+            )
+            for filename, key in candidates:
+                candidate = settings.data_dir / "jobs" / source_job_id / "clips" / filename
                 get_storage_backend().download(key, candidate)
                 if candidate.exists():
                     clip_paths.append(candidate)
