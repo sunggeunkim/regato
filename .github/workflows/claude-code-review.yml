@@ -21,15 +21,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
-      issues: read
+      # The review is only useful if it can be posted back, and the last step of
+      # the code-review command is `gh pr comment`. Read-only means the run
+      # finishes, reports success, and delivers nothing.
+      pull-requests: write
+      issues: write
       id-token: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # One of the reviewer agents reads git blame and history, so it needs
+          # more than the tip commit.
+          fetch-depth: 0
 
       - name: Run Claude Code Review
         id: claude-review
@@ -39,6 +44,15 @@ jobs:
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
           prompt: '/code-review:code-review ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
+          # The command's own `allowed-tools` frontmatter does not reach the
+          # action, so without this the run burns turns on denied tool calls and
+          # posts nothing. Task is needed because the command fans out to five
+          # parallel reviewer agents.
+          claude_args: >-
+            --allowedTools "Task,Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh pr list:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(git log:*),Bash(git blame:*),Bash(git diff:*),Bash(git show:*),Bash(git rev-parse:*)"
+          # Until we have seen this post a review, keep the transcript visible so
+          # any remaining denied tool shows up by name instead of as a count.
+          show_full_output: true
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
 
