@@ -15,6 +15,7 @@ import {
   validationError,
   wordsInSegments,
   wordsInWindow,
+  wordsWithinReach,
 } from "./clipSegments";
 
 const THREE = [
@@ -307,6 +308,38 @@ describe("putting a clip's edited words back among the job's", () => {
     expect(spliceEditedWords(JOB, edited, arranged).map((w) => w.start)).toEqual([
       5, 12, 30, 55, 200,
     ]);
+  });
+});
+
+describe("the words saved as a clip's own transcript", () => {
+  const WORDS = [
+    { text: "far-before", start: 5, end: 8 },
+    { text: "just-before", start: 55, end: 58 },
+    { text: "inside", start: 102, end: 104 },
+    { text: "just-after", start: 152, end: 155 },
+    { text: "far-after", start: 400, end: 402 },
+  ];
+  const ONE = [{ start: 100, end: 110 }];
+
+  it("keeps the clip's words and as much either side as an edge can reach", () => {
+    // 60s is what the trim controls allow, so those words are what a later
+    // session can pull in - and what it would otherwise find missing.
+    expect(wordsWithinReach(WORDS, ONE, 60).map((w) => w.text)).toEqual([
+      "just-before",
+      "inside",
+      "just-after",
+    ]);
+  });
+
+  it("drops the rest, rather than filing the whole video under one clip", () => {
+    const saved = wordsWithinReach(WORDS, ONE, 60).map((w) => w.text);
+    expect(saved).not.toContain("far-before");
+    expect(saved).not.toContain("far-after");
+  });
+
+  it("reaches around every segment of a clip, not just the first", () => {
+    const two = [{ start: 100, end: 110 }, { start: 380, end: 390 }];
+    expect(wordsWithinReach(WORDS, two, 60).map((w) => w.text)).toContain("far-after");
   });
 });
 

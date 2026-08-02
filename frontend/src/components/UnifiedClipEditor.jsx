@@ -21,6 +21,7 @@ import {
   validationError,
   wordsInSegments,
   wordsInWindow,
+  wordsWithinReach,
 } from "../clipSegments";
 
 // Utility functions from ClipEditor
@@ -520,6 +521,16 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     }
   };
 
+  // What gets stored as the clip's transcript: its own words, plus as much
+  // either side as an edge can be dragged. The editor holds the whole video's
+  // words so that a segment can be added from anywhere, but filing all of them
+  // under one clip would put a copy of the job transcript beside every clip
+  // anyone word-edited.
+  const savedWords = useMemo(
+    () => wordsWithinReach(words, segments, CONTEXT_SECONDS),
+    [words, segments],
+  );
+
   const handleSave = async () => {
     // Validate version name
     if (!versionName.trim()) {
@@ -544,14 +555,14 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       }
       // Case 2: Only words changed
       else if (wordsChanged && !boundariesChanged) {
-        await editClipTranscript(clip.id, words);
+        await editClipTranscript(clip.id, savedWords);
       }
       // Case 3: Both changed - sequential execution
       else if (boundariesChanged && wordsChanged) {
         // First trim (establishes new boundaries)
         await trimClip(clip.id, segments);
         // Then apply word edits within new boundaries
-        await editClipTranscript(clip.id, words);
+        await editClipTranscript(clip.id, savedWords);
       }
 
       // Generate versioned edit (both captioned and clean)

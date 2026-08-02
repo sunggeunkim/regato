@@ -223,6 +223,26 @@ export function spliceEditedWords(jobWords, editedWords, segments) {
 }
 
 /**
+ * The words within reach of a clip: those inside its segments, plus those close
+ * enough to an edge to be pulled in by extending one.
+ *
+ * This is what the editor saves as the clip's transcript. The backend keeps only
+ * the words inside the segments and drops the rest, so the surplus is not there
+ * for the render - it is there for the next edit session, which loads the saved
+ * words over the job's own and would otherwise find nothing where it had
+ * extended a segment.
+ *
+ * The reach is bounded because the clip is: an edge can only be dragged so far.
+ * Saving everything the editor happens to be holding would file a copy of the
+ * whole video's transcript under each clip that was ever word-edited.
+ */
+export function wordsWithinReach(words, segments, reach) {
+  return words.filter((w) =>
+    segments.some((s) => w.end > s.start - reach && w.start < s.end + reach),
+  );
+}
+
+/**
  * The words a view covering [start, end] of the source video can draw.
  *
  * The word track lays words out as a fraction of the window it is given, so a

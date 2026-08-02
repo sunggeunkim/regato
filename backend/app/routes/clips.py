@@ -588,6 +588,11 @@ MINIMUM_CLIP_DURATION = 1.0
 MINIMUM_SPLIT_MARGIN = MINIMUM_CLIP_DURATION
 
 
+def _in_seconds(value: float) -> str:
+    """A duration for a person to read, without "1 seconds" in it."""
+    return f"{value:g} second" + ("" if value == 1 else "s")
+
+
 def _require_minimum_duration(
     segments: list[tuple[float, float]], subject: str | None = None
 ) -> float:
@@ -1136,21 +1141,16 @@ async def split_clip_endpoint(
     clip_segments = clip.resolved_segments
     clip_length = sum(end - start for start, end in clip_segments)
 
+    margin = _in_seconds(MINIMUM_SPLIT_MARGIN)
     if clip_offset < MINIMUM_SPLIT_MARGIN:
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"clip_offset must be at least {MINIMUM_SPLIT_MARGIN:g} seconds "
-                "after the start of the clip"
-            ),
+            detail=f"clip_offset must be at least {margin} after the start of the clip",
         )
     if clip_offset > clip_length - MINIMUM_SPLIT_MARGIN:
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"clip_offset must be at least {MINIMUM_SPLIT_MARGIN:g} seconds "
-                "before the end of the clip"
-            ),
+            detail=f"clip_offset must be at least {margin} before the end of the clip",
         )
 
     first_segments, second_segments = _partition_at_clip_offset(clip_segments, clip_offset)
