@@ -236,7 +236,7 @@ A version entry looks like this:
   Each names a file in the job's `clips` directory and, with `storage_keys.clip_export`, an object in storage.
 - `captioned_filename` is `null` when the version was saved without burning captions, and `caption_style_filename` is `null` when the clip had no caption style of its own at the time.
 - `timebase` records which timeline the versioned transcript uses.
-  Versions written today always say `"absolute"`, meaning the word times are source-video times.
+  Versions written by the current backend always say `"absolute"`, meaning the word times are source-video times.
   Older entries have no `timebase` field at all; see "Reading a version" below for how those are handled.
 - `boundaries` records where the clip sat in the source video when the version was saved.
 
@@ -284,7 +284,8 @@ When it is false, `captioned_filename` and `captioned_url` are both `null`, both
 Consumers must handle that null rather than building a URL out of a missing filename.
 
 Captions are burned onto the cropped video, which starts at 0:00, so the word times are rebased onto the clip's own timeline for the burn.
-The transcript saved with the version keeps absolute source times, the timebase every persisted transcript in this system uses.
+The transcript saved with the version keeps absolute source times, which is what this endpoint always writes and what `"timebase": "absolute"` on the entry records.
+Versions saved before that field existed are not all absolute, which is why reading one back is more involved than reading it as written; see "Reading a version whose timebase is unrecorded" below.
 
 The version's caption style file is written only when the clip has a style of its own.
 A clip falling back to the job's default style saves no style file, and `caption_style_filename` is `null`.
