@@ -82,6 +82,39 @@ def _sanitize_version_name(name: str) -> str:
     return sanitized.lower()[:50]  # Max 50 chars
 
 
+def _require_edit_base(clip, clips_dir: Path) -> Path:
+    """The local file holding this clip's whole video without captions.
+
+    Every endpoint that re-encodes a clip - burning captions into a version, or
+    re-exporting it per platform - starts from this one file, and each of them
+    used to name it by convention. The convention only ever held for a clip that
+    is a single range, so for a clip made of several ranges it either named
+    nothing or, when an earlier render of the same clip had left a file there,
+    named a video of the wrong shape. Publishing that is worse than failing: it
+    looks like a finished clip.
+
+    Raises 409 when the clip does not record which file that is. The answer then
+    is to re-render the clip, never to fall back to what happens to be on disk.
+    """
+    filename = clip.resolved_edit_base_filename
+    if filename is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This clip was rendered before its video was recorded, so there is "
+                "no way to tell which file holds it. Re-render the clip, then try "
+                "again."
+            ),
+        )
+    path = clips_dir / filename
+    get_storage_backend().download(
+        storage_keys.clip_cropped(clip.job_id, clip.resolved_artifact_name), path
+    )
+    if not path.exists():
+        raise HTTPException(status_code=400, detail="Cropped video not found")
+    return path
+
+
 @router.get("/jobs/{job_id}/clips")
 async def get_clips(
     job_id: str,
@@ -847,11 +880,7 @@ async def edit_clip_transcript(
     logger.info(f"Saved clip transcript to {clip_transcript_path} ({len(words)} words)")
     get_storage_backend().upload(clip_transcript_path, storage_keys.clip_transcript(job_id, clip_name))
 
-    # Find the cropped source file
-    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-    get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
-    if not cropped_path.exists():
-        raise HTTPException(status_code=400, detail="Cropped video file not found")
+    cropped_path = _require_edit_base(clip, clips_dir)
 
     # Skip caption burning - subtitles available as separate download
     # The edited transcript is saved and will be used for subtitle file generation
@@ -912,11 +941,7 @@ async def re_caption_clip(
     clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
-    # Find the cropped source file
-    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-    get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
-    if not cropped_path.exists():
-        raise HTTPException(status_code=400, detail="Cropped video file not found")
+    cropped_path = _require_edit_base(clip, clips_dir)
 
     # Skip caption burning - subtitles available as separate download
     # Note: This endpoint now just re-exports the clip without burning captions
@@ -1418,22 +1443,9 @@ async def generate_captioned_edit(
     # Sanitize name for filename
     safe_name = _sanitize_version_name(version_name)
 
-    # Load the clip's own uncaptioned video - the file its render recorded, not a
-    # name guessed from a convention that only holds for single-range clips.
-    edit_base_filename = clip.resolved_edit_base_filename
-    if edit_base_filename is None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "This clip was rendered before its video was recorded, so there is "
-                "no way to tell which file holds it. Re-render the clip, then make "
-                "the version."
-            ),
-        )
-    cropped_path = clips_dir / edit_base_filename
-    get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
-    if not cropped_path.exists():
-        raise HTTPException(status_code=400, detail="Cropped video not found")
+    # The clip's own uncaptioned video - the file its render recorded, not a name
+    # guessed from a convention that only holds for single-range clips.
+    cropped_path = _require_edit_base(clip, clips_dir)
 
     # Load transcript words (uses edited version if exists, otherwise original)
     segment_words = _load_clip_transcript_segment_words(job_id, clip)
@@ -1593,15 +1605,19 @@ async def list_clip_versions(
             except Exception:
                 created_at = datetime.utcnow().isoformat() + "Z"
 
-            # Create clean version for migration (copy cropped video)
+            # Create clean version for migration (copy the clip's uncaptioned
+            # video). A clip that does not record which file that is gets a
+            # version with no clean file rather than a copy of a leftover, which
+            # the listing already copes with.
             original_clean_filename = f"{clip_name}_clean_original.mp4"
             original_clean_path = clips_dir / original_clean_filename
-            cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
-            get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
-
-            if cropped_path.exists():
-                shutil.copy(cropped_path, original_clean_path)
-                get_storage_backend().upload(original_clean_path, storage_keys.clip_export(job_id, original_clean_filename))
+            edit_base_filename = clip.resolved_edit_base_filename
+            if edit_base_filename:
+                cropped_path = clips_dir / edit_base_filename
+                get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
+                if cropped_path.exists():
+                    shutil.copy(cropped_path, original_clean_path)
+                    get_storage_backend().upload(original_clean_path, storage_keys.clip_export(job_id, original_clean_filename))
 
             # Create version entry for original
             original_version = {

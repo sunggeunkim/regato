@@ -203,6 +203,36 @@ async def test_a_multi_segment_half_of_a_split_is_captioned_from_its_own_video(
     assert burned_from == [b"[50.0-60.0][80.0-90.0]"]
 
 
+@pytest.mark.parametrize("endpoint", ["re-caption", "edit-transcript"])
+@pytest.mark.asyncio
+async def test_re_exporting_never_falls_back_to_a_stale_render(
+    user_client, db, monkeypatch, endpoint
+):
+    """Both of these re-export a clip from the same uncaptioned video, so both
+    would otherwise publish a stale render as the clip's downloads."""
+    clips_dir = await _seed_clip(
+        db, job_id=f"ce-job-{endpoint}", clip_id=f"ce-clip-{endpoint}",
+        segments=[(10.0, 20.0), (30.0, 40.0)],
+    )
+    (clips_dir / "clip_001_cropped.mp4").write_bytes(b"stale-single-segment-render")
+
+    exported = []
+    monkeypatch.setattr(
+        "app.services.exporter.export_for_platform",
+        lambda *args, **kwargs: exported.append(args),
+    )
+
+    body = (
+        {"words": [{"text": "hello", "start": 12.0, "end": 13.0}]}
+        if endpoint == "edit-transcript"
+        else {}
+    )
+    res = await user_client.post(f"/api/clips/ce-clip-{endpoint}/{endpoint}", json=body)
+
+    assert res.status_code == 409, res.text
+    assert exported == []
+
+
 class _RecordingService:
     """extractor / cropper / captioner / merger / exporter for the pipeline run.
 
