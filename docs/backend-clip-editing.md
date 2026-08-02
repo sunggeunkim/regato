@@ -99,6 +99,21 @@ Consumers must handle that null rather than building a URL out of a missing file
 
 This behaviour is pinned by `backend/tests/test_burn_captions_flag.py`.
 
+### Re-encoding a clip needs to know which file holds its video
+
+Three endpoints re-encode an existing clip, and all three start from the same file - the clip's whole video, cropped, without captions:
+
+- `POST /api/clips/{clip_id}/generate-captioned-edit`
+- `POST /api/clips/{clip_id}/re-caption`
+- `POST /api/clips/{clip_id}/edit-transcript`
+
+Each render records the file it wrote, and these endpoints read that record rather than guessing a name.
+When the clip does not record one and is not a single range, all three return **409** with a message telling the caller to re-render the clip.
+That happens for a clip made of several ranges that was rendered before the file was recorded: there is genuinely no way to tell which file holds its video, and the plausible-looking candidate on disk is a leftover from a render of a different shape.
+The request itself is fine, which is why it is a 409 and not a 400 - the clip's state is what is wrong, and re-rendering the clip fixes it for good.
+
+See `docs/adr/0004-a-clip-records-the-video-it-was-rendered-to.md`.
+
 ### Split - `POST /api/clips/{clip_id}/split`
 
 Splits a clip into two separate clips at the given timestamp. The original clip is updated to the first half, and a new clip record is created for the second half.

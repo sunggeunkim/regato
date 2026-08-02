@@ -128,10 +128,94 @@ async def test_render_multi_segment_merges(tmp_path):
     assert kinds.count("extract") == 2
     assert kinds.count("crop") == 2
     assert kinds.count("caption") == 2
-    assert kinds.count("merge") == 1
+    # Two stitches: the crops into the clip's uncaptioned video, and the
+    # captioned segments into the final one.
+    assert kinds.count("merge") == 2
     assert result.final_video.name == "clip_001_merged.mp4"
-    merge_call = next(c for c in svc.calls if c[0] == "merge")
-    assert merge_call[3] == "crossfade"
+
+
+@pytest.mark.asyncio
+async def test_edit_base_is_cut_even_when_the_clip_crossfades(tmp_path):
+    """A crossfade eats fade time at every join, so a crossfaded edit base would
+    run shorter than the sum of its segments - the timeline a caption burn
+    rebases words onto later. The base is stitched with a plain cut so those
+    timings hold; only the final video gets the clip's transition."""
+    svc = _FakeFfmpeg("svc")
+    result = await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)], transition="crossfade"),
+    )
+
+    merges = {c[2]: c[3] for c in svc.calls if c[0] == "merge"}
+    assert merges[result.edit_base] == "cut"
+    assert merges[result.final_video] == "crossfade"
+
+
+@pytest.mark.asyncio
+async def test_a_crossfade_clip_keeps_its_crossfade_with_captions_off(tmp_path):
+    """The edit base is cut for the caption path's sake, but that must not cost
+    the viewer the transition the clip asked for. With captions off there are no
+    captioned segments to stitch, so the crops are stitched a second time - once
+    cut for the base, once crossfaded for the video people watch."""
+    svc = _FakeFfmpeg("svc")
+    result = await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(
+            tmp_path,
+            segments=[(0.0, 5.0), (10.0, 15.0)],
+            transition="crossfade",
+            caption_enabled=False,
+        ),
+    )
+
+    assert [c[0] for c in svc.calls].count("caption") == 0
+    assert result.final_video.name == "clip_001_merged.mp4"
+    merges = {c[2]: c[3] for c in svc.calls if c[0] == "merge"}
+    assert merges[result.edit_base] == "cut"
+    assert merges[result.final_video] == "crossfade"
+
+
+@pytest.mark.asyncio
+async def test_a_cut_clip_with_captions_off_stitches_only_once(tmp_path):
+    """The one case where the two jobs coincide: nothing to burn and nothing to
+    fade, so the edit base already is the finished video."""
+    svc = _FakeFfmpeg("svc")
+    result = await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(
+            tmp_path,
+            segments=[(0.0, 5.0), (10.0, 15.0)],
+            transition="cut",
+            caption_enabled=False,
+        ),
+    )
+
+    assert [c[0] for c in svc.calls].count("merge") == 1
+    assert result.final_video == result.edit_base
+
+
+@pytest.mark.asyncio
+async def test_multi_segment_render_produces_one_uncaptioned_video(tmp_path):
+    """Editing a clip later needs its whole video without captions, and for a
+    multi-segment clip that only exists if the render stitches the crops."""
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+    result = await render_clip(
+        _deps(svc, storage),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)]),
+    )
+
+    assert result.edit_base.name == "clip_001_cropped.mp4"
+    assert result.edit_base.exists()
+    # It is the crops stitched together, not one segment's crop.
+    clean_merge = next(
+        c for c in svc.calls if c[0] == "merge" and c[2] == result.edit_base
+    )
+    assert [Path(p).name for p in clean_merge[1]] == [
+        "clip_001_seg00_cropped.mp4",
+        "clip_001_seg01_cropped.mp4",
+    ]
+    assert ("clip_001_cropped.mp4", "jobs/job1/clips/clip_001_cropped.mp4") in storage.uploads
 
 
 @pytest.mark.asyncio
@@ -143,6 +227,34 @@ async def test_render_caption_disabled_skips_caption(tmp_path):
     kinds = [c[0] for c in svc.calls]
     assert kinds.count("caption") == 0
     assert result.final_video.name == "clip_001_cropped.mp4"
+
+
+@pytest.mark.asyncio
+async def test_a_re_render_clears_the_previous_render_intermediates(tmp_path):
+    """A clip re-rendered into fewer segments must not leave the extra ones
+    behind. A leftover from a shape the clip no longer has is only ever a thing
+    for some later step to mistake for part of this clip."""
+    svc = _FakeFfmpeg("svc")
+    # What a previous three-segment render of this clip left in the directory.
+    for seg in ("seg00", "seg01", "seg02"):
+        for kind in ("raw", "cropped", "captioned"):
+            (tmp_path / f"clip_001_{seg}_{kind}.mp4").write_bytes(b"old")
+    (tmp_path / "clip_001_merged.mp4").write_bytes(b"old")
+    # A version a user saved from that render, and another clip's files.
+    (tmp_path / "clip_001_captioned_my_cut.mp4").write_bytes(b"keep")
+    (tmp_path / "clip_002_seg02_cropped.mp4").write_bytes(b"keep")
+
+    await render_clip(
+        _deps(svc, _FakeStorage()),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)]),
+    )
+
+    assert not (tmp_path / "clip_001_seg02_cropped.mp4").exists()
+    assert not (tmp_path / "clip_001_seg02_raw.mp4").exists()
+    assert not (tmp_path / "clip_001_seg02_captioned.mp4").exists()
+    assert (tmp_path / "clip_001_seg01_cropped.mp4").read_bytes() == b"svc"
+    assert (tmp_path / "clip_001_captioned_my_cut.mp4").read_bytes() == b"keep"
+    assert (tmp_path / "clip_002_seg02_cropped.mp4").read_bytes() == b"keep"
 
 
 @pytest.mark.asyncio

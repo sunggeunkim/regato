@@ -60,7 +60,11 @@ The API uses user-friendly transition names that map to the internal merger serv
 
 When a merge is requested, a background async task runs the following pipeline:
 
-1. **Collect clips** - Downloads/locates clip files for each clip ID. Prefers captioned version, falls back to cropped, then raw clip.
+1. **Collect clips** - Downloads/locates clip files for each clip ID.
+   Prefers the captioned version, then the uncaptioned whole-clip video the clip records (`ClipRecord.edit_base_filename`), then the raw extracted clip.
+   A clip that records no uncaptioned video falls straight through to the raw clip.
+   Nothing is picked up by name convention: for a clip made of several ranges, a file sitting under that name is a leftover from a render of a different shape, and merging it in would put the wrong footage in the merged video with no error anywhere.
+   See `docs/adr/0004-a-clip-records-the-video-it-was-rendered-to.md`.
 2. **Merge** - Uses `merger.merge_clips()` to combine clips via ffmpeg.
 3. **Export** - Runs `exporter.export_for_platform()` for each target platform.
 4. **Create records** - Creates a `ClipRecord` and `ClipExportRecord` entries for the merged output.

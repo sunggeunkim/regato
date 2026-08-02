@@ -86,6 +86,10 @@ class RenderResult:
     final_video: Path
     exports: list[dict]
     preview_url: str
+    # The clip's whole video, cropped and without captions - the file a later
+    # edit (a captioned version) is burned from. Written for every segment shape,
+    # so no caller has to work out a name from the segment count.
+    edit_base: Path
 
 
 async def _noop(step: str, message: str) -> None:
@@ -166,6 +170,32 @@ async def export_video(
     return exports
 
 
+def _clear_previous_intermediates(clips_dir: Path, name: str) -> None:
+    """Remove the working files a previous render of this clip left behind.
+
+    A render is free to write fewer segment files than the one before it, and
+    whatever the earlier render left is not part of this clip any more. Leaving
+    those files is how a later step ends up reading a video of a shape the clip
+    no longer has, which fails as wrong output rather than as an error.
+
+    The clip's finished files are left alone: the per-platform exports, the saved
+    versions and the preview are all rewritten by this render or belong to the
+    user, and deleting them up front would take them away for the whole time the
+    render runs - and for good if it fails.
+    """
+    if not clips_dir.exists():
+        return
+    doomed = [
+        clips_dir / f"{name}_raw.mp4",
+        clips_dir / f"{name}_merged.mp4",
+        clips_dir / f"{name}_mixed.mp4",
+        clips_dir / f"{name}_overlaid.mp4",
+        *clips_dir.glob(f"{name}_seg[0-9][0-9]_*.mp4"),
+    ]
+    for path in doomed:
+        path.unlink(missing_ok=True)
+
+
 async def render_clip(
     deps: RenderDeps, request: RenderRequest, *, on_step: OnStep | None = None
 ) -> RenderResult:
@@ -178,9 +208,12 @@ async def render_clip(
     """
     step = on_step or _noop
     multi_segment = len(request.segments) > 1
+    captions_enabled = request.caption_enabled and request.transcript is not None
+    _clear_previous_intermediates(request.clips_dir, request.name)
 
     # Step A: extract + crop + optional caption, per segment
     segment_outputs: list[Path] = []
+    cropped_outputs: list[Path] = []
     for seg_idx, (seg_start, seg_end) in enumerate(request.segments):
         seg_suffix = f"_seg{seg_idx:02d}" if multi_segment else ""
         seg_name = f"{request.name}{seg_suffix}"
@@ -194,12 +227,9 @@ async def render_clip(
         await step("crop", f"Cropping segment {seg_idx + 1}...")
         cropped_path = request.clips_dir / f"{seg_name}_cropped.mp4"
         await deps.run_in_thread(deps.cropper.crop_to_vertical, raw_path, cropped_path)
-        if not multi_segment:
-            deps.storage_backend_factory().upload(
-                cropped_path, storage_keys.clip_cropped(request.job_id, request.name)
-            )
+        cropped_outputs.append(cropped_path)
 
-        if request.caption_enabled and request.transcript is not None:
+        if captions_enabled:
             await step("caption", f"Captioning segment {seg_idx + 1}...")
             words = request.transcript.get_words_in_range(seg_start, seg_end)
             captioned_path = request.clips_dir / f"{seg_name}_captioned.mp4"
@@ -215,14 +245,43 @@ async def render_clip(
             await step("caption_skipped", "Skipping caption burn-in...")
             segment_outputs.append(cropped_path)
 
-    # Step B: merge multi-segment, else use the single output
+    # Step B: the clip's whole video without captions, under one name whatever
+    # its segment shape. A single-range clip already has it - its crop. A
+    # multi-segment one needs its crops stitched, and that stitch is worth a pass
+    # of its own: without it there is no file holding the clip as the viewer sees
+    # it, and the only way to caption the clip later is to guess at a leftover.
+    #
+    # The stitch is always a plain cut, whatever transition the clip carries,
+    # because this file has to run on the clip's nominal timeline - the plain sum
+    # of its segment durations. That is the only timeline the stored transcript
+    # can be rebased onto: a caption burn later offsets each word by the
+    # durations of the segments before it. A crossfade eats fade_duration of
+    # running time at every join, so a crossfaded base with those timings would
+    # drift late, and further behind at every further join.
+    edit_base = request.clips_dir / f"{request.name}_cropped.mp4"
     if multi_segment:
+        await step("merging", "Stitching the clip video...")
+        await deps.run_in_thread(deps.merger.merge_clips, cropped_outputs, edit_base, "cut")
+    deps.storage_backend_factory().upload(
+        edit_base, storage_keys.clip_cropped(request.job_id, request.name)
+    )
+
+    # Step B2: the video a viewer actually watches, which always carries the
+    # clip's transition. That is a different job from the edit base above, so it
+    # is a different file whenever the two would differ: when captions were
+    # burned the inputs are the captioned segments rather than bare crops, and
+    # when the clip crossfades the joins are fades rather than cuts. Only a
+    # captions-off clip that asked for a plain cut gets both from the one stitch.
+    transition = request.transition or "cut"
+    if multi_segment and (captions_enabled or transition != "cut"):
         await step("merging", f"Merging {len(segment_outputs)} segments...")
         merged_path = request.clips_dir / f"{request.name}_merged.mp4"
         await deps.run_in_thread(
-            deps.merger.merge_clips, segment_outputs, merged_path, request.transition or "cut"
+            deps.merger.merge_clips, segment_outputs, merged_path, transition
         )
         final_video = merged_path
+    elif multi_segment:
+        final_video = edit_base
     else:
         final_video = segment_outputs[0]
 
@@ -295,4 +354,9 @@ async def render_clip(
     )
 
     preview_url = f"/api/clips/{request.job_id}/{request.name}_captioned.mp4"
-    return RenderResult(final_video=final_video, exports=exports, preview_url=preview_url)
+    return RenderResult(
+        final_video=final_video,
+        exports=exports,
+        preview_url=preview_url,
+        edit_base=edit_base,
+    )
