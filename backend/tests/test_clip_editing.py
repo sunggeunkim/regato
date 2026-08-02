@@ -304,7 +304,7 @@ async def test_trim_requires_auth(anon_client):
 
 @pytest.mark.asyncio
 async def test_split_clip_success(user_client, db):
-    """Split a clip into two halves at the split_time."""
+    """Split a clip into two halves at a position on the rendered clip."""
     await _setup_job_with_clip(
         db, project_id="sp-proj-1", job_id="sp-job-1", clip_id="sp-clip-1",
         clip_start=10.0, clip_end=40.0,
@@ -315,7 +315,7 @@ async def test_split_clip_success(user_client, db):
     try:
         res = await user_client.post(
             "/api/clips/sp-clip-1/split",
-            json={"split_time": 25.0},
+            json={"clip_offset": 15.0},
         )
         assert res.status_code == 200
         data = res.json()
@@ -344,46 +344,46 @@ async def test_split_clip_success(user_client, db):
 
 
 @pytest.mark.asyncio
-async def test_split_clip_missing_split_time(user_client, db):
+async def test_split_clip_missing_clip_offset(user_client, db):
     await _setup_job_with_clip(db, project_id="sp-proj-2", job_id="sp-job-2", clip_id="sp-clip-2")
     res = await user_client.post("/api/clips/sp-clip-2/split", json={})
     assert res.status_code == 400
-    assert "split_time" in res.json()["detail"]
+    assert "clip_offset" in res.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_split_clip_too_close_to_start(user_client, db):
-    """split_time must be > 0.5s after clip start."""
+    """The cut must be at least 0.5s into the rendered clip."""
     await _setup_job_with_clip(
         db, project_id="sp-proj-3", job_id="sp-job-3", clip_id="sp-clip-3",
         clip_start=10.0, clip_end=40.0,
     )
     res = await user_client.post(
         "/api/clips/sp-clip-3/split",
-        json={"split_time": 10.3},
+        json={"clip_offset": 0.3},
     )
     assert res.status_code == 400
-    assert "after clip start" in res.json()["detail"]
+    assert "after the start of the clip" in res.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_split_clip_too_close_to_end(user_client, db):
-    """split_time must be > 0.5s before clip end."""
+    """The cut must be at least 0.5s before the end of the rendered clip."""
     await _setup_job_with_clip(
         db, project_id="sp-proj-4", job_id="sp-job-4", clip_id="sp-clip-4",
         clip_start=10.0, clip_end=40.0,
     )
     res = await user_client.post(
         "/api/clips/sp-clip-4/split",
-        json={"split_time": 39.8},
+        json={"clip_offset": 29.8},
     )
     assert res.status_code == 400
-    assert "before clip end" in res.json()["detail"]
+    assert "before the end of the clip" in res.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_split_clip_not_found(user_client):
-    res = await user_client.post("/api/clips/nonexistent/split", json={"split_time": 20})
+    res = await user_client.post("/api/clips/nonexistent/split", json={"clip_offset": 10})
     assert res.status_code == 404
 
 
@@ -394,7 +394,7 @@ async def test_split_clip_no_source_video(user_client, db):
     try:
         res = await user_client.post(
             "/api/clips/sp-clip-5/split",
-            json={"split_time": 25},
+            json={"clip_offset": 15},
         )
         assert res.status_code == 400
         assert "Source video" in res.json()["detail"]
@@ -427,7 +427,7 @@ async def test_split_new_clip_index(user_client, db):
     try:
         res = await user_client.post(
             "/api/clips/sp-clip-6/split",
-            json={"split_time": 25.0},
+            json={"clip_offset": 15.0},
         )
         assert res.status_code == 200
         data = res.json()
@@ -440,7 +440,7 @@ async def test_split_new_clip_index(user_client, db):
 
 @pytest.mark.asyncio
 async def test_split_requires_auth(anon_client):
-    res = await anon_client.post("/api/clips/any/split", json={"split_time": 20})
+    res = await anon_client.post("/api/clips/any/split", json={"clip_offset": 10})
     assert res.status_code == 401
 
 
@@ -605,7 +605,7 @@ async def test_split_clip_other_user(user_client, db):
     db.add(clip)
     await db.commit()
 
-    res = await user_client.post("/api/clips/ac-clip-3/split", json={"split_time": 15})
+    res = await user_client.post("/api/clips/ac-clip-3/split", json={"clip_offset": 15})
     assert res.status_code == 404
 
 
@@ -799,7 +799,7 @@ async def test_split_new_clip_title_has_part_2(user_client, db):
     try:
         res = await user_client.post(
             "/api/clips/st-clip-1/split",
-            json={"split_time": 15.0},
+            json={"clip_offset": 15.0},
         )
         assert res.status_code == 200
         # Verify the new clip was created in DB with correct title
@@ -813,15 +813,15 @@ async def test_split_new_clip_title_has_part_2(user_client, db):
 
 @pytest.mark.asyncio
 async def test_split_outside_clip_range(user_client, db):
-    """Split time outside clip range should fail."""
+    """A cut past the end of the rendered clip should fail."""
     await _setup_job_with_clip(
         db, project_id="st-proj-2", job_id="st-job-2", clip_id="st-clip-2",
         clip_start=10.0, clip_end=40.0,
     )
-    # split_time before clip start
+    # The clip keeps 30 seconds, so there is no 35-second mark on it.
     res = await user_client.post(
         "/api/clips/st-clip-2/split",
-        json={"split_time": 5.0},
+        json={"clip_offset": 35.0},
     )
     assert res.status_code == 400
 
