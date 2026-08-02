@@ -128,10 +128,36 @@ async def test_render_multi_segment_merges(tmp_path):
     assert kinds.count("extract") == 2
     assert kinds.count("crop") == 2
     assert kinds.count("caption") == 2
-    assert kinds.count("merge") == 1
+    # Two stitches: the crops into the clip's uncaptioned video, and the
+    # captioned segments into the final one. Both carry the transition, so a
+    # captioned version burned from the first cuts where the preview cuts.
+    assert kinds.count("merge") == 2
     assert result.final_video.name == "clip_001_merged.mp4"
-    merge_call = next(c for c in svc.calls if c[0] == "merge")
-    assert merge_call[3] == "crossfade"
+    assert all(c[3] == "crossfade" for c in svc.calls if c[0] == "merge")
+
+
+@pytest.mark.asyncio
+async def test_multi_segment_render_produces_one_uncaptioned_video(tmp_path):
+    """Editing a clip later needs its whole video without captions, and for a
+    multi-segment clip that only exists if the render stitches the crops."""
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+    result = await render_clip(
+        _deps(svc, storage),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)]),
+    )
+
+    assert result.edit_base.name == "clip_001_cropped.mp4"
+    assert result.edit_base.exists()
+    # It is the crops stitched together, not one segment's crop.
+    clean_merge = next(
+        c for c in svc.calls if c[0] == "merge" and c[2] == result.edit_base
+    )
+    assert [Path(p).name for p in clean_merge[1]] == [
+        "clip_001_seg00_cropped.mp4",
+        "clip_001_seg01_cropped.mp4",
+    ]
+    assert ("clip_001_cropped.mp4", "jobs/job1/clips/clip_001_cropped.mp4") in storage.uploads
 
 
 @pytest.mark.asyncio

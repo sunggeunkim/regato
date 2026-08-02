@@ -86,6 +86,10 @@ class RenderResult:
     final_video: Path
     exports: list[dict]
     preview_url: str
+    # The clip's whole video, cropped and without captions - the file a later
+    # edit (a captioned version) is burned from. Written for every segment shape,
+    # so no caller has to work out a name from the segment count.
+    edit_base: Path
 
 
 async def _noop(step: str, message: str) -> None:
@@ -181,6 +185,7 @@ async def render_clip(
 
     # Step A: extract + crop + optional caption, per segment
     segment_outputs: list[Path] = []
+    cropped_outputs: list[Path] = []
     for seg_idx, (seg_start, seg_end) in enumerate(request.segments):
         seg_suffix = f"_seg{seg_idx:02d}" if multi_segment else ""
         seg_name = f"{request.name}{seg_suffix}"
@@ -194,10 +199,7 @@ async def render_clip(
         await step("crop", f"Cropping segment {seg_idx + 1}...")
         cropped_path = request.clips_dir / f"{seg_name}_cropped.mp4"
         await deps.run_in_thread(deps.cropper.crop_to_vertical, raw_path, cropped_path)
-        if not multi_segment:
-            deps.storage_backend_factory().upload(
-                cropped_path, storage_keys.clip_cropped(request.job_id, request.name)
-            )
+        cropped_outputs.append(cropped_path)
 
         if request.caption_enabled and request.transcript is not None:
             await step("caption", f"Captioning segment {seg_idx + 1}...")
@@ -215,14 +217,32 @@ async def render_clip(
             await step("caption_skipped", "Skipping caption burn-in...")
             segment_outputs.append(cropped_path)
 
-    # Step B: merge multi-segment, else use the single output
+    # Step B: the clip's whole video without captions, under one name whatever
+    # its segment shape. A single-range clip already has it - its crop. A
+    # multi-segment one needs its crops stitched, and that stitch is worth a pass
+    # of its own: without it there is no file holding the clip as the viewer sees
+    # it, and the only way to caption the clip later is to guess at a leftover.
+    edit_base = request.clips_dir / f"{request.name}_cropped.mp4"
     if multi_segment:
-        await step("merging", f"Merging {len(segment_outputs)} segments...")
+        await step("merging", f"Merging {len(cropped_outputs)} segments...")
+        await deps.run_in_thread(
+            deps.merger.merge_clips, cropped_outputs, edit_base, request.transition or "cut"
+        )
+    deps.storage_backend_factory().upload(
+        edit_base, storage_keys.clip_cropped(request.job_id, request.name)
+    )
+
+    # Step B2: merge the captioned segments, when there are any. With captions
+    # off the segment outputs are the crops, so the stitch above already is it.
+    if multi_segment and segment_outputs != cropped_outputs:
+        await step("merging", f"Merging {len(segment_outputs)} captioned segments...")
         merged_path = request.clips_dir / f"{request.name}_merged.mp4"
         await deps.run_in_thread(
             deps.merger.merge_clips, segment_outputs, merged_path, request.transition or "cut"
         )
         final_video = merged_path
+    elif multi_segment:
+        final_video = edit_base
     else:
         final_video = segment_outputs[0]
 
@@ -295,4 +315,9 @@ async def render_clip(
     )
 
     preview_url = f"/api/clips/{request.job_id}/{request.name}_captioned.mp4"
-    return RenderResult(final_video=final_video, exports=exports, preview_url=preview_url)
+    return RenderResult(
+        final_video=final_video,
+        exports=exports,
+        preview_url=preview_url,
+        edit_base=edit_base,
+    )
