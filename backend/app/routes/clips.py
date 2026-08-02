@@ -1415,8 +1415,19 @@ async def generate_captioned_edit(
     # Sanitize name for filename
     safe_name = _sanitize_version_name(version_name)
 
-    # Load cropped video
-    cropped_path = clips_dir / f"{clip_name}_cropped.mp4"
+    # Load the clip's own uncaptioned video - the file its render recorded, not a
+    # name guessed from a convention that only holds for single-range clips.
+    edit_base_filename = clip.resolved_edit_base_filename
+    if edit_base_filename is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This clip was rendered before its video was recorded, so there is "
+                "no way to tell which file holds it. Re-render the clip, then make "
+                "the version."
+            ),
+        )
+    cropped_path = clips_dir / edit_base_filename
     get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
     if not cropped_path.exists():
         raise HTTPException(status_code=400, detail="Cropped video not found")

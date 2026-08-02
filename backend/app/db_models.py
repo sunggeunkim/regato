@@ -226,6 +226,13 @@ class ClipRecord(Base):
     # hull across them and duration remains their sum, so for a multi-segment
     # clip duration is strictly less than end_time - start_time.
     segments: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The file name of this clip's whole video without captions - the input a
+    # captioned version is burned from. Recorded by the render that wrote it, for
+    # the same reason artifact_name is: the name depends on the clip's segment
+    # shape, and guessing it is how captions ended up burned onto a leftover file
+    # from a render with a different shape. NULL for clips rendered before this
+    # was recorded.
+    edit_base_filename: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     job: Mapped["JobRecord"] = relationship(back_populates="clips")
@@ -254,6 +261,24 @@ class ClipRecord(Base):
                 (float(s["start"]), float(s["end"])) for s in json.loads(self.segments)
             ]
         return [(self.start_time, self.end_time)]
+
+    @property
+    def resolved_edit_base_filename(self) -> str | None:
+        """The file holding this clip's whole video without captions, or ``None``
+        when there is no way to know which file that is.
+
+        A clip rendered before this was recorded falls back to the old
+        ``{name}_cropped.mp4`` convention, but only when it is a single range -
+        that is the one shape for which the convention was ever true. A
+        multi-segment clip's crops are per-segment files, so anything sitting
+        under the plain name is a leftover from a render of a different shape.
+        ``None`` means "re-render this clip", never "use whatever is there".
+        """
+        if self.edit_base_filename:
+            return self.edit_base_filename
+        if len(self.resolved_segments) == 1:
+            return f"{self.resolved_artifact_name}_cropped.mp4"
+        return None
 
 
 class ClipExportRecord(Base):
