@@ -166,6 +166,15 @@ def test_a_path_from_a_key_is_safe_to_use_as_one():
         "youtube:../../etc/passwd",  # the reason the value is checked
         "sha256:../secrets",
         "youtube:a/b",
+        # Path-safe, so the traversal check waves these through, but neither
+        # minter can produce one. A value of the wrong shape is a corrupted or
+        # hand-written key, and giving it a directory of its own would file a
+        # video under a name nothing can look up again.
+        "youtube:short",                    # a video id is exactly 11 characters
+        "youtube:waytoolongtobeavideoid",
+        "sha256:not-a-digest",
+        "sha256:" + "a" * 63,               # one hex digit short
+        "sha256:" + "A" * 64,               # hexdigest() is lower case
     ],
 )
 def test_only_a_key_we_minted_can_become_a_path(not_a_key):

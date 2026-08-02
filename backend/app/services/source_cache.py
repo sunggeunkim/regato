@@ -27,12 +27,18 @@ _ID_CARRYING_PATHS = ("shorts", "embed", "live", "v")
 # turn job creation into a database error.
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 
-# The two kinds of key, which are also the two directories a key can name.
-_KEY_KINDS = ("youtube", "sha256")
+# A sha256 digest as hexdigest() writes it: 64 lower-case hex characters.
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
-# What may appear after the kind. Deliberately narrow: no dot, no slash, so a
-# key can never climb out of the directory it names or reach a second one.
-_PATH_SAFE = re.compile(r"[A-Za-z0-9_-]+")
+# What may follow each kind, checked against the shape that kind's minter
+# produces rather than against "anything without a slash in it". Both patterns
+# already exclude the dot and the slash, so a key still cannot climb out of the
+# directory it names - but they also refuse a value that is path-safe and yet
+# no minter could have made, such as ``youtube:short``. A key of the wrong
+# shape is a corrupted or hand-written one, and giving it a directory files a
+# video under a name nothing will look up again.
+# Its keys are also the two directories a key can name.
+_KEY_VALUE = {"youtube": _VIDEO_ID, "sha256": _SHA256_HEX}
 
 
 def _is_youtube_host(host: str) -> bool:
@@ -100,7 +106,8 @@ def source_key_path(source_key: str | None) -> str:
     if source_key is None:
         raise ValueError("not a source key: None")
     kind, _, value = source_key.partition(":")
-    if kind not in _KEY_KINDS or not _PATH_SAFE.fullmatch(value):
+    shape = _KEY_VALUE.get(kind)
+    if shape is None or not shape.fullmatch(value):
         # Only keys this module minted may become paths. Anything else is a
         # caller mistake, and letting it through is how a "key" containing ..
         # or a slash turns into a write outside the directory it belongs in.
