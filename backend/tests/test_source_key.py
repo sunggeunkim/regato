@@ -87,10 +87,30 @@ def test_video_ids_differing_only_in_case_are_different_videos():
         "https://www.youtube.com/playlist?list=PL123",
         "https://www.youtube.com/@somechannel",
         "https://www.youtube.com/watch",
+        # Something in the id position that is not an id: too long, too short,
+        # or carrying characters no id contains.
+        "https://www.youtube.com/watch?v=" + "x" * 300,
+        "https://youtu.be/" + "x" * 300,
+        "https://www.youtube.com/shorts/" + "x" * 300,
+        "https://www.youtube.com/watch?v=short",
+        "https://www.youtube.com/watch?v=dQw4w9WgXc%20",
     ],
 )
 def test_a_source_we_cannot_identify_has_no_key(url):
     assert source_key_for_url(url) is None
+
+
+def test_a_key_stays_inside_the_column_that_stores_it():
+    # source_key is a VARCHAR(200), and a link can put anything at all in the
+    # id position. A key that overflows the column would fail the insert and
+    # turn job creation into a server error, so an id we do not recognise
+    # takes the "unknown video" path instead.
+    for url in (
+        "https://www.youtube.com/watch?v=" + "x" * 5000,
+        "https://youtu.be/" + "y" * 5000,
+    ):
+        key = source_key_for_url(url)
+        assert key is None or len(key) <= 200
 
 
 def test_an_uploaded_file_is_keyed_on_its_bytes():

@@ -14,10 +14,18 @@ keyed on the video.
 """
 
 import hashlib
+import re
 from urllib.parse import parse_qs, urlparse
 
 # YouTube paths whose next segment is the video id.
 _ID_CARRYING_PATHS = ("shorts", "embed", "live", "v")
+
+# A YouTube video id is exactly eleven characters of URL-safe base64. Anything
+# else in the id position is not an id, whatever the link looked like, so it
+# takes the "unknown video" path rather than being stored verbatim. Without
+# this a link can carry an arbitrarily long string into a bounded column and
+# turn job creation into a database error.
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
 def _is_youtube_host(host: str) -> bool:
@@ -49,7 +57,7 @@ def source_key_for_url(url: str | None) -> str | None:
         # noise about how the link was copied, not about which video it is.
         video_id = parse_qs(parsed.query).get("v", [None])[0]
 
-    if not video_id:
+    if not video_id or not _VIDEO_ID.match(video_id):
         return None
     return f"youtube:{video_id}"
 

@@ -34,6 +34,8 @@ Hashing it later would mean reading multi-gigabyte files back off disk on every 
 
 **A source we cannot identify has no key.**
 A link on a host we have no id scheme for gets `NULL` rather than a borrowed `youtube:` key, because a made-up key is worse than no key: it lets two unrelated videos collide on one identity.
+The same applies to a YouTube link whose id position holds something that is not an id - a video id is exactly eleven URL-safe base64 characters, and anything else is not one, however the link was written.
+That also keeps the key inside the column that stores it, so a long string in a link cannot turn job creation into a database error.
 
 **Jobs created before this column existed read as `NULL`, and there is no backfill.**
 `NULL` means "unknown video", and its rule is simple enough that nothing downstream needs to branch on it: a job with no key takes part in nothing keyed on the video, and otherwise runs exactly like any other job.
@@ -50,6 +52,7 @@ A job predating the column has nothing to inherit; when its source is a link, th
 - Every path that creates a job record sets it: plain creation from a link or an upload, retry-with-prompt, batch creation, and A/B test creation.
   Each has a test, because a path that forgets produces a job that quietly takes part in nothing, with no error to notice.
   Plain retry is not one of them: it re-runs the same job id in place, so there is no new record and nothing to propagate.
+  The clip-merge endpoint in `routes/clips.py` is not one of them either, and deliberately so: a merge job stitches clips from several jobs together, so there is no single video it is about, and `NULL` says exactly that.
 - Identity lives in `backend/app/services/source_cache.py`, which is where the reuse rules built on top of it will go.
 - Two YouTube jobs share a key if and only if they name the same video id.
   Two uploads share a key if and only if their files are byte identical - a re-encode, a trim, or a different container is a different video as far as this is concerned, which is the conservative direction: it costs a cache miss, never a wrong hit.
