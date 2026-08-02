@@ -138,9 +138,21 @@ export default function JobDetailPage() {
 
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState(null);
 
   const handleCancel = async () => { setCancelling(true); await cancelJob(jobId); await fetchJob(); setCancelling(false); };
-  const handleRetry = async () => { setRetrying(true); await retryJob(jobId); await fetchJob(); setRetrying(false); };
+  const handleRetry = async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retryJob(jobId);
+      await fetchJob();
+    } catch (err) {
+      setRetryError(err.message);
+    } finally {
+      setRetrying(false);
+    }
+  };
   const handleDelete = async () => { if (!confirm("Delete this job and all its clips?")) return; await deleteJob(jobId); navigate("/"); };
   const handleChangeProject = async (projectId) => { await updateJob(jobId, { project_id: projectId }); fetchJob(); };
   const handleCreateTag = async (name) => { const tag = await createTag(name, "#3b82f6"); await addTagToJob(jobId, tag.id); fetchTags(); fetchJob(); };
@@ -222,6 +234,15 @@ export default function JobDetailPage() {
             )}
           </div>
         </div>
+
+        {retryError && (
+          <div
+            role="alert"
+            className="mb-6 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-800"
+          >
+            <p className="text-sm">{retryError}</p>
+          </div>
+        )}
 
         <div className="mb-6">
           <TagManager jobId={jobId} jobTags={job.tags || []} allTags={allTags} onAdd={handleAddTag} onRemove={handleRemoveTag} onCreate={handleCreateTag} />

@@ -17,7 +17,13 @@ import pytest_asyncio
 from app.event_bus import event_bus
 from app.job_repository import create_job, get_job
 from app.models import ClipSuggestion, Transcript, TranscriptSegment, Word
-from app.services.pipeline import PipelineDeps, request_cancel, run_pipeline
+from app.services.pipeline import (
+    PipelineDeps,
+    claim_pipeline,
+    release_pipeline,
+    request_cancel,
+    run_pipeline,
+)
 
 
 # ---- fakes ----
@@ -376,3 +382,39 @@ async def test_run_pipeline_cancels_between_clips(db, pipeline_user, tmp_path):
     # Only the first clip persisted; the second never started.
     assert len(loaded.clips) == 1
     assert len(fakes["extractor"].calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_run_does_not_inherit_an_older_runs_cancel(
+    db, pipeline_user, tmp_path,
+):
+    """Cancellation is checked between stages and never after the last one, so
+    a job cancelled during its final stage keeps the flag for the life of the
+    process. The next run must not stop at its first check having done nothing
+    - to the user that is a retry that silently did not happen."""
+    from tests.conftest import TestSessionLocal
+
+    job_id = "pipe-stale-cancel"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=pipeline_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(tmp_path, TestSessionLocal)
+
+    request_cancel(job_id)
+    assert claim_pipeline(job_id)
+    try:
+        await run_pipeline(job_id, "https://example.com/v", deps=deps)
+    finally:
+        release_pipeline(job_id)
+
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
+    assert len(fakes["downloader"].calls) == 1
+    assert len(fakes["transcriber"].calls) == 1

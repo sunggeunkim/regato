@@ -17,7 +17,12 @@ from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import create_job, get_job, list_user_jobs, update_job
 from app.models import JobOut
-from app.services.pipeline import request_cancel
+from app.services.pipeline import (
+    claim_pipeline,
+    is_cancel_pending,
+    release_pipeline,
+    request_cancel,
+)
 from app.services import storage_keys
 from app.services.storage import get_storage_backend
 
@@ -42,6 +47,19 @@ def generate_version_title(original_title: str, new_version: int) -> str:
 
 
 _COPY_MARKER = re.compile(r"^Copy(?: \d+)? - ")
+
+
+# asyncio holds only a weak reference to a task, so a pipeline whose only
+# reference was the discarded return of create_task could be garbage collected
+# mid-run. Holding them here until they finish keeps them alive.
+_running_tasks: set = set()
+
+
+def _launch(coro):
+    task = asyncio.create_task(coro)
+    _running_tasks.add(task)
+    task.add_done_callback(_running_tasks.discard)
+    return task
 
 
 def _pipeline_deps(session_maker):
@@ -373,7 +391,7 @@ async def create_job_endpoint(
     await db.commit()
 
     from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(job.id, source, deps=_pipeline_deps(session_maker)))
+    _launch(run_pipeline(job.id, source, deps=_pipeline_deps(session_maker)))
 
     return {"job_id": job.id, "status": job.status}
 
@@ -427,36 +445,70 @@ async def retry_job_endpoint(
     if job.status not in retryable_statuses:
         raise HTTPException(status_code=400, detail=f"Cannot retry job with status: {job.status}")
 
-    # Clear old clips from DB
-    await clear_clips(db, job_id)
+    # A live status can mean two very different things: a run that is genuinely
+    # working, or one stranded by a restart with nothing behind it. Retry exists
+    # to rescue the second, so the status alone cannot decide - but starting a
+    # second pipeline on a job that really is running leaves two runs writing
+    # the same job, transcript, clips and exports.
+    #
+    # Claim the job here, before the first await. Everything below yields to the
+    # event loop, so a check that only looked would let a second retry arriving
+    # in that window pass too.
+    #
+    # Cancelling marks the row straight away but the run only notices between
+    # stages, so a job can read as cancelled while its pipeline is still
+    # writing. Telling that user to cancel would send them round in a circle,
+    # so say which of the two this is.
+    if not claim_pipeline(job_id):
+        if is_cancel_pending(job_id):
+            detail = (
+                "This job is still stopping after you cancelled it. "
+                "You can retry it once it has stopped."
+            )
+        else:
+            detail = "This job is still running. Cancel it before retrying."
+        raise HTTPException(status_code=409, detail=detail)
 
-    # Reset job state and timestamps
-    await update_job(
-        db, job_id,
-        status="queued",
-        error=None,
-        progress_percent=0,
-        progress_message="",
-        started_at=None,
-        finished_at=None,
-    )
-    await db.commit()
+    try:
+        # Clear old clips from DB
+        await clear_clips(db, job_id)
 
-    # Clean up clip files on disk and R2
-    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
-    if clips_dir.exists():
-        shutil.rmtree(clips_dir)
-        clips_dir.mkdir()
-    get_storage_backend().delete_prefix(f"jobs/{job_id}/clips/")
+        # Reset job state and timestamps
+        await update_job(
+            db, job_id,
+            status="queued",
+            error=None,
+            progress_percent=0,
+            progress_message="",
+            started_at=None,
+            finished_at=None,
+        )
 
-    # Reconstruct source
-    if job.source_type == "youtube":
-        source = job.source_url
-    else:
-        source = str(settings.data_dir / "jobs" / job_id / "source.mp4")
+        # Everything that can fail happens before the job is committed as
+        # queued. Committing first would leave a job sitting at queued with no
+        # pipeline behind it if the cleanup or the launch then raised - stuck
+        # in exactly the state this change set out to make recoverable.
+        clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+        if clips_dir.exists():
+            shutil.rmtree(clips_dir)
+            clips_dir.mkdir()
+        get_storage_backend().delete_prefix(f"jobs/{job_id}/clips/")
 
-    from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
+        # Reconstruct source
+        if job.source_type == "youtube":
+            source = job.source_url
+        else:
+            source = str(settings.data_dir / "jobs" / job_id / "source.mp4")
+
+        await db.commit()
+
+        from app.services.pipeline import run_pipeline
+        _launch(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
+    except BaseException:
+        # The run never started, so nothing will release the claim. Leaving it
+        # would make a failed retry permanently unretryable.
+        release_pipeline(job_id)
+        raise
 
     return {"job_id": job_id, "status": "queued"}
 
@@ -667,7 +719,7 @@ async def retry_job_with_prompt(
 
     # Start pipeline
     from app.services.pipeline import run_pipeline
-    asyncio.create_task(run_pipeline(new_job_id, source, deps=_pipeline_deps(session_maker)))
+    _launch(run_pipeline(new_job_id, source, deps=_pipeline_deps(session_maker)))
 
     return {
         "job_id": new_job.id,
@@ -1044,7 +1096,7 @@ async def batch_create_jobs(
 
     from app.services.pipeline import run_pipeline
     for job_id, url in zip(job_ids, urls):
-        asyncio.create_task(run_pipeline(job_id, url, deps=_pipeline_deps(session_maker)))
+        _launch(run_pipeline(job_id, url, deps=_pipeline_deps(session_maker)))
 
     return {"job_ids": job_ids}
 
@@ -1106,7 +1158,7 @@ async def ab_test_create(
 
     from app.services.pipeline import run_pipeline
     for job_id in job_ids:
-        asyncio.create_task(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
+        _launch(run_pipeline(job_id, source, deps=_pipeline_deps(session_maker)))
 
     return {"job_ids": job_ids}
 

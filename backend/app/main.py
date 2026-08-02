@@ -1,4 +1,6 @@
+import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +15,9 @@ from app.routes import (
     tts, watermarks,
 )
 from app.seed import ensure_admin
+
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -95,6 +100,13 @@ async def lifespan(app: FastAPI):
         ))
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
+        stranded = await fail_stranded_jobs(db)
+        await db.commit()
+        if stranded:
+            logger.info(
+                "Marked %d job(s) as failed after a restart interrupted them",
+                stranded,
+            )
     yield
 
 
@@ -131,3 +143,39 @@ app.include_router(watermarks.router, prefix="/api")
 app.include_router(tenants.router, prefix="/api")
 app.include_router(social.router, prefix="/api")
 app.include_router(tts.router, prefix="/api")
+
+
+LIVE_JOB_STATUSES = (
+    "queued", "downloading", "waiting_for_gpu", "transcribing", "analyzing",
+    "extracting", "cropping", "captioning", "exporting", "merging",
+)
+
+
+async def fail_stranded_jobs(db) -> int:
+    """Mark jobs left mid-run by a restart as failed.
+
+    Nothing can be running when the process has only just started, so a job in
+    a live status is a leftover from a run that died with the previous process.
+    Left alone it looks busy forever, and nothing ever moves it.
+
+    Finished like any other terminal transition: with a finish time, and with
+    the mid-run progress cleared, so the job does not sit there showing no
+    elapsed time beside a message reading "Transcribing...".
+    """
+    from sqlalchemy import select
+
+    from app.db_models import JobRecord
+
+    result = await db.execute(
+        select(JobRecord).where(JobRecord.status.in_(LIVE_JOB_STATUSES))
+    )
+    stranded = result.scalars().all()
+    now = datetime.now(timezone.utc)
+    for job in stranded:
+        job.status = "failed"
+        job.error = "Interrupted by a server restart. Retry to run it again."
+        job.finished_at = now
+        job.progress_percent = 0
+        job.progress_message = ""
+    await db.flush()
+    return len(stranded)
