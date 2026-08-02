@@ -101,7 +101,7 @@ React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
 **Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
 
 No lint or format scripts are configured for the frontend.
-`npm test` runs Vitest (`npm run test:watch` to watch); `frontend/src/clipSegments.test.js` holds the project's first frontend tests, and `.github/workflows/frontend-tests.yml` runs them on every pull request.
+`npm test` runs Vitest (`npm run test:watch` to watch); `frontend/src/clipSegments.test.js` holds the project's first frontend tests, and the `frontend` job in `.github/workflows/tests.yml` runs them on every pull request.
 
 ## Key Patterns
 
