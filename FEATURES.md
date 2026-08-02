@@ -39,6 +39,7 @@
 
 - **Edit Metadata** — Update clip title and description inline.
 - **Trim** — Re-render a clip from an edited list of source ranges, or from a single start/end pair. The clip is re-extracted, re-cropped and re-exported for its platforms; several ranges are stitched back into one clip in the order given, so a multi-segment story clip stays multi-segment. The editor UI still selects a single range.
+- **Split** - Cut a clip in two at a chosen moment. The original clip becomes the first half and a new clip is created for the second; both are re-rendered and re-exported for their platforms. Splitting a multi-segment clip divides its ranges between the halves rather than collapsing each half to a single span: ranges before the split point go to the first half, ranges after it to the second, and only the range the split point lands in is cut in two. The split point has to be inside the footage the clip actually plays, so it cannot land in a gap between ranges, and each half has to keep at least a second of footage.
 - **Re-Caption** — Re-burn captions with a different style on an existing clip, then re-export for all platforms.
 - **AI Caption Suggestions** — Generate platform-specific social media captions with hashtags via OpenAI (Instagram, YouTube, TikTok each get tailored guidance).
 
