@@ -38,7 +38,7 @@ export default function SegmentPanel({
 
   return (
     <div className="mb-3 border border-gray-200 rounded-lg p-3">
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between gap-3 mb-2">
         <span className="text-sm font-medium text-gray-700">
           {several ? (
             <>
@@ -51,7 +51,7 @@ export default function SegmentPanel({
             <>
               Segments
               <span className="ml-1 text-gray-400 font-normal">
-                · build this clip from more than one part of the video
+                · a clip can be built from several parts of the video
               </span>
             </>
           )}
@@ -59,10 +59,10 @@ export default function SegmentPanel({
         <button
           type="button"
           onClick={onAddHere}
-          className="text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white"
+          className="shrink-0 whitespace-nowrap text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white"
           title="Add the moment the playhead is on as another segment of this clip"
         >
-          + Add segment here
+          + Add segment
         </button>
       </div>
 

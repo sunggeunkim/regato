@@ -88,7 +88,11 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
   // Caption style
   const [captionStyle, setCaptionStyle] = useState(null); // Current style being edited
-  const [originalCaptionStyle, setOriginalCaptionStyle] = useState(null); // Original style loaded
+  const [originalCaptionStyle, setOriginalCaptionStyle] = useState(null); // Clip-specific style, if it has one
+  // What the editor opened with, whether that came from the clip, from the job
+  // or from the built-in default. Changes are measured against this, so a clip
+  // with no style of its own does not count as edited the moment it opens.
+  const [captionStyleBaseline, setCaptionStyleBaseline] = useState(null);
   const [captionStyleExpanded, setCaptionStyleExpanded] = useState(false);
   const [isLoadingStyle, setIsLoadingStyle] = useState(true);
   const [captionStyleSource, setCaptionStyleSource] = useState(null); // "clip" or "job"
@@ -196,6 +200,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     try {
       const { style, source } = await getClipCaptionStyle(clip.id);
       setOriginalCaptionStyle(style);
+      setCaptionStyleBaseline(style);
       setCaptionStyle(style);
       setCaptionStyleSource(source); // "clip" or "job"
     } catch (err) {
@@ -210,6 +215,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
         background_opacity: 0.8,
       };
       setOriginalCaptionStyle(null);
+      setCaptionStyleBaseline(defaultStyle);
       setCaptionStyle(defaultStyle);
       setCaptionStyleSource(null);
     } finally {
@@ -328,10 +334,10 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // letting the backend refuse it after the fact.
   const saveBlockedReason = validationError(segments);
   const wordsChanged = editedWordIndices.size > 0 || deletedWordCount > 0;
-  const captionStyleChanged = captionStyle !== null && (
-    originalCaptionStyle === null || // New style being created
-    JSON.stringify(captionStyle) !== JSON.stringify(originalCaptionStyle)
-  );
+  const captionStyleChanged =
+    captionStyle !== null &&
+    captionStyleBaseline !== null &&
+    JSON.stringify(captionStyle) !== JSON.stringify(captionStyleBaseline);
   const hasChanges = boundariesChanged || wordsChanged || captionStyleChanged;
 
   // Preview plays the clip rather than the source: it steps from one segment
