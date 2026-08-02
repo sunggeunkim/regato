@@ -21,6 +21,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Nothing here runs an authenticated git command, and both jobs execute
+          # repository code, so do not leave the job token in .git/config.
+          persist-credentials: false
 
       # Several tests shell out to a real ffmpeg (for example test_faststart.py,
       # which checks the box order of the files we serve). The runner image does
@@ -51,6 +55,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Nothing here runs an authenticated git command, and both jobs execute
+          # repository code, so do not leave the job token in .git/config.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
