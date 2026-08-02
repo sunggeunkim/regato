@@ -376,8 +376,10 @@ When exactly one fits, that is the answer.
 When both fit, which happens for a clip late enough in the video that the unshifted times also land inside it, it compares each reading against the word start times in the job transcript and takes the one that lines up with more real words.
 A tie keeps the times as written, and that includes the common case where neither reading matches any job-transcript word start at all.
 Editing only ever changed word text, never timings, so the matching reading is the correct one.
-When neither fits, and when the job transcript is unavailable, the file is returned as written.
-That last case is the one gap in the guarantee: an unmarked version whose stored times fit neither reading comes back exactly as stored, so a caller cannot assume every response is absolute.
+When neither reading fits, the file is returned as written.
+The job transcript is not consulted in that case: the tie-break only runs when both readings fit, so a neither-fits version is left alone whether or not a transcript exists.
+The times also stay as written when the tie-break has nothing to work with, meaning the job transcript is missing or empty.
+Those two are the gap in the guarantee: an unmarked version can come back exactly as stored, so a caller cannot assume every response is absolute.
 The response carries no timebase marker of its own, so there is nothing in it that says which case applied.
 
 ### Choose the active version - `POST /api/clips/{clip_id}/active-version`
