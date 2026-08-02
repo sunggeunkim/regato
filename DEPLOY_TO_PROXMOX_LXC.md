@@ -417,9 +417,10 @@ gh workflow run "Build and deploy"
 gh run watch
 ```
 
-Or push a no-op commit to `master`. The job builds both images, pushes to
-GHCR, scps `docker-compose.prod.yml` to `/opt/regato/`, runs `docker compose
-pull && up -d`, and curls `/api/health` until it answers.
+Or push a no-op commit to `master`. The run first executes the backend and
+frontend test jobs; only if they pass does the build job start. It builds both
+images, pushes to GHCR, scps `docker-compose.prod.yml` to `/opt/regato/`, runs
+`docker compose pull && up -d`, and curls `/api/health` until it answers.
 
 ### 8. Cutover
 
