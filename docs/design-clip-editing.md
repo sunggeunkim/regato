@@ -1,5 +1,15 @@
 # Design: Clip Cutting and Editing Capabilities
 
+> **Superseded. Kept as the record of what was proposed, not of what exists.**
+>
+> This was written before the feature was built, and the feature has moved since.
+> Split now takes a position on the rendered clip rather than a source timestamp, trim takes a list of ranges rather than one start and one end, and a clip is no longer one contiguous stretch of video at all.
+> The "Current State" section below describes the codebase as it was in February 2026.
+>
+> For how any of this behaves today, read [`backend-clip-editing.md`](backend-clip-editing.md), which documents the endpoints as built, and the ADRs in [`adr/`](adr/) for the decisions behind them.
+>
+> Nothing here should be treated as a contract. Where the two disagree, the other document is right.
+
 ## Overview
 
 Allow users to trim, cut, and adjust clips after they have been generated. Currently, users can only edit clip title/description text and re-caption. This feature adds visual timeline-based trimming, split functionality, and a preview-before-apply workflow.

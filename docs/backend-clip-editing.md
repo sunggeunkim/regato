@@ -104,24 +104,34 @@ See `docs/adr/0004-a-clip-records-the-video-it-was-rendered-to.md`.
 
 ### Split - `POST /api/clips/{clip_id}/split`
 
-Splits a clip into two separate clips at the given timestamp. The original clip is updated to the first half, and a new clip record is created for the second half.
+Splits a clip into two separate clips at a point on the rendered clip. The original clip is updated to the first half, and a new clip record is created for the second half.
 
 **Request body:**
 ```json
 {
-  "split_time": 25.0
+  "clip_offset": 25.0
 }
 ```
 
+`clip_offset` is a position on the clip as it plays: seconds from the start of the rendered video, running to the clip's duration.
+It is not a moment in the source video.
+
+That distinction only matters for a clip made of several ranges, but for those it is the difference between a question with one answer and a question with none.
+A source moment can sit in a gap the clip does not contain, and for a clip arranged to play a later moment first, one source moment sits before one range and after another at the same time.
+Every position on the rendered clip belongs to exactly one range however the ranges are arranged, so there is nowhere to ask about that the endpoint has to refuse.
+
+Sending `split_time`, the source-time form this replaced, is a **400** naming what took its place.
+The two were never accepted together: the same number means different things in each, so a caller that had not been updated would have been silently misread.
+
 **Validation:**
-- `split_time` is required
-- The clip's segments must run front to back in source time.
-  A clip that deliberately opens on a later moment than it closes on cannot be split by source time, because the same instant sits before one segment and after another, so any partition would be arbitrary.
-  Such a clip is rejected with a 400.
-- Must be at least 0.5 seconds after the clip's earliest segment start
-- Must be at least 0.5 seconds before the clip's latest segment end
-- Must not land in a gap between segments, since that moment is not part of the clip
+- `clip_offset` is required, and must be a finite number
+- Must be at least 1 second after the start of the rendered clip
+- Must be at least 1 second before its end
 - Each half must keep at least 1 second of footage, measured as the sum of the ranges it keeps
+
+The bounds are measured on footage kept, not on the span the clip covers.
+A clip whose ranges sit far apart can span minutes while playing seconds, and it is the seconds a viewer watches that decide whether a half is worth having.
+The first half keeps exactly `clip_offset` seconds and the second keeps the rest, which is why the margin at each end and the minimum a half must keep are necessarily the same number.
 
 **Response:**
 ```json
@@ -157,6 +167,8 @@ Each half is rendered under the artifact name its own record carries, per [ADR 0
 So the original half's preview plays the freshly rendered video rather than the pre-split one, for a story clip as well as a standard one.
 
 Each half keeps the ranges of the original clip that fall on its side of the split point, and the range containing the split point is cut in two.
+Sides are decided by playback order rather than by source time: the ranges are walked in the order the clip plays them, accumulating footage, and the one the offset lands in is the one that gets cut.
+Both halves keep the order the user arranged, so a clip that plays out of source order splits into two halves that do too.
 A single-range clip therefore gives two single-range halves, and a multi-segment clip gives halves that can each carry several ranges.
 
 In the response, `start_time` and `end_time` are the hull of a half: the earliest start and the latest end of its ranges.
@@ -167,9 +179,13 @@ For a half with more than one range the two differ, because the hull spans gaps 
 
 Serves the original source video for editor preview.
 
-- Returns R2 presigned URL redirect (307) when available
+- Streams from the object store when one is configured, honouring the request's `Range` header
 - Falls back to local file serving
 - Returns 404 if source video not found
+
+The response carries no filename, deliberately.
+A filename makes it an attachment, and a browser saves an attachment instead of playing it, so the editor's player gets a download and reports no duration.
+The editor needs that duration: it is what a new segment is clamped against, and without it adding one is refused rather than guessed at.
 
 ### Frame Extraction - `GET /api/jobs/{job_id}/frame?t={seconds}`
 

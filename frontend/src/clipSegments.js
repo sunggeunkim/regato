@@ -194,6 +194,29 @@ export function wordsInSegments(words, segments) {
 }
 
 /**
+ * The job's transcript with the clip's edited words put back in their places.
+ *
+ * The editor needs both: the words as the user has edited them, and the job's
+ * own words around them, since a trim can reach out and take in more.
+ *
+ * Which of the job's words to stand aside for is the whole question. Standing
+ * aside for everything from the clip's first moment to its last drops the
+ * dialogue between segments, and for a story clip that is most of the video the
+ * user is looking at - material not in the clip, but exactly what somebody
+ * reaches for when they want a piece of it back. Only the segments themselves
+ * give way, so the gaps survive.
+ *
+ * The result is in source order, because that is the order the editor draws.
+ */
+export function spliceEditedWords(jobWords, editedWords, segments) {
+  if (!editedWords.length) return jobWords;
+  const inASegment = (w) => segments.some((s) => w.end > s.start && w.start < s.end);
+  return [...jobWords.filter((w) => !inASegment(w)), ...editedWords].sort(
+    (a, b) => a.start - b.start,
+  );
+}
+
+/**
  * The words a view covering [start, end] of the source video can draw.
  *
  * The word track lays words out as a fraction of the window it is given, so a

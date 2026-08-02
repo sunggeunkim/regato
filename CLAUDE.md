@@ -96,10 +96,12 @@ React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
 - `jobStatus.js` — `statusLabel()`, the one place a stored job status is turned into text for a person, so a multi-word status like `waiting_for_gpu` never leaks underscores into the UI
 - `api.js` — Fetch wrappers + `EventSource` subscription
 - `hooks/useSSE.js` — React hook managing SSE connection state
+- `clipSegments.js` — The arithmetic of a clip made from several ranges of the source video, kept out of the editor component so it can be tested on its own. Two timelines meet here and confusing them is the recurring bug in this area: *source time* is a position in the original video, *clip time* is a position in the rendered clip with the gaps taken out. A clip's duration is the sum of its ranges while its hull spans the gaps too, so for a multi-segment clip the two differ. Adding, removing, reordering and validating ranges live here as well, with the validation mirroring what the backend enforces so a user is told at the point of editing rather than by a failed save
 
 **Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
 
-No lint, format, or test scripts are configured for the frontend.
+No lint or format scripts are configured for the frontend.
+`npm test` runs Vitest (`npm run test:watch` to watch); `frontend/src/clipSegments.test.js` holds the project's first frontend tests, and `.github/workflows/frontend-tests.yml` runs them on every pull request.
 
 ## Key Patterns
 

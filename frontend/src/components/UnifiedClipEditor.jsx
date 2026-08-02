@@ -14,6 +14,7 @@ import {
   removeSegment,
   segmentsOf,
   sourceToClipTime,
+  spliceEditedWords,
   splitRefusalReason,
   totalDuration,
   updateSegment,
@@ -179,19 +180,16 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       const jobWords = jobData.segments?.flatMap((seg) => seg.words || []) || [];
       let allWords = jobWords;
 
-      // Splice the clip's edited words over the clip's time range. The backend
-      // returns exactly the words inside the clip boundaries, so the surrounding
-      // job words line up without overlap, and words the user deleted stay deleted.
+      // Put the clip's edited words back in their places. The endpoint returns
+      // the words inside the clip's segments, so those are the job words that
+      // stand aside - not everything from the clip's first moment to its last,
+      // which for a multi-segment clip would take the dialogue in the gaps with
+      // it. Words the user deleted stay deleted either way. The clip's saved
+      // segments are what the edited words were saved against, so unsaved
+      // segment edits must not be consulted here.
       try {
         const clipData = await getClipTranscript(clip.id);
-        const editedWords = clipData.words || [];
-        if (editedWords.length > 0) {
-          allWords = [
-            ...jobWords.filter((w) => w.end <= clip.start_time),
-            ...editedWords,
-            ...jobWords.filter((w) => w.start >= clip.end_time),
-          ];
-        }
+        allWords = spliceEditedWords(jobWords, clipData.words || [], segmentsOf(clip));
       } catch (clipErr) {
         // No clip-specific transcript, use full transcript as-is
       }

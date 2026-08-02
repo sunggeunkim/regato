@@ -9,6 +9,7 @@ import {
   removeSegment,
   segmentsOf,
   sourceToClipTime,
+  spliceEditedWords,
   splitRefusalReason,
   totalDuration,
   validationError,
@@ -248,6 +249,64 @@ describe("whether the playhead is somewhere the clip can be split", () => {
     // though it is 0.2 seconds into its own segment.
     expect(splitRefusalReason(arranged, 10.2)).toBeNull();
     expect(splitRefusalReason(arranged, 100.2)).toMatch(/too close to the start/);
+  });
+});
+
+describe("putting a clip's edited words back among the job's", () => {
+  const JOB = [
+    { text: "before", start: 5, end: 8 },
+    { text: "first", start: 12, end: 14 },
+    { text: "gap", start: 30, end: 32 },
+    { text: "second", start: 55, end: 57 },
+    { text: "after", start: 200, end: 202 },
+  ];
+  const TWO = [
+    { start: 10, end: 20 },
+    { start: 50, end: 65 },
+  ];
+
+  it("keeps the dialogue between segments, which is not in the clip", () => {
+    // The material in the gaps is what somebody reaches for when they want a
+    // piece of it back, so losing it is losing the reason to open the editor.
+    const edited = [
+      { text: "FIRST", start: 12, end: 14 },
+      { text: "SECOND", start: 55, end: 57 },
+    ];
+    expect(spliceEditedWords(JOB, edited, TWO).map((w) => w.text)).toEqual([
+      "before",
+      "FIRST",
+      "gap",
+      "SECOND",
+      "after",
+    ]);
+  });
+
+  it("drops a word the user deleted, without dropping the gap with it", () => {
+    const edited = [{ text: "FIRST", start: 12, end: 14 }];
+    expect(spliceEditedWords(JOB, edited, TWO).map((w) => w.text)).toEqual([
+      "before",
+      "FIRST",
+      "gap",
+      "after",
+    ]);
+  });
+
+  it("leaves the job transcript alone when the clip has no edits of its own", () => {
+    expect(spliceEditedWords(JOB, [], TWO)).toBe(JOB);
+  });
+
+  it("returns source order even for a clip whose segments play out of order", () => {
+    const arranged = [
+      { start: 50, end: 65 },
+      { start: 10, end: 20 },
+    ];
+    const edited = [
+      { text: "SECOND", start: 55, end: 57 },
+      { text: "FIRST", start: 12, end: 14 },
+    ];
+    expect(spliceEditedWords(JOB, edited, arranged).map((w) => w.start)).toEqual([
+      5, 12, 30, 55, 200,
+    ]);
   });
 });
 
