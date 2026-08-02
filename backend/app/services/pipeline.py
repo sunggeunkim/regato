@@ -826,6 +826,7 @@ class ProcessClipsStage:
             "virality_score": source.virality_score,
             "reasoning": source.reasoning,
             "preview_url": result.preview_url,
+            "edit_base_filename": result.edit_base.name,
             "exports": result.exports,
         }
         async with deps.session_maker() as db:
