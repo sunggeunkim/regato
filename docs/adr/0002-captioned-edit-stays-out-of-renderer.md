@@ -48,6 +48,10 @@ the deepening #34 set out to achieve.
 
 ## Notes
 
+- The decision still stands, but the "downloads `clip_cropped`" mechanic above
+  has since changed: the endpoint now starts from the file the clip records as
+  its uncaptioned whole-clip video, rather than from a name built by convention.
+  See ADR 0004.
 - An unrelated latent bug was observed here and left out of scope: the
   `burn_captions` request flag was read but never gated the caption burn. It was
   filed as issue #42 and has since been fixed - the flag now gates the burn, and
