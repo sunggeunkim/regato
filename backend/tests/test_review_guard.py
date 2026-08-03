@@ -200,10 +200,13 @@ def test_the_workflow_runs_this_script():
     own pull request - the action refuses to run when it differs from master.
     So the wiring is checked here instead.
 
-    This asserts the step's actual command rather than searching the file for
-    substrings: a comment mentioning the script, or a step left behind after the
-    guard was removed, would satisfy a substring search while running nothing.
+    The command is split into its executable and arguments and each is checked,
+    rather than searching for substrings. Substrings only prove the text is
+    present somewhere: a comment naming the script satisfies them, and so does
+    a command that merely prints it, neither of which runs the guard.
     """
+    import shlex
+
     import yaml
 
     workflow = yaml.safe_load(
@@ -212,11 +215,15 @@ def test_the_workflow_runs_this_script():
         ).read_text()
     )
     steps = workflow["jobs"]["claude-review"]["steps"]
-    commands = [step["run"] for step in steps if "run" in step]
-    guard = [cmd for cmd in commands if "assert_review_ran.py" in cmd]
-
+    guard = [
+        step["run"] for step in steps if "assert_review_ran.py" in step.get("run", "")
+    ]
     assert len(guard) == 1, f"expected exactly one guard step, found {len(guard)}"
-    assert ".github/scripts/assert_review_ran.py" in guard[0]
+
+    argv = shlex.split(guard[0].strip())
+    assert argv[0] in ("python", "python3"), f"the guard is not executed: {argv[0]}"
+    assert argv[1] == ".github/scripts/assert_review_ran.py"
     # The guard is useless without the log to read, and the action reports its
     # path through this output.
-    assert "steps.claude-review.outputs.execution_file" in guard[0]
+    assert argv[2] == "${{ steps.claude-review.outputs.execution_file }}"
+    assert len(argv) == 3, f"unexpected extra arguments: {argv[3:]}"
