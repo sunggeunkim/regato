@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 
 from app.config import settings
+from app.db_models import Overlay, Project
 from app.event_bus import event_bus
 from app.job_repository import create_job, get_job
 from app.models import ClipSuggestion, Transcript, TranscriptSegment, Word
@@ -370,7 +371,6 @@ async def test_a_clip_with_an_intro_previews_with_the_intro(
 ):
     """The same holds for the intro and outro, which are added after the music
     and replace the video again. The preview has to be what the export is."""
-    from app.db_models import Overlay, Project
     from tests.conftest import TestSessionLocal
 
     project = Project(id="proj-intro", user_id=approved_user.id, name="Intro Project")
@@ -415,6 +415,106 @@ async def test_a_clip_with_an_intro_previews_with_the_intro(
         response = await user_client.get(clip.preview_url)
         assert response.status_code == 200
         assert response.content == b"overlay"
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_a_compilation_is_stitched_from_clip_bodies_not_decorated_clips(
+    db, approved_user, monkeypatch
+):
+    """A compilation stitches whole clips end to end, and each clip's intro card
+    belongs to that clip rather than to the compilation. Handing the decorated
+    clip to the merge would play the intro once per clip and bake each clip's
+    background music into its own segment."""
+    from app.routes.clips import _run_merge_pipeline
+    from app.services import merger
+    from tests.conftest import TestSessionLocal
+
+    project = Project(id="proj-merge", user_id=approved_user.id, name="Merge Project")
+    intro = Overlay(
+        id="overlay-merge",
+        project_id=project.id,
+        user_id=approved_user.id,
+        overlay_type="intro",
+        media_type="image",
+        filename="card.png",
+        original_name="card.png",
+        duration=2.0,
+    )
+    db.add(project)
+    db.add(intro)
+    await db.commit()
+
+    intro_path = settings.data_dir / "projects" / project.id / "overlays" / intro.filename
+    intro_path.parent.mkdir(parents=True, exist_ok=True)
+    intro_path.write_bytes(b"card")
+
+    job_id = "pipe-job-merge-source"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=approved_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+        overlay_config=json.dumps({"intro_overlay_id": intro.id, "intro_duration": 2.0}),
+    )
+    await db.commit()
+
+    deps, _ = _build_fake_deps(settings.data_dir, TestSessionLocal)
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    source_job = await get_job(db, job_id)
+    assert source_job.status == "complete", f"pipeline failed: {source_job.error}"
+
+    # Stitch those clips into one compilation, capturing what the merge is fed.
+    merged_inputs: list[Path] = []
+
+    def _fake_merge(paths, output, transition="cut", fade_duration=0.5):
+        merged_inputs.extend(Path(p) for p in paths)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"merged")
+        return output
+
+    monkeypatch.setattr(merger, "merge_clips", _fake_merge)
+    monkeypatch.setattr(merger, "_get_duration", lambda path: 1.0)
+
+    async def _no_exports(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr("app.routes.clips.export_video", _no_exports)
+
+    merge_job_id = "pipe-job-merge"
+    await create_job(
+        db,
+        job_id=merge_job_id,
+        user_id=approved_user.id,
+        source_type="merge",
+        platforms="instagram",
+        mode="merge",
+    )
+    await db.commit()
+
+    await _run_merge_pipeline(
+        job_id=merge_job_id,
+        clip_records=[
+            (c.job_id, c.resolved_artifact_name, c.resolved_edit_base_filename)
+            for c in sorted(source_job.clips, key=lambda c: c.index)
+        ],
+        transition="cut",
+        fade_duration=0.5,
+        platforms=["instagram"],
+        session_maker=TestSessionLocal,
+    )
+
+    merge_job = await get_job(db, merge_job_id)
+    assert merge_job.status == "complete", f"merge failed: {merge_job.error}"
+
+    assert len(merged_inputs) == 2
+    for path in merged_inputs:
+        assert path.read_bytes() == b"captioner", (
+            f"{path.name} carries the clip's intro into the compilation"
+        )
 
 
 @pytest.mark.asyncio

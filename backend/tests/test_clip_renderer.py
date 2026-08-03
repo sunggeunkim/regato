@@ -319,7 +319,13 @@ async def test_the_preview_object_carries_the_mixed_video(tmp_path):
 
     assert result.final_video.name == "clip_001_mixed.mp4"
     assert (
-        "clip_001_mixed.mp4",
+        "clip_001_preview.mp4",
+        "jobs/job1/clips/clip_001_preview.mp4",
+    ) in storage.uploads
+    assert (tmp_path / "clip_001_preview.mp4").read_bytes() == b"svc"
+    # And the clip's body, which a compilation stitches, stays undecorated.
+    assert (
+        "clip_001_captioned.mp4",
         "jobs/job1/clips/clip_001_captioned.mp4",
     ) in storage.uploads
 
