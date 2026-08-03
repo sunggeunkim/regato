@@ -209,6 +209,58 @@ class JobRecord(Base):
     tags: Mapped[list["Tag"]] = relationship(secondary=job_tags, back_populates="jobs")
 
 
+class TranscriptRecord(Base):
+    """One stored transcript of one video, reusable by any later job.
+
+    The row is the authoritative index; the transcript JSON itself lives in
+    storage at ``storage_key``, because word-level timestamps run to megabytes
+    per video and keeping those out of Postgres keeps backups sane.
+
+    An entry always holds raw, unmodified Whisper output for ``model_size``.
+    That invariant is what makes it safe to share, cheap to invalidate and
+    reproducible - a hand-edited transcript is a property of the job that was
+    edited, never of the video, and is never written back here.
+    """
+
+    __tablename__ = "transcripts"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    # Which video this is a transcript of - a JobRecord.source_key value.
+    source_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Which Whisper model produced it. In the key, so changing
+    # WHISPER_MODEL_SIZE leaves old entries cold and writes new ones alongside:
+    # invalidation with no purge step.
+    model_size: Mapped[str] = mapped_column(String(100), nullable=False)
+    # Who may reuse it: "global" for public content, or an owner scope for
+    # content only its holder should be told about. See tenant_scope.
+    scope: Mapped[str] = mapped_column(String(100), nullable=False)
+    # Where the JSON actually went. Recorded rather than recomputed, so a later
+    # change to the object-key layout cannot strand the entries already written
+    # under the old one.
+    storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    # How many segments the transcript holds. Recorded so the suspicious ones -
+    # a zero-segment result from a silent or music-only video - are findable
+    # later with one query rather than by reading every object.
+    segment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duration: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    language: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    # What actually ran, for debugging - deliberately not part of the key. A
+    # GPU outage puts the runtime on CPU, and keying on that would fork the
+    # cache into a parallel universe and silently double the bill.
+    device: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    compute_type: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # Bumped on every reuse, so a future retention decision can be made from
+    # data rather than guesswork. Nothing evicts anything today.
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source_key", "model_size", "scope", name="uq_transcript_entry"
+        ),
+    )
+
+
 class ClipRecord(Base):
     __tablename__ = "clips"
 

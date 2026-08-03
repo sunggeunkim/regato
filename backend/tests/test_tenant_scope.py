@@ -214,3 +214,117 @@ async def test_visible_projects_scope_all(world):
     )
     # personal projects owned by alice + every project in tenants she belongs to
     assert set(result.scalars().all()) == {"p_alice", "p_team"}
+
+
+# --------------------------------------------------------------------------
+# Stored-transcript scopes
+# --------------------------------------------------------------------------
+
+def test_a_youtube_video_is_filed_globally():
+    """Public content: an entry says nothing the requester could not have
+    fetched for themselves, and sharing it is where the reuse lives."""
+    assert (
+        tenant_scope.transcript_scope("youtube:dQw4w9WgXcQ", user_id="alice", tenant_id="t1")
+        == "global"
+    )
+    assert (
+        tenant_scope.transcript_scope("youtube:dQw4w9WgXcQ", user_id="carol", tenant_id=None)
+        == "global"
+    )
+
+
+def test_an_upload_is_filed_under_whoever_the_job_belongs_to():
+    digest = "sha256:" + "cd" * 32
+    assert (
+        tenant_scope.transcript_scope(digest, user_id="alice", tenant_id="t1")
+        == "tenant:t1"
+    )
+    # No tenant means the job belongs to the person who made it and nobody else.
+    assert (
+        tenant_scope.transcript_scope(digest, user_id="alice", tenant_id=None)
+        == "user:alice"
+    )
+
+
+def test_a_key_of_neither_kind_is_refused_rather_than_filed_somewhere():
+    with pytest.raises(ValueError):
+        tenant_scope.transcript_scope("ftp:whatever", user_id="alice", tenant_id=None)
+
+
+def test_scope_becomes_a_path_by_splitting_on_the_colon():
+    assert tenant_scope.scope_path("global") == "global"
+    assert tenant_scope.scope_path("tenant:t1") == "tenant/t1"
+    assert tenant_scope.scope_path("user:alice") == "user/alice"
+
+
+def test_a_scope_this_module_did_not_mint_never_becomes_a_path():
+    for bad in ("tenant:../..", "tenant:a/b", "team:t1", "tenant:", "tenant"):
+        with pytest.raises(ValueError):
+            tenant_scope.scope_path(bad)
+
+
+@pytest_asyncio.fixture
+async def transcripts(db):
+    """One entry per scope, all for different videos."""
+    from app.db_models import TranscriptRecord
+
+    db.add_all([
+        TranscriptRecord(
+            id="tr_global", source_key="youtube:aaaaaaaaaaa", model_size="m",
+            scope="global", storage_key="k1", segment_count=1, duration=1.0,
+            language="en",
+        ),
+        TranscriptRecord(
+            id="tr_t1", source_key="sha256:" + "11" * 32, model_size="m",
+            scope="tenant:t1", storage_key="k2", segment_count=1, duration=1.0,
+            language="en",
+        ),
+        TranscriptRecord(
+            id="tr_t2", source_key="sha256:" + "22" * 32, model_size="m",
+            scope="tenant:t2", storage_key="k3", segment_count=1, duration=1.0,
+            language="en",
+        ),
+        TranscriptRecord(
+            id="tr_alice", source_key="sha256:" + "33" * 32, model_size="m",
+            scope="user:alice", storage_key="k4", segment_count=1, duration=1.0,
+            language="en",
+        ),
+    ])
+    await db.commit()
+    return db
+
+
+async def _transcript_ids(db, predicate):
+    from app.db_models import TranscriptRecord
+
+    result = await db.execute(select(TranscriptRecord.id).where(predicate))
+    return set(result.scalars().all())
+
+
+@pytest.mark.asyncio
+async def test_a_global_entry_is_visible_from_any_tenant(transcripts):
+    for user_id, tenant_id in (("alice", "t1"), ("bob", "t2"), ("carol", None)):
+        ids = await _transcript_ids(
+            transcripts, tenant_scope.visible_transcripts(user_id, tenant_id)
+        )
+        assert "tr_global" in ids
+
+
+@pytest.mark.asyncio
+async def test_one_tenants_upload_entry_is_invisible_to_another(transcripts):
+    ids = await _transcript_ids(
+        transcripts, tenant_scope.visible_transcripts("alice", "t1")
+    )
+    assert ids == {"tr_global", "tr_t1"}
+
+
+@pytest.mark.asyncio
+async def test_a_personal_upload_entry_is_visible_only_to_its_owner(transcripts):
+    mine = await _transcript_ids(
+        transcripts, tenant_scope.visible_transcripts("alice", None)
+    )
+    theirs = await _transcript_ids(
+        transcripts, tenant_scope.visible_transcripts("bob", None)
+    )
+    assert mine == {"tr_global", "tr_alice"}
+    assert theirs == {"tr_global"}

@@ -21,6 +21,47 @@ def test_job_translated_transcript_lowercases_language():
     )
 
 
+def test_shared_transcript_files_a_youtube_video_globally():
+    from app.services.storage_keys import shared_transcript
+    assert (
+        shared_transcript("youtube:dQw4w9WgXcQ", "large-v3-turbo", "global")
+        == "transcripts/global/youtube/dQw4w9WgXcQ/large-v3-turbo.json"
+    )
+
+
+def test_shared_transcript_puts_the_scope_above_the_video():
+    """An upload's path names the video, and two tenants can upload the same
+    bytes - so the audience has to be the outer directory, not an inner one."""
+    from app.services.storage_keys import shared_transcript
+    digest = "sha256:" + "ab" * 32
+    assert (
+        shared_transcript(digest, "large-v3-turbo", "tenant:t-1")
+        == f"transcripts/tenant/t-1/sha256/{'ab' * 32}/large-v3-turbo.json"
+    )
+    assert (
+        shared_transcript(digest, "large-v3-turbo", "user:u-1")
+        == f"transcripts/user/u-1/sha256/{'ab' * 32}/large-v3-turbo.json"
+    )
+
+
+def test_shared_transcript_separates_models():
+    from app.services.storage_keys import shared_transcript
+    assert shared_transcript(
+        "youtube:dQw4w9WgXcQ", "small", "global"
+    ) != shared_transcript("youtube:dQw4w9WgXcQ", "large-v3-turbo", "global")
+
+
+def test_shared_transcript_refuses_a_model_name_that_is_not_a_path_component():
+    """A local model directory is a legitimate WHISPER_MODEL_SIZE and a
+    nonsensical directory name. Refusing is what turns it into a disabled cache
+    rather than a file written somewhere nobody meant."""
+    import pytest
+    from app.services.storage_keys import shared_transcript
+    for bad in ("/models/whisper", "../escape", "..", ""):
+        with pytest.raises(ValueError):
+            shared_transcript("youtube:dQw4w9WgXcQ", bad, "global")
+
+
 def test_job_scene_thumb_zero_pads_index():
     from app.services.storage_keys import job_scene_thumb
     assert job_scene_thumb("abc-123", 0) == "jobs/abc-123/scenes/scene_000.jpg"

@@ -144,6 +144,18 @@ def _make_cancel_check(job_id: str) -> Callable[[], None]:
 
 # ---------- injectable collaborators ----------
 
+def _configured_model_size() -> str:
+    from app.config import settings
+
+    return settings.whisper_model_size
+
+
+def _configured_runtime() -> tuple[str, str]:
+    from app.services.transcriber import active_runtime
+
+    return active_runtime()
+
+
 @dataclass
 class PipelineDeps:
     """Everything the pipeline calls out to. Default values come from
@@ -165,6 +177,16 @@ class PipelineDeps:
     session_maker: Any
     publish: Callable[[str, str, dict], None]
     data_dir: Path
+
+    # Which Whisper model this run transcribes with. Part of what identifies a
+    # stored transcript, so a deployment that changes it stops reading the
+    # entries the old one wrote - which is the whole invalidation story.
+    whisper_model_size: str = field(default_factory=_configured_model_size)
+    # What transcription is really running on, asked *after* a transcript is
+    # produced so a CPU fallback is reported as a CPU fallback. Recorded as
+    # metadata on a stored transcript and nothing more: it is deliberately not
+    # part of the identity.
+    transcription_runtime: Callable[[], tuple[str, str]] = _configured_runtime
 
 
 def default_deps() -> PipelineDeps:
@@ -203,6 +225,7 @@ def default_deps() -> PipelineDeps:
         session_maker=AsyncSessionLocal,
         publish=event_bus.publish,
         data_dir=settings.data_dir,
+        whisper_model_size=settings.whisper_model_size,
     )
 
 
@@ -261,6 +284,12 @@ class PipelineContext:
     transcript_path: Path
 
     target_platforms: list[str] = field(default_factory=list)
+    # Which video this job is about, who it belongs to, and which tenant's
+    # workspace it lives in. Together these say which stored transcript the run
+    # may reuse and where it would file one; see ``transcript_identity``.
+    source_key: str | None = None
+    job_user_id: str = ""
+    job_tenant_id: str | None = None
     job_mode: str = "ai"
     manual_segments_raw: str | None = None
     prompt_version_id: str | None = None
@@ -298,6 +327,24 @@ class PipelineContext:
         )
         ctx.reporter = _build_reporter(ctx)
         return ctx
+
+    @property
+    def transcript_identity(self):
+        """Which stored transcript this run may reuse, or ``None`` for none.
+
+        ``None`` covers every job whose video we cannot name - including all of
+        those made before source keys were recorded. Such a job neither reads
+        nor writes a stored transcript and otherwise runs exactly as it always
+        did.
+        """
+        from app.services.transcript_cache import identity_for
+
+        return identity_for(
+            self.source_key,
+            model_size=self.deps.whisper_model_size,
+            user_id=self.job_user_id,
+            tenant_id=self.job_tenant_id,
+        )
 
 
 # ---------- internal helpers ----------
@@ -389,6 +436,12 @@ async def _load_job_config(ctx: PipelineContext) -> None:
             if job_record.platforms
             else ["instagram", "youtube", "tiktok"]
         )
+        ctx.source_key = getattr(job_record, "source_key", None)
+        ctx.job_user_id = job_record.user_id
+        # A job's tenant is its project's. A job outside a tenant's project -
+        # personal, or with no project at all - belongs to the person who made
+        # it, and nothing filed on its behalf may be visible any wider.
+        ctx.job_tenant_id = job_record.project.tenant_id if job_record.project else None
         ctx.job_mode = getattr(job_record, "mode", None) or "ai"
         ctx.manual_segments_raw = getattr(job_record, "manual_segments", None)
         ctx.prompt_version_id = getattr(job_record, "prompt_version_id", None)
@@ -478,15 +531,29 @@ class DownloadStage:
 
 @dataclass
 class TranscribeStage:
+    """Get this job a transcript, transcribing only if there is no other way.
+
+    Three places are tried, in this order:
+
+    1. This job's own transcript. It comes first because a user can correct a
+       transcript through the update endpoint, and those corrections are a
+       property of *this job*, not of the video. Anything shared would throw
+       them away.
+    2. A stored transcript of the same video by the same model. This is what
+       makes a second submission of a link, a retry with a different prompt, a
+       batch, and an A/B test cost nothing on the GPU.
+    3. Whisper.
+    """
+
     name: str = "transcribe"
 
     async def run(self, ctx: PipelineContext) -> None:
         reporter = ctx.reporter
-        from app.services import storage_keys
+        from app.services import storage_keys, transcript_cache
 
-        ctx.deps.storage_backend_factory().download(
-            storage_keys.job_transcript(ctx.job_id), ctx.transcript_path
-        )
+        storage = ctx.deps.storage_backend_factory()
+
+        storage.download(storage_keys.job_transcript(ctx.job_id), ctx.transcript_path)
         if ctx.transcript_path.exists():
             ctx.transcript = Transcript.model_validate_json(ctx.transcript_path.read_text())
             reporter.emit(
@@ -494,11 +561,39 @@ class TranscribeStage:
                 {
                     "step": "transcribe",
                     "percent": 35,
-                    "message": f"Using existing transcript (skipped transcription) - {len(ctx.transcript.segments)} segments",
+                    "message": f"Using this job's existing transcript (skipped transcription) - {len(ctx.transcript.segments)} segments",
                     "video_duration": ctx.transcript.duration,
                 },
             )
             return
+
+        identity = ctx.transcript_identity
+        if identity is not None:
+            reused = await transcript_cache.fetch(
+                identity,
+                session_maker=ctx.deps.session_maker,
+                storage=storage,
+                data_dir=ctx.deps.data_dir,
+            )
+            if reused is not None:
+                ctx.transcript = reused
+                # Copy it into this job before going on. Everything downstream -
+                # the transcript endpoint, translation, a later run of this same
+                # job - reads the job's own file, and the copy is what makes a
+                # reused transcript indistinguishable from a fresh one to all of
+                # them. The copy travels one way only: edits made to it never
+                # reach the shared entry.
+                await self._save_for_job(ctx, storage)
+                reporter.emit(
+                    "progress",
+                    {
+                        "step": "transcribe",
+                        "percent": 35,
+                        "message": f"Reusing this video's transcript from an earlier job (skipped transcription) - {len(reused.segments)} segments",
+                        "video_duration": reused.duration,
+                    },
+                )
+                return
 
         # Transcription is serialised on one GPU, so a job can sit in a queue
         # for minutes before any work starts. Announcing "transcribing" up
@@ -536,10 +631,24 @@ class TranscribeStage:
             on_queued=on_queued,
             on_started=on_started,
         )
-        ctx.transcript_path.write_text(ctx.transcript.model_dump_json(indent=2))
-        ctx.deps.storage_backend_factory().upload(
-            ctx.transcript_path, storage_keys.job_transcript(ctx.job_id)
-        )
+        await self._save_for_job(ctx, storage)
+
+        # Filed the moment transcription succeeds, rather than at the end of
+        # the run. The transcript is valid whether or not a later stage fails
+        # or the user cancels - and a cancel part-way through is exactly when
+        # keeping the expensive work matters most.
+        if identity is not None:
+            device, compute_type = ctx.deps.transcription_runtime()
+            await transcript_cache.store(
+                ctx.transcript,
+                identity,
+                session_maker=ctx.deps.session_maker,
+                storage=storage,
+                data_dir=ctx.deps.data_dir,
+                device=device,
+                compute_type=compute_type,
+            )
+
         reporter.emit(
             "progress",
             {
@@ -549,6 +658,15 @@ class TranscribeStage:
                 "video_duration": ctx.transcript.duration,
             },
         )
+
+    @staticmethod
+    async def _save_for_job(ctx: PipelineContext, storage) -> None:
+        """Write this job's own copy of the transcript it is going to use."""
+        from app.services import storage_keys
+
+        ctx.transcript_path.parent.mkdir(parents=True, exist_ok=True)
+        ctx.transcript_path.write_text(ctx.transcript.model_dump_json(indent=2))
+        storage.upload(ctx.transcript_path, storage_keys.job_transcript(ctx.job_id))
 
 
 @dataclass
