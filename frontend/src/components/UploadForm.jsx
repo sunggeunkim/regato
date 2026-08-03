@@ -53,6 +53,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // Title prefix (all modes)
   const [titlePrefix, setTitlePrefix] = useState("");
 
+  // Transcribe this video again instead of reusing a transcript stored for it
+  const [forceTranscribe, setForceTranscribe] = useState(false);
+
   // Manual mode state
   const [segments, setSegments] = useState([{ start: "", end: "", title: "" }]);
 
@@ -170,6 +173,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     }
     if (titlePrefix.trim()) {
       options.title_prefix = titlePrefix.trim();
+    }
+    if (forceTranscribe) {
+      options.force_transcribe = true;
     }
     if (captionMode === "custom") {
       options.caption_style = JSON.stringify(captionStyle);
@@ -517,6 +523,16 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
             <button type="button" onClick={() => setCaptionMode("none")} className={`text-sm px-3 py-1 rounded-full transition-colors ${captionMode === "none" ? "bg-gray-600 text-white" : "bg-gray-200 text-gray-600 hover:bg-gray-300"}`}>No captions</button>
           </div>
           {captionMode === "custom" && <div className="mt-2"><CaptionStyleEditor style={captionStyle} onChange={setCaptionStyle} disabled={loading || disabled} /></div>}
+        </div>
+
+        {/* Transcription */}
+        <div className="flex items-center gap-3">
+          <span className="text-sm text-gray-500">Transcription:</span>
+          <label className={`flex items-center gap-1.5 text-sm cursor-pointer ${disabled || loading ? "opacity-50 pointer-events-none" : ""}`}>
+            <input type="checkbox" checked={forceTranscribe} onChange={(e) => setForceTranscribe(e.target.checked)} disabled={loading || disabled} className="rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+            <span>Transcribe from scratch</span>
+            <span className="text-xs text-gray-400">(ignore and replace any transcript already stored for this video)</span>
+          </label>
         </div>
 
         {/* Background Music */}

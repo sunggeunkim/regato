@@ -61,5 +61,11 @@ Reuse is an optimisation and is allowed to fail.
 An entry whose transcript has gone missing or will not parse is deleted, and the run transcribes.
 Nothing about reuse ever fails a job.
 
+**Forced transcription** - `JobRecord.force_transcribe`, the escape hatch for a transcript that is wrong in a way nothing can detect: a truncated download reported as a success, the wrong audio track, a video whose audio was replaced upstream.
+A forced run skips both reuse steps, its own job transcript included, and the transcript it produces replaces the stored entry rather than sitting beside it.
+Any approved user may ask for it, because a stored transcript holds nothing but raw Whisper output at one model size, so anyone re-transcribing the same video at the same model produces an equally valid entry.
+It is asked for when a job is created or retried with a new prompt, and it stays on the job, so running that job again forces again.
+Changing `WHISPER_MODEL_SIZE` remains the way to retire *every* entry; there is no purge endpoint and none is wanted.
+
 See `docs/adr/0005-a-source-key-names-the-video-behind-a-job.md` and
 `docs/adr/0006-a-transcript-is-stored-per-video-model-and-audience.md`.

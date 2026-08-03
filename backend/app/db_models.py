@@ -193,6 +193,14 @@ class JobRecord(Base):
     story_config: Mapped[str | None] = mapped_column(Text, nullable=True)
     title_prefix: Mapped[str | None] = mapped_column(String(200), nullable=True)
     shared_with_tenant: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Transcribe this video again from scratch, whatever transcripts already
+    # exist for it, and replace the stored one with the result. The escape
+    # hatch for an entry that is wrong in a way the cache cannot detect - a
+    # truncated download, the wrong audio track. It lives on the job rather
+    # than on the request so that it is visible in the record and so that
+    # re-running the job forces again, which is what somebody who asked for it
+    # deliberately wants.
+    force_transcribe: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # How long each pipeline stage took, as JSON {stage: seconds}. Written as
     # stages finish rather than at the end, so a job that fails or is cancelled
     # keeps the timings for what it did complete.

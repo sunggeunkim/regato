@@ -166,6 +166,7 @@ async def store(
     data_dir: Path,
     device: str,
     compute_type: str,
+    replace: bool = False,
 ) -> None:
     """File a freshly produced transcript so later jobs can reuse it.
 
@@ -177,6 +178,12 @@ async def store(
     The object goes down before the row. A crash between the two then leaves an
     orphaned object, which is a clean miss - the opposite order would leave a
     row promising a transcript that is not there.
+
+    ``replace`` says this transcript was produced to correct what is stored, so
+    an entry already there is rewritten to point at it instead of winning.
+    Overwriting is safe precisely because an entry holds nothing but raw
+    Whisper output at a given model size: whoever re-transcribes the same video
+    at the same model produces an equally valid entry.
     """
     try:
         storage_key = storage_keys.shared_transcript(
@@ -187,29 +194,59 @@ async def store(
         local_path.write_text(transcript.model_dump_json(indent=2))
         storage.upload(local_path, storage_key)
 
+        described = dict(
+            storage_key=storage_key,
+            segment_count=len(transcript.segments),
+            duration=transcript.duration,
+            language=transcript.language,
+            device=device,
+            compute_type=compute_type,
+        )
+
+        async def _correct(db) -> bool:
+            """Rewrite the entry this run was told to replace, if it is there."""
+            entry = await transcript_repository.find_scoped_entry(
+                db,
+                source_key=identity.source_key,
+                model_size=identity.model_size,
+                scope=identity.scope,
+            )
+            if entry is None:
+                return False
+            await transcript_repository.replace_entry(db, entry, **described)
+            await db.commit()
+            return True
+
         async with session_maker() as db:
+            if replace and await _correct(db):
+                return
             try:
                 await transcript_repository.record_entry(
                     db,
                     source_key=identity.source_key,
                     model_size=identity.model_size,
                     scope=identity.scope,
-                    storage_key=storage_key,
-                    segment_count=len(transcript.segments),
-                    duration=transcript.duration,
-                    language=transcript.language,
-                    device=device,
-                    compute_type=compute_type,
+                    **described,
                 )
                 await db.commit()
             except IntegrityError:
                 # Another run transcribed the same video at the same time and
-                # got its row in first. Both transcripts are of the same video
-                # by the same model, so either is a correct entry; the one
-                # already there wins and this one is dropped. Two runs racing
-                # is wasteful, not wrong, and removing the waste is a different
-                # piece of work.
+                # got its row in first.
                 await db.rollback()
+                if replace:
+                    # This run was asked to correct what is stored, so the row
+                    # that arrived in the meantime is the one to correct.
+                    if not await _correct(db):
+                        logger.warning(
+                            "Could not store the transcript for %s: an entry "
+                            "appeared and then vanished while replacing it",
+                            identity.source_key,
+                        )
+                    return
+                # Both transcripts are of the same video by the same model, so
+                # either is a correct entry; the one already there wins and
+                # this one is dropped. Two runs racing is wasteful, not wrong,
+                # and removing the waste is a different piece of work.
                 logger.info(
                     "Another run already stored a transcript for %s; keeping theirs",
                     identity.source_key,

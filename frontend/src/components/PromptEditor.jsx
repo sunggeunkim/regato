@@ -7,6 +7,7 @@ export default function PromptEditor({ jobId, initialPrompt, onRetryStarted }) {
   const [userPrompt, setUserPrompt] = useState(initialPrompt.user_prompt || "");
   const [minDuration, setMinDuration] = useState(initialPrompt.min_clip_duration || 15);
   const [maxDuration, setMaxDuration] = useState(initialPrompt.max_clip_duration || 60);
+  const [forceTranscribe, setForceTranscribe] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
@@ -15,6 +16,7 @@ export default function PromptEditor({ jobId, initialPrompt, onRetryStarted }) {
     setUserPrompt(initialPrompt.user_prompt || "");
     setMinDuration(initialPrompt.min_clip_duration || 15);
     setMaxDuration(initialPrompt.max_clip_duration || 60);
+    setForceTranscribe(false);
     setError(null);
   };
 
@@ -38,6 +40,7 @@ export default function PromptEditor({ jobId, initialPrompt, onRetryStarted }) {
         user_prompt: userPrompt || null,
         min_clip_duration: minDuration,
         max_clip_duration: maxDuration,
+        force_transcribe: forceTranscribe,
       });
       onRetryStarted(result.job_id);
     } catch (err) {
@@ -135,6 +138,24 @@ export default function PromptEditor({ jobId, initialPrompt, onRetryStarted }) {
               <p className="text-xs text-gray-500 mt-1">10-600 seconds</p>
             </div>
           </div>
+
+          {/* Transcription */}
+          <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={forceTranscribe}
+              onChange={(e) => setForceTranscribe(e.target.checked)}
+              disabled={submitting}
+              className="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>
+              Transcribe from scratch
+              <span className="block text-xs text-gray-500">
+                For a transcript that came out wrong. The new one replaces what is
+                stored for this video, so later jobs get it too.
+              </span>
+            </span>
+          </label>
 
           {/* Validation Error */}
           {!isValid && !submitting && (

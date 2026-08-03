@@ -37,6 +37,7 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   if (options.overlay_config) form.append("overlay_config", options.overlay_config);
   if (options.story_config) form.append("story_config", options.story_config);
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
+  if (options.force_transcribe) form.append("force_transcribe", "true");
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
@@ -58,6 +59,7 @@ export async function createJobFromFile(file, projectId = null, title = null, pl
   if (options.overlay_config) form.append("overlay_config", options.overlay_config);
   if (options.story_config) form.append("story_config", options.story_config);
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
+  if (options.force_transcribe) form.append("force_transcribe", "true");
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   return res.json();
 }
