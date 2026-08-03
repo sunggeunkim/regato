@@ -1,0 +1,65 @@
+# Context
+
+The words this codebase uses for the things it deals with, and what they are agreed to mean.
+
+This file grows as decisions land, so it does not cover the whole product.
+It covers the terms that have actually been settled - today, the ones about which video a job is about and what may be reused between two jobs about the same one.
+The reasoning behind each is in `docs/adr/`; this is the vocabulary, not the argument.
+
+## Which video is this
+
+**Source key** - a short string naming the *video* a job is about, as opposed to how the job was submitted.
+`youtube:{video_id}` for a link, `sha256:{hex}` for an uploaded file.
+Two jobs carrying the same source key are about the same video.
+Minted in `services/source_cache.py`; recorded on `JobRecord.source_key`.
+
+**Unknown video** - a job whose source is one we have no way to identify, stored as a `NULL` source key.
+Not a failure and not an error state.
+A job with no key takes part in nothing that is keyed on the video, and otherwise runs exactly like any other job.
+Every job created before source keys existed is one of these, and there is no backfill.
+
+Avoid "video id" for a source key: a YouTube id is one, a digest is not.
+Avoid "cache key" too - what a source key names is an identity, and several different stores are keyed on it.
+
+Note that `routes/clips.py` uses `source_key` as a local variable for an *object storage key*.
+That is a different concept that happens to share a name.
+
+## Transcripts
+
+**Job transcript** - the transcript belonging to one job, at `data_dir/jobs/{job_id}/transcript.json`.
+This is the one every endpoint serves, translates and captions from, and the one a user may correct through the update endpoint.
+Corrections are a property of that job.
+
+**Stored transcript** - a transcript filed against a *video* so that any later job about the same video can reuse it, in the `transcripts` table with its JSON in storage.
+Always raw, unmodified Whisper output for one model.
+Never holds a user's corrections, in either direction.
+
+Say "stored transcript", not "cached transcript", when the distinction from a job transcript matters.
+The store is a cache in the sense that losing it costs only time, but the word invites the assumption that anything can be written into it, and the invariant above is the whole reason it is safe to share.
+
+**Model size** - the Whisper model a transcript was produced by, from `WHISPER_MODEL_SIZE`.
+Part of a stored transcript's identity, so changing it retires every entry without anything having to be deleted.
+
+**Scope** - who may reuse a stored transcript: `global`, `tenant:{tenant_id}`, or `user:{user_id}`.
+Decided in `tenant_scope.py`, alongside the visibility rules for jobs, clips and projects.
+
+## Reuse rules
+
+A run looks for a transcript in this order, and stops at the first one it finds.
+
+1. **This job's own transcript.** First, because it is the only one that can carry corrections a user made.
+2. **A stored transcript of the same video by the same model**, if the run is allowed to see it. Copied into the job so that everything downstream cannot tell it from a fresh one.
+3. **Whisper.** The result is written to the job and filed as a stored transcript in the same breath, before the run goes any further.
+
+Who may see what:
+
+- A **YouTube** video's transcript is filed `global` and reused by anyone. The content is public, so an entry says nothing the requester could not have fetched themselves.
+- An **upload's** transcript is filed under the job's owner - its tenant, or the person who made it when there is no tenant. A hit needs byte-identical files, so the requester already holds the content; all a wider entry could tell them is that somebody else had it first.
+- A job with an **unknown video** neither reads nor writes one.
+
+Reuse is an optimisation and is allowed to fail.
+An entry whose transcript has gone missing or will not parse is deleted, and the run transcribes.
+Nothing about reuse ever fails a job.
+
+See `docs/adr/0005-a-source-key-names-the-video-behind-a-job.md` and
+`docs/adr/0006-a-transcript-is-stored-per-video-model-and-audience.md`.

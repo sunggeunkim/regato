@@ -14,8 +14,10 @@ from app.services import transcriber
 @pytest.fixture(autouse=True)
 def _reset_model_singleton():
     transcriber._model = None
+    transcriber._runtime = None
     yield
     transcriber._model = None
+    transcriber._runtime = None
 
 
 class _FakeModel:
@@ -100,3 +102,33 @@ def test_fallback_logs_warning(monkeypatch, caplog):
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert warnings, "expected a WARNING log on CPU fallback"
     assert any("cpu" in r.getMessage().lower() for r in warnings)
+
+
+def test_active_runtime_reports_the_fallback_not_what_was_asked_for(monkeypatch):
+    """A stored transcript records the runtime for debugging, and a GPU outage
+    is the case it exists to make visible. Reporting the configured device
+    would be wrong in exactly that case."""
+    monkeypatch.setattr(settings, "whisper_device", "cuda")
+    monkeypatch.setattr(settings, "whisper_compute_type", "float16")
+    monkeypatch.setattr(transcriber, "WhisperModel", _fake_whisper([], fail_on="cuda"))
+
+    transcriber._get_model()
+
+    assert transcriber.active_runtime() == ("cpu", "int8")
+
+
+def test_active_runtime_reports_the_gpu_when_the_gpu_is_what_loaded(monkeypatch):
+    monkeypatch.setattr(settings, "whisper_device", "cuda")
+    monkeypatch.setattr(settings, "whisper_compute_type", "float16")
+    monkeypatch.setattr(transcriber, "WhisperModel", _fake_whisper([], fail_on="never"))
+
+    transcriber._get_model()
+
+    assert transcriber.active_runtime() == ("cuda", "float16")
+
+
+def test_active_runtime_before_anything_loads_is_what_the_next_load_will_try(monkeypatch):
+    monkeypatch.setattr(settings, "whisper_device", "cuda")
+    monkeypatch.setattr(settings, "whisper_compute_type", "float16")
+
+    assert transcriber.active_runtime() == ("cuda", "float16")

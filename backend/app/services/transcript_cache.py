@@ -1,0 +1,240 @@
+"""Reusing a transcript across jobs about the same video.
+
+Transcription is the most expensive thing this product does and the one thing
+contending for a single shared GPU, and until now it was only ever skipped when
+the *same job id* ran again. Submitting a link twice, retrying with a different
+prompt, running a batch and setting up an A/B test all mint new job ids and
+transcribe identical audio from scratch.
+
+An entry is identified by the video, the model that produced it, and who may
+see it - never by the job that paid for it. It always holds raw, unmodified
+Whisper output for that model. That one sentence is what makes an entry safe to
+share, cheap to invalidate and reproducible, and it is why a transcript a user
+has corrected by hand is never written back here: those corrections belong to
+the job that was edited, not to the video.
+
+Nothing in this module raises. A cache is an optimisation; a broken one
+degrades to the uncached path, which is slow but correct. A caller therefore
+never has to decide what a cache failure means for the job.
+"""
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy.exc import IntegrityError
+
+from app import tenant_scope, transcript_repository
+from app.models import Transcript
+from app.services import storage_keys
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class TranscriptIdentity:
+    """Which stored transcript a job is entitled to, and where it would file one.
+
+    ``scope`` is where an entry for this video is filed; ``user_id`` and
+    ``tenant_id`` are who is asking. The first decides the write, the second
+    decides the read, and both are worked out from the same job - they are
+    carried together so that a caller holding an identity never has to
+    re-derive either.
+    """
+
+    source_key: str
+    model_size: str
+    scope: str
+    user_id: str
+    tenant_id: str | None
+
+
+def identity_for(
+    source_key: str | None,
+    *,
+    model_size: str,
+    user_id: str,
+    tenant_id: str | None,
+) -> TranscriptIdentity | None:
+    """The identity for a job's video, or ``None`` when it has none.
+
+    A job with no source key is a job whose video we could not identify, and
+    ``None`` means exactly that: it neither reads nor writes an entry, and runs
+    like any other job. A key of an unrecognised shape is a corrupted or
+    hand-written value and is treated the same way, because filing a video
+    under an identity nothing will look up again is worse than not filing it.
+    """
+    if not source_key:
+        return None
+    try:
+        scope = tenant_scope.transcript_scope(
+            source_key, user_id=user_id, tenant_id=tenant_id
+        )
+    except ValueError:
+        logger.warning(
+            "Job source key %r is not one we can file a transcript under; "
+            "this job will transcribe without reading or writing the cache",
+            source_key,
+        )
+        return None
+    return TranscriptIdentity(
+        source_key=source_key,
+        model_size=model_size,
+        scope=scope,
+        user_id=user_id,
+        tenant_id=tenant_id,
+    )
+
+
+async def fetch(
+    identity: TranscriptIdentity,
+    *,
+    session_maker,
+    storage,
+    data_dir: Path,
+) -> Transcript | None:
+    """A previously stored transcript of this video, or ``None`` to transcribe.
+
+    A row whose stored transcript has gone missing or will not parse is a claim
+    that turned out to be false. It is deleted rather than left alone, because
+    leaving it sends every later job about this video down the same dead end,
+    and the next successful run files a fresh one in its place.
+    """
+    found: tuple[str, Transcript] | None = None
+    try:
+        async with session_maker() as db:
+            entry = await transcript_repository.find_entry(
+                db,
+                source_key=identity.source_key,
+                model_size=identity.model_size,
+                user_id=identity.user_id,
+                tenant_id=identity.tenant_id,
+            )
+            if entry is None:
+                return None
+
+            transcript = _read(entry.storage_key, storage=storage, data_dir=data_dir)
+            if transcript is None:
+                logger.warning(
+                    "Stored transcript %s for %s is missing or unreadable; "
+                    "dropping the entry and transcribing again",
+                    entry.storage_key,
+                    identity.source_key,
+                )
+                await transcript_repository.drop_entry(db, entry)
+                await db.commit()
+                return None
+            found = (entry.id, transcript)
+    except Exception:  # noqa: BLE001 - see the module docstring
+        logger.exception(
+            "Could not look up a stored transcript for %s; transcribing instead",
+            identity.source_key,
+        )
+        return None
+
+    entry_id, transcript = found
+    # Recorded after the hit has been decided, and in its own transaction, so
+    # that a database hiccup while bookkeeping costs a timestamp rather than a
+    # run of the GPU. Nothing reads last_used_at yet, and a transcript in hand
+    # is worth more than the record that it was reused.
+    await _record_reuse(session_maker, entry_id, identity.source_key)
+    return transcript
+
+
+async def _record_reuse(session_maker, entry_id: str, source_key: str) -> None:
+    """Bump an entry's ``last_used_at``, and shrug if that cannot be done."""
+    try:
+        async with session_maker() as db:
+            entry = await transcript_repository.get_entry(db, entry_id)
+            if entry is not None:
+                await transcript_repository.touch_entry(db, entry)
+                await db.commit()
+    except Exception:  # noqa: BLE001 - see the module docstring
+        logger.warning(
+            "Could not record the reuse of the stored transcript for %s",
+            source_key,
+            exc_info=True,
+        )
+
+
+async def store(
+    transcript: Transcript,
+    identity: TranscriptIdentity,
+    *,
+    session_maker,
+    storage,
+    data_dir: Path,
+    device: str,
+    compute_type: str,
+) -> None:
+    """File a freshly produced transcript so later jobs can reuse it.
+
+    The transcript is written from the object the transcriber returned rather
+    than from any file on disk, which is how the "raw, unmodified Whisper
+    output" invariant is kept: there is no moment between producing it and
+    filing it when anything else could have touched it.
+
+    The object goes down before the row. A crash between the two then leaves an
+    orphaned object, which is a clean miss - the opposite order would leave a
+    row promising a transcript that is not there.
+    """
+    try:
+        storage_key = storage_keys.shared_transcript(
+            identity.source_key, identity.model_size, identity.scope
+        )
+        local_path = data_dir / storage_key
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        local_path.write_text(transcript.model_dump_json(indent=2))
+        storage.upload(local_path, storage_key)
+
+        async with session_maker() as db:
+            try:
+                await transcript_repository.record_entry(
+                    db,
+                    source_key=identity.source_key,
+                    model_size=identity.model_size,
+                    scope=identity.scope,
+                    storage_key=storage_key,
+                    segment_count=len(transcript.segments),
+                    duration=transcript.duration,
+                    language=transcript.language,
+                    device=device,
+                    compute_type=compute_type,
+                )
+                await db.commit()
+            except IntegrityError:
+                # Another run transcribed the same video at the same time and
+                # got its row in first. Both transcripts are of the same video
+                # by the same model, so either is a correct entry; the one
+                # already there wins and this one is dropped. Two runs racing
+                # is wasteful, not wrong, and removing the waste is a different
+                # piece of work.
+                await db.rollback()
+                logger.info(
+                    "Another run already stored a transcript for %s; keeping theirs",
+                    identity.source_key,
+                )
+    except Exception:  # noqa: BLE001 - see the module docstring
+        logger.exception(
+            "Could not store the transcript for %s; the job is unaffected",
+            identity.source_key,
+        )
+
+
+def _read(storage_key: str, *, storage, data_dir: Path) -> Transcript | None:
+    """The transcript behind an entry, or ``None`` if it cannot be had.
+
+    The canonical bytes are a real file under the data directory, and the
+    object store is a copy of it. That way round matters: in local mode the
+    storage backend is a no-op, so a design that asked the backend whether the
+    object existed would silently answer "no" forever there.
+    """
+    local_path = data_dir / storage_key
+    storage.download(storage_key, local_path)
+    if not local_path.exists():
+        return None
+    try:
+        return Transcript.model_validate_json(local_path.read_text())
+    except Exception:  # noqa: BLE001 - anything unreadable is a miss
+        logger.warning("Stored transcript %s will not parse", storage_key, exc_info=True)
+        return None

@@ -8,6 +8,17 @@ These functions return the exact strings the codebase used historically;
 the tests in test_storage_keys.py pin them so the migration cannot drift.
 """
 
+import re
+
+from app import tenant_scope
+from app.services.source_cache import source_key_path
+
+# What a model size may look like once it is a directory name. The value comes
+# from deployment configuration rather than from a request, so this is not a
+# defence against an attacker - it is a refusal to turn a name nobody meant as
+# a path (a local model directory, say) into one silently.
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
 
 def job_source(job_id: str) -> str:
     return f"jobs/{job_id}/source.mp4"
@@ -19,6 +30,30 @@ def job_transcript(job_id: str) -> str:
 
 def job_translated_transcript(job_id: str, language: str) -> str:
     return f"jobs/{job_id}/transcript_{language.lower()}.json"
+
+
+def shared_transcript(source_key: str, model_size: str, scope: str) -> str:
+    """Where the transcript of a *video* lives, as opposed to that of a job.
+
+    Filed by what it is - this video, by this model, visible to these people -
+    rather than by which job happened to pay for it, because the point of it is
+    that any later job about the same video can read it.
+
+    The scope goes above the video and not inside it, because the path names
+    the video and nothing else: two tenants uploading byte-identical files land
+    on one video path by construction, and a shared directory for a private
+    upload would hand one of them the other's transcript.
+
+    Each part is built by whoever owns that vocabulary - ``source_key_path``
+    for the video, ``scope_path`` for the audience - so the layout composes
+    settled translations rather than re-deriving them here.
+    """
+    if not _MODEL_NAME.fullmatch(model_size) or ".." in model_size:
+        raise ValueError(f"not a usable model name: {model_size!r}")
+    return (
+        f"transcripts/{tenant_scope.scope_path(scope)}"
+        f"/{source_key_path(source_key)}/{model_size}.json"
+    )
 
 
 def job_scene_thumb(job_id: str, index: int) -> str:

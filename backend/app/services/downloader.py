@@ -74,6 +74,17 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
         "progress_hooks": [progress_hook],
         "quiet": True,
         "no_warnings": True,
+        # Fetch the one video the link names, never the playlist it was copied
+        # out of. YouTube hands out watch links carrying "list=WL" or a "list=RD"
+        # radio all by itself, and left to its own devices yt-dlp treats those as
+        # a request for the playlist and downloads its *first* video instead.
+        #
+        # That is a job about a video nobody asked for, and it is worse than it
+        # looks: the source key is read from the "v=" parameter, so the job -
+        # and the transcript filed against that key, which every other job about
+        # the real video will then reuse - would be named after a video these
+        # bytes are not of. See ADR 0005 and ADR 0006.
+        "noplaylist": True,
     }
 
     if settings.ytdlp_cookies_from_browser:
@@ -98,6 +109,10 @@ def get_video_metadata(url: str) -> dict:
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
+        # The preview has to describe the video the job would be about, which
+        # for a link carrying a playlist is the one in "v=" and not the
+        # playlist's first entry. See download_video.
+        "noplaylist": True,
     }
 
     if settings.ytdlp_cookies_from_browser:

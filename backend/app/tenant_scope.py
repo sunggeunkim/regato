@@ -7,7 +7,8 @@ the predicates and grant checks defined here.
 
 Two families live here:
 
-- **Query predicates** (``visible_jobs``, ``library_clips``, ``visible_projects``)
+- **Query predicates** (``visible_jobs``, ``library_clips``, ``visible_projects``,
+  ``visible_transcripts``)
   return SQLAlchemy boolean expressions to drop into a ``.where(...)``. They are
   pure — no I/O — so they can be unit-tested by executing them against seeded data.
 - **Access grants** (``can_read_project``, ``can_write_project``, ``can_read_job``)
@@ -15,13 +16,25 @@ Two families live here:
   DB-fetching wrappers live in ``auth.py`` and delegate the decision here.
 """
 
+import re
+
 from sqlalchemy import false, or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.db_models import JobRecord, Project
+from app.db_models import JobRecord, Project, TranscriptRecord
 
 # Tenant roles permitted to modify (write) tenant-scoped resources.
 WRITE_ROLES = ("owner", "admin", "member")
+
+# The scope shared by everyone, used for content anybody could fetch for
+# themselves.
+GLOBAL_SCOPE = "global"
+
+# What may follow a scoped kind. Both tenant ids and user ids are UUIDs as this
+# app mints them, and a scope becomes a directory, so anything outside this
+# alphabet is either corrupt or an attempt to climb out of the directory it
+# names.
+_SCOPE_VALUE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 # --------------------------------------------------------------------------
@@ -91,6 +104,82 @@ def visible_projects(
         return false()
 
     return (Project.user_id == user_id) & Project.tenant_id.is_(None)
+
+
+# --------------------------------------------------------------------------
+# Stored-transcript scopes
+# --------------------------------------------------------------------------
+
+def owner_scope(user_id: str, tenant_id: str | None) -> str:
+    """The scope naming "whoever this job belongs to".
+
+    A job inside a tenant's project belongs to that tenant, and every member of
+    it can already see the job. A job outside one belongs to the person who
+    made it and to nobody else. Those are the two visibility domains a job can
+    have, so they are the two an entry filed on the job's behalf can have.
+    """
+    if tenant_id:
+        return f"tenant:{tenant_id}"
+    return f"user:{user_id}"
+
+
+def transcript_scope(source_key: str, *, user_id: str, tenant_id: str | None) -> str:
+    """Which scope a transcript of this video is filed under.
+
+    **A YouTube video is filed globally.** It is public content: an entry says
+    nothing the requester could not have fetched themselves, and sharing across
+    tenants is where nearly all the reuse is - the same link submitted twice,
+    by anybody, is the ordinary case.
+
+    **An upload is filed under its owner.** Reusing one takes byte-identical
+    files, so a hit means the requester already holds the content and learns
+    nothing about it. What they would learn is that somebody *else* had it
+    first, and that is a leak against near-zero benefit, since two people
+    holding the same bytes is rare. Not a trade worth making.
+
+    A key of neither kind is refused rather than filed somewhere plausible. It
+    is a corrupted or hand-written value, and giving it a scope files a video
+    under an identity nothing will look up again.
+    """
+    kind, _, _ = source_key.partition(":")
+    if kind == "youtube":
+        return GLOBAL_SCOPE
+    if kind == "sha256":
+        return owner_scope(user_id, tenant_id)
+    raise ValueError(f"not a source key: {source_key!r}")
+
+
+def visible_transcripts(user_id: str, tenant_id: str | None) -> ColumnElement[bool]:
+    """Stored transcripts this requester may reuse.
+
+    The global ones, plus the ones filed under whoever they are working as.
+    Which of those a given video can actually match is decided by
+    ``transcript_scope``; this says what the requester is allowed to see at all,
+    so a mis-filed entry cannot be read across a tenant boundary.
+    """
+    return TranscriptRecord.scope.in_([GLOBAL_SCOPE, owner_scope(user_id, tenant_id)])
+
+
+def scope_path(scope: str) -> str:
+    """A scope as a path component: ``tenant:abc`` becomes ``tenant/abc``.
+
+    Anything stored per scope has to turn one into somewhere to put it, and the
+    translation is decided here, next to the scopes themselves, for the reason
+    ``source_key_path`` is decided next to source keys: two independently
+    invented layouts for one identity is how the same thing ends up filed under
+    two names.
+
+    The colon does not survive the trip - it is percent-encoded in URLs and is
+    an illegal filename character on Windows and SMB shares. Only scopes this
+    module mints may become paths, so a value carrying ``..`` or a slash raises
+    rather than writing outside the directory it named.
+    """
+    if scope == GLOBAL_SCOPE:
+        return GLOBAL_SCOPE
+    kind, sep, value = scope.partition(":")
+    if kind not in ("tenant", "user") or not sep or not _SCOPE_VALUE.fullmatch(value):
+        raise ValueError(f"not a scope: {scope!r}")
+    return f"{kind}/{value}"
 
 
 # --------------------------------------------------------------------------
