@@ -222,11 +222,13 @@ async def test_the_minimum_duration_applies_to_the_total_not_each_segment(user_c
         ({"segments": [{"start": 10.0, "end": 5.0}]}, "end greater than start"),
         (
             {"segments": [{"start": 10.0, "end": 20.0}, {"start": 15.0, "end": 25.0}]},
-            "ordered and must not overlap",
+            "must not overlap",
         ),
+        # Overlapping the other way round: the second range starts before the
+        # first one ends, which the list order hides.
         (
-            {"segments": [{"start": 50.0, "end": 60.0}, {"start": 10.0, "end": 20.0}]},
-            "ordered and must not overlap",
+            {"segments": [{"start": 50.0, "end": 60.0}, {"start": 45.0, "end": 55.0}]},
+            "must not overlap",
         ),
         ({"segments": [{"start": 10.0}]}, "start and end"),
         (
@@ -261,3 +263,34 @@ async def test_invalid_segment_requests_are_rejected(user_client, db, body, expe
         res = await user_client.post(url, json=body)
     assert res.status_code == 400
     assert expected in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_the_order_the_user_arranged_is_kept(user_client, db):
+    """A clip may play a later moment first, and the editor lets a user say so.
+
+    The list is playback order, and the renderer stitches it in the order given.
+    Requiring it to ascend in source time made the reorder buttons produce a save
+    the backend refused, so the one thing a viewer notices about a story clip -
+    the order of its beats - could be arranged but never kept.
+    """
+    await _setup_clip(db, job_id="ts-job-9", clip_id="ts-clip-9")
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/ts-clip-9/trim",
+            json={"segments": [{"start": 30.0, "end": 40.0}, {"start": 10.0, "end": 20.0}]},
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
+
+    clip = await _clip_json(user_client, "ts-job-9")
+    assert clip["segments"] == [
+        {"start": 30.0, "end": 40.0},
+        {"start": 10.0, "end": 20.0},
+    ], "stored as arranged, not sorted back into source order"
+
+    from app.config import settings
+    rendered = settings.data_dir / "jobs" / "ts-job-9" / "clips" / "clip_001_captioned.mp4"
+    assert rendered.read_bytes() == b"[30.0-40.0][10.0-20.0]", "and rendered in that order"

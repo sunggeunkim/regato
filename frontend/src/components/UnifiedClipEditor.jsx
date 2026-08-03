@@ -5,7 +5,24 @@ import WordTimeline from "./WordTimeline";
 import WordEditorSidebar from "./WordEditorSidebar";
 import BottomSheet from "./BottomSheet";
 import CaptionStyleEditor from "./CaptionStyleEditor";
-import { trimClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
+import SegmentPanel from "./SegmentPanel";
+import ClipTimeline from "./ClipTimeline";
+import { trimClip, splitClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
+import {
+  addSegmentAt,
+  moveSegment,
+  removeSegment,
+  segmentsOf,
+  sourceToClipTime,
+  spliceEditedWords,
+  splitRefusalReason,
+  totalDuration,
+  updateSegment,
+  validationError,
+  wordsInSegments,
+  wordsInWindow,
+  wordsWithinReach,
+} from "../clipSegments";
 
 // Utility functions from ClipEditor
 function formatTimeInput(s) {
@@ -27,15 +44,39 @@ function parseTimeInput(str) {
 export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const videoRef = useRef(null);
 
-  // Context window: show ±60s around the clip (or until video boundaries)
   const CONTEXT_SECONDS = 60;
-  const contextStart = Math.max(0, clip.start_time - CONTEXT_SECONDS);
-  const contextEnd = clip.end_time + CONTEXT_SECONDS; // Will be clamped by video duration
+
+  // A clip is one or more ranges of the source video. The trim controls below
+  // edit whichever one is active; the panel above manages the set.
+  const [segments, setSegments] = useState(() => segmentsOf(clip));
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [segmentError, setSegmentError] = useState(null);
+  const [videoDuration, setVideoDuration] = useState(null);
+
+  const active = segments[activeIndex] ?? segments[0];
+  const trimStart = active.start;
+  const trimEnd = active.end;
+
+  // The timeline below shows a window around the segment being trimmed, not
+  // around the whole clip. For a clip of one segment those are the same thing,
+  // which is the point - that view is unchanged. For a clip of several, a
+  // window on the whole span would squash the piece you are editing down to a
+  // sliver of a timeline that is mostly footage the clip does not contain.
+  const contextStart = Math.max(0, trimStart - CONTEXT_SECONDS);
+  // Clamped by the video's own length once that is known, so the window never
+  // offers footage there is none of - the trim inputs accept anything up to
+  // this edge, and a clip claiming time past the end renders shorter than it
+  // says it is. Before the metadata loads there is nothing to clamp against.
+  const contextEnd = Math.max(
+    trimEnd,
+    Math.min(videoDuration ?? Infinity, trimEnd + CONTEXT_SECONDS),
+  );
   const contextDuration = contextEnd - contextStart;
 
-  // Clip boundaries (absolute timestamps in source video)
-  const [trimStart, setTrimStart] = useState(clip.start_time);
-  const [trimEnd, setTrimEnd] = useState(clip.end_time);
+  const setTrimStart = (value) =>
+    setSegments((prev) => updateSegment(prev, activeIndex, { start: value }));
+  const setTrimEnd = (value) =>
+    setSegments((prev) => updateSegment(prev, activeIndex, { end: value }));
 
   // Video playback (absolute time in source video)
   const [currentTime, setCurrentTime] = useState(clip.start_time);
@@ -52,13 +93,18 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
   // Caption style
   const [captionStyle, setCaptionStyle] = useState(null); // Current style being edited
-  const [originalCaptionStyle, setOriginalCaptionStyle] = useState(null); // Original style loaded
+  const [originalCaptionStyle, setOriginalCaptionStyle] = useState(null); // Clip-specific style, if it has one
+  // What the editor opened with, whether that came from the clip, from the job
+  // or from the built-in default. Changes are measured against this, so a clip
+  // with no style of its own does not count as edited the moment it opens.
+  const [captionStyleBaseline, setCaptionStyleBaseline] = useState(null);
   const [captionStyleExpanded, setCaptionStyleExpanded] = useState(false);
   const [isLoadingStyle, setIsLoadingStyle] = useState(true);
   const [captionStyleSource, setCaptionStyleSource] = useState(null); // "clip" or "job"
 
   // UI state
   const [isApplying, setIsApplying] = useState(false);
+  const [isSplitting, setIsSplitting] = useState(false);
   const [error, setError] = useState(null);
   const [sourceAvailable, setSourceAvailable] = useState(true);
 
@@ -81,8 +127,12 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Caption preview overlay
   const [showCaptions, setShowCaptions] = useState(false);
 
-  const clipDuration = clip.duration;
   const sourceVideoUrl = getSourceVideoUrl(clip.job_id);
+
+  // Where the clip opens, fixed at mount. The video's `src` carries it as a
+  // media fragment so the browser starts fetching there, and that must not
+  // change as the user edits or the player reloads mid-edit.
+  const openingMoment = useRef(segmentsOf(clip)[0].start).current;
 
   // Check source video availability (optional check, won't block editor)
   useEffect(() => {
@@ -126,25 +176,25 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       const jobWords = jobData.segments?.flatMap((seg) => seg.words || []) || [];
       let allWords = jobWords;
 
-      // Splice the clip's edited words over the clip's time range. The backend
-      // returns exactly the words inside the clip boundaries, so the surrounding
-      // job words line up without overlap, and words the user deleted stay deleted.
+      // Put the clip's edited words back in their places. The endpoint returns
+      // the words inside the clip's segments, so those are the job words that
+      // stand aside - not everything from the clip's first moment to its last,
+      // which for a multi-segment clip would take the dialogue in the gaps with
+      // it. Words the user deleted stay deleted either way. The clip's saved
+      // segments are what the edited words were saved against, so unsaved
+      // segment edits must not be consulted here.
       try {
         const clipData = await getClipTranscript(clip.id);
-        const editedWords = clipData.words || [];
-        if (editedWords.length > 0) {
-          allWords = [
-            ...jobWords.filter((w) => w.end <= clip.start_time),
-            ...editedWords,
-            ...jobWords.filter((w) => w.start >= clip.end_time),
-          ];
-        }
+        allWords = spliceEditedWords(jobWords, clipData.words || [], segmentsOf(clip));
       } catch (clipErr) {
         // No clip-specific transcript, use full transcript as-is
       }
 
-      const contextWords = allWords.filter((w) => w.end >= contextStart && w.start <= contextEnd);
-      setWords(contextWords);
+      // The whole transcript, not a window around the clip. The editor can now
+      // add a piece from anywhere in the video, and a window around where the
+      // clip happened to be when it opened would leave that piece with no words
+      // at all - no captions for it after a save, and nothing to trim against.
+      setWords(allWords);
     } catch (err) {
       console.error('❌ loadTranscript error:', err);
       setWordsError(err.message || "Failed to load transcript");
@@ -156,6 +206,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     try {
       const { style, source } = await getClipCaptionStyle(clip.id);
       setOriginalCaptionStyle(style);
+      setCaptionStyleBaseline(style);
       setCaptionStyle(style);
       setCaptionStyleSource(source); // "clip" or "job"
     } catch (err) {
@@ -170,6 +221,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
         background_opacity: 0.8,
       };
       setOriginalCaptionStyle(null);
+      setCaptionStyleBaseline(defaultStyle);
       setCaptionStyle(defaultStyle);
       setCaptionStyleSource(null);
     } finally {
@@ -177,35 +229,42 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     }
   };
 
-  // Derived state: active words (within current clip boundaries)
-  const activeWords = useMemo(() => {
-    const active = words.filter(w => w.end > trimStart && w.start < trimEnd);
-    console.log('🎯 Active words updated:', active.length, 'words between', trimStart, '-', trimEnd);
-    if (active.length > 0) {
-      console.log('🎯 First active word:', {
-        text: active[0].text,
-        start: active[0].start,
-        end: active[0].end,
-        fullObject: active[0]
-      });
-    }
-    return active;
-  }, [words, trimStart, trimEnd]);
+  // The words the clip says: those inside any of its segments, in the order it
+  // plays them. For a single-segment clip that is the words between its two
+  // boundaries, exactly as before.
+  const activeWords = useMemo(
+    () => wordsInSegments(words, segments),
+    [words, segments],
+  );
 
-  // Derived state: context words (all words in the context window)
+  // Context is what surrounds the segment being trimmed - the words a user can
+  // pull into it by extending an edge. A word already in the clip is never
+  // context, even when it sits beyond this segment's edges: another segment
+  // further along the video is still part of the clip, and counting it twice
+  // would draw it twice on the timeline.
+  const inTheClip = useMemo(() => new Set(activeWords), [activeWords]);
   const contextWordsBefore = useMemo(() =>
-    words.filter(w => w.end > contextStart && w.end <= trimStart),
-    [words, contextStart, trimStart]
+    words.filter(w => w.end > contextStart && w.end <= trimStart && !inTheClip.has(w)),
+    [words, contextStart, trimStart, inTheClip]
   );
   const contextWordsAfter = useMemo(() =>
-    words.filter(w => w.start >= trimEnd && w.start < contextEnd),
-    [words, trimEnd, contextEnd]
+    words.filter(w => w.start >= trimEnd && w.start < contextEnd && !inTheClip.has(w)),
+    [words, trimEnd, contextEnd, inTheClip]
   );
 
-  // Derived state: all visible words (active + context)
-  const visibleWords = useMemo(() =>
-    [...contextWordsBefore, ...activeWords, ...contextWordsAfter],
-    [contextWordsBefore, activeWords, contextWordsAfter]
+  // The words the track below can actually draw. It covers the window around
+  // the segment being trimmed, and a clip's other segments can sit anywhere in
+  // the video, so their words have no position on it. They are still in the
+  // clip - they are in `activeWords`, they are counted, they are captioned -
+  // and the panel above is where the rest of the clip is shown.
+  const visibleWords = useMemo(
+    () =>
+      wordsInWindow(
+        [...contextWordsBefore, ...activeWords, ...contextWordsAfter],
+        contextStart,
+        contextEnd,
+      ),
+    [contextWordsBefore, activeWords, contextWordsAfter, contextStart, contextEnd]
   );
 
   // Derived state: current word (contains playhead)
@@ -273,32 +332,70 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   }, [captionStyle]);
 
   // Change detection
-  const boundariesChanged = trimStart !== clip.start_time || trimEnd !== clip.end_time;
+  const originalSegments = useMemo(() => segmentsOf(clip), [clip]);
+  const boundariesChanged =
+    JSON.stringify(segments) !== JSON.stringify(originalSegments);
+
+  // The "extended / trimmed" note compares against what was saved. That only
+  // reads as one thing for a clip of a single segment; once there are several,
+  // an index no longer identifies the same piece across an add or a reorder,
+  // and a note that guesses wrong is worse than no note.
+  const savedActive =
+    boundariesChanged && segments.length === 1 && originalSegments.length === 1
+      ? originalSegments[0]
+      : null;
+
+  // Say why a save cannot go through before it is attempted, rather than
+  // letting the backend refuse it after the fact.
+  const saveBlockedReason = validationError(segments);
   const wordsChanged = editedWordIndices.size > 0 || deletedWordCount > 0;
-  const captionStyleChanged = captionStyle !== null && (
-    originalCaptionStyle === null || // New style being created
-    JSON.stringify(captionStyle) !== JSON.stringify(originalCaptionStyle)
-  );
+  const captionStyleChanged =
+    captionStyle !== null &&
+    captionStyleBaseline !== null &&
+    JSON.stringify(captionStyle) !== JSON.stringify(captionStyleBaseline);
   const hasChanges = boundariesChanged || wordsChanged || captionStyleChanged;
+
+  // Preview plays the clip rather than the source: it steps from one segment
+  // to the next in the order they are arranged, so the gaps between them are
+  // never heard and a clip that opens on a later moment plays that way. The
+  // segment being previewed is a ref rather than state because the timeupdate
+  // handler reads it many times a second and must not go stale between frames.
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const previewIndex = useRef(0);
 
   // Video event handlers
   const handleTimeUpdate = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
     setCurrentTime(video.currentTime);
-  }, []);
 
+    if (!isPreviewing) return;
+    const playing = segments[previewIndex.current];
+    if (!playing) return;
+    if (video.currentTime < playing.end) return;
 
-  // Set initial video time to clip start (not context start)
+    const next = segments[previewIndex.current + 1];
+    if (next) {
+      previewIndex.current += 1;
+      video.currentTime = next.start;
+    } else {
+      video.pause();
+      setIsPreviewing(false);
+    }
+  }, [isPreviewing, segments]);
+
+  // Open on the clip's first moment rather than on the context window, and
+  // record the video's length, which the segment strip spans.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const onLoaded = () => {
-      video.currentTime = clip.start_time; // Start from clip beginning, not context window
+      video.currentTime = openingMoment;
+      if (Number.isFinite(video.duration)) setVideoDuration(video.duration);
     };
     video.addEventListener("loadedmetadata", onLoaded);
     return () => video.removeEventListener("loadedmetadata", onLoaded);
-  }, [clip.start_time]);
+  }, [openingMoment]);
 
   const handleSeek = useCallback(
     (absoluteTime) => {
@@ -373,7 +470,15 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const handlePreview = () => {
     const video = videoRef.current;
     if (!video) return;
-    video.currentTime = trimStart;
+    if (isPreviewing) {
+      video.pause();
+      setIsPreviewing(false);
+      return;
+    }
+    previewIndex.current = 0;
+    video.currentTime = segments[0].start;
+    setCurrentTime(segments[0].start);
+    setIsPreviewing(true);
     video.play();
   };
 
@@ -381,12 +486,50 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     setEditedWordIndices(new Set());
     setDeletedWordCount(0);
     setError(null);
+    setSegmentError(null);
     // Reload transcript and caption style from the clip's latest saved state,
-    // and drop any unsaved boundary drag.
-    setTrimStart(clip.start_time);
-    setTrimEnd(clip.end_time);
+    // and drop every unsaved segment edit, not only the first one's bounds.
+    setSegments(segmentsOf(clip));
+    setActiveIndex(0);
     loadAll();
   };
+
+  // Split cuts the clip where the viewer is. The playhead is a source time, so
+  // it has to be turned into a position on the rendered clip - which is what
+  // the user is actually watching, and the only form that has one answer for a
+  // clip whose pieces are not in source order.
+  const splitOffset = sourceToClipTime(segments, currentTime);
+  const splitRefusal = splitRefusalReason(segments, currentTime);
+
+  const handleSplit = async () => {
+    if (splitRefusal) {
+      setError(splitRefusal);
+      return;
+    }
+    if (!confirm(`Split this clip in two, ${formatTimeInput(splitOffset)} into the clip?`)) {
+      return;
+    }
+    setIsSplitting(true);
+    setError(null);
+    try {
+      await splitClip(clip.id, splitOffset);
+      onSave();
+    } catch (err) {
+      setError(err.message || "Failed to split clip");
+    } finally {
+      setIsSplitting(false);
+    }
+  };
+
+  // What gets stored as the clip's transcript: its own words, plus as much
+  // either side as an edge can be dragged. The editor holds the whole video's
+  // words so that a segment can be added from anywhere, but filing all of them
+  // under one clip would put a copy of the job transcript beside every clip
+  // anyone word-edited.
+  const savedWords = useMemo(
+    () => wordsWithinReach(words, segments, CONTEXT_SECONDS),
+    [words, segments],
+  );
 
   const handleSave = async () => {
     // Validate version name
@@ -408,18 +551,18 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
       // Case 1: Only boundaries changed
       if (boundariesChanged && !wordsChanged) {
-        await trimClip(clip.id, trimStart, trimEnd);
+        await trimClip(clip.id, segments);
       }
       // Case 2: Only words changed
       else if (wordsChanged && !boundariesChanged) {
-        await editClipTranscript(clip.id, words);
+        await editClipTranscript(clip.id, savedWords);
       }
       // Case 3: Both changed - sequential execution
       else if (boundariesChanged && wordsChanged) {
         // First trim (establishes new boundaries)
-        await trimClip(clip.id, trimStart, trimEnd);
+        await trimClip(clip.id, segments);
         // Then apply word edits within new boundaries
-        await editClipTranscript(clip.id, words);
+        await editClipTranscript(clip.id, savedWords);
       }
 
       // Generate versioned edit (both captioned and clean)
@@ -485,6 +628,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   }, [currentWordIndex, activeWords.length, handleWordClick]);
 
   const trimmedDuration = trimEnd - trimStart;
+  const clipTotal = totalDuration(segments);
 
   return (
     <div className="bg-white border border-gray-200 rounded-lg p-4 mt-2">
@@ -507,7 +651,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
           <div className="relative bg-black rounded-lg overflow-hidden mb-2">
             <video
               ref={videoRef}
-              src={`${sourceVideoUrl}#t=${contextStart}`}
+              src={`${sourceVideoUrl}#t=${openingMoment}`}
               controls
               preload="metadata"
               onTimeUpdate={handleTimeUpdate}
@@ -552,6 +696,59 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             <div className="mb-3 p-2 bg-yellow-50 border border-yellow-200 rounded text-sm text-yellow-700">
               ⚠️ Source video couldn't load. The video may still be processing or unavailable. You can still edit the transcript.
             </div>
+          )}
+
+          {saveBlockedReason && (
+            <p className="mb-2 text-xs text-red-600" role="alert">
+              {saveBlockedReason}
+            </p>
+          )}
+
+          <SegmentPanel
+            segments={segments}
+            activeIndex={activeIndex}
+            videoDuration={videoDuration}
+            currentTime={currentTime}
+            error={segmentError}
+            onSelect={(i) => {
+              setActiveIndex(i);
+              handleSeek(segments[i].start);
+            }}
+            onRemove={(i) => {
+              const { segments: next, error } = removeSegment(segments, i);
+              setSegments(next);
+              setSegmentError(error);
+              if (error) return;
+              // Removing a piece earlier in the list shifts every later one down
+              // by one, so holding the index would silently move the trim
+              // controls onto a different piece than the one being edited.
+              if (i < activeIndex) setActiveIndex(activeIndex - 1);
+              else if (i === activeIndex) setActiveIndex(Math.min(i, next.length - 1));
+            }}
+            onMove={(i, direction) => {
+              const next = moveSegment(segments, i, direction);
+              if (next === segments) return; // already at the end of the list
+              setSegments(next);
+              if (i === activeIndex) setActiveIndex(i + direction);
+              else if (i + direction === activeIndex) setActiveIndex(i);
+            }}
+            onAddHere={() => {
+              const { segments: next, index, error } = addSegmentAt(segments, currentTime, {
+                videoDuration,
+              });
+              setSegments(next);
+              setSegmentError(error);
+              if (!error) setActiveIndex(index);
+            }}
+            onSeek={handleSeek}
+          />
+
+          {segments.length > 1 && (
+            <ClipTimeline
+              segments={segments}
+              currentTime={currentTime}
+              onSeek={handleSeek}
+            />
           )}
 
           {/* Thumbnail strip */}
@@ -663,12 +860,19 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               />
             </label>
             <span className="text-gray-500">
-              Duration: <span className="font-mono">{formatTimeInput(trimmedDuration)}</span>
+              {segments.length > 1 ? "This segment" : "Duration"}:{" "}
+              <span className="font-mono">{formatTimeInput(trimmedDuration)}</span>
             </span>
-            {boundariesChanged && (
+            {segments.length > 1 && (
+              <span className="text-gray-700">
+                Clip total:{" "}
+                <span className="font-mono">{formatTimeInput(clipTotal)}</span>
+              </span>
+            )}
+            {savedActive && (
               <span className="text-xs text-blue-600">
-                {trimStart < clip.start_time ? '← Extended' : trimStart > clip.start_time ? '→ Trimmed' : ''}
-                {trimEnd > clip.end_time ? ' Extended →' : trimEnd < clip.end_time ? ' Trimmed ←' : ''}
+                {trimStart < savedActive.start ? '← Extended' : trimStart > savedActive.start ? '→ Trimmed' : ''}
+                {trimEnd > savedActive.end ? ' Extended →' : trimEnd < savedActive.end ? ' Trimmed ←' : ''}
               </span>
             )}
           </div>
@@ -711,18 +915,30 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
           {/* Action buttons */}
           <div className="flex items-center gap-3">
             <button
-              onClick={() => handleSeek(trimStart)}
+              onClick={() => handleSeek(segments[0].start)}
               className="text-sm text-blue-600 hover:text-blue-700"
-              title="Jump to clip start"
+              title="Jump to where the clip opens"
             >
               ⏮ Go to Start
             </button>
             <button
               onClick={handlePreview}
               className="text-sm text-blue-600 hover:text-blue-700"
-              title="Preview your changes in the video player"
+              title="Play the clip as it will render, skipping the gaps between segments"
             >
-              Preview
+              {isPreviewing ? "⏸ Stop Preview" : "▶ Preview Clip"}
+            </button>
+            <button
+              onClick={handleSplit}
+              disabled={isSplitting || hasChanges || Boolean(splitRefusal)}
+              className="text-sm text-blue-600 hover:text-blue-700 disabled:opacity-30 disabled:hover:text-blue-600"
+              title={
+                hasChanges
+                  ? "Save or reset your changes before splitting"
+                  : splitRefusal || "Cut this clip in two where the playhead is"
+              }
+            >
+              {isSplitting ? "Splitting..." : "✂ Split Here"}
             </button>
             <button
               onClick={handleReset}
@@ -734,7 +950,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             </button>
             <button
               onClick={handleSave}
-              disabled={isApplying || !hasChanges || !versionName.trim()}
+              disabled={isApplying || !hasChanges || !versionName.trim() || Boolean(saveBlockedReason)}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
               title="Save changes and create both captioned and clean versions"
             >

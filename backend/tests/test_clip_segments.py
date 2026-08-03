@@ -303,7 +303,7 @@ async def test_splitting_a_multi_segment_clip_gives_both_halves_their_own_range(
         p.start()
     try:
         res = await user_client.post(
-            "/api/clips/seg-split-clip/split", json={"split_time": 60.0}
+            "/api/clips/seg-split-clip/split", json={"clip_offset": 20.0}
         )
         assert res.status_code == 200
     finally:
@@ -312,8 +312,9 @@ async def test_splitting_a_multi_segment_clip_gives_both_halves_their_own_range(
 
     clips = (await user_client.get("/api/jobs/seg-split-job/clips")).json()["clips"]
     assert len(clips) == 2
-    # The clip is [(10,20), (50,65), (100,110)] and the cut lands inside the
-    # middle segment, so that one is divided and the rest are distributed. The
+    # The clip is [(10,20), (50,65), (100,110)]. Twenty seconds into the
+    # rendered clip the viewer is ten seconds into the middle segment, at
+    # source time 60, so that segment is divided and the rest distributed. The
     # halves keep their gaps rather than collapsing to a span, which would drag
     # the discarded footage back in.
     assert [(s["start"], s["end"]) for s in clips[0]["segments"]] == [(10.0, 20.0), (50.0, 60.0)]

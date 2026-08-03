@@ -527,9 +527,18 @@ def _coerce_bounds(start_raw, end_raw, label: str) -> tuple[float, float]:
 def _parse_segment_list(raw) -> list[tuple[float, float]]:
     """Validate a caller-supplied list of source ranges for one clip.
 
-    Segments must be ordered and must not overlap: the renderer stitches them in
-    the order given, so an overlapping or reversed list would silently duplicate
-    or drop footage rather than fail. Returns them as (start, end) pairs.
+    The list is playback order, and that is the user's to decide: a clip may
+    open on a later moment than it closes on, which is the whole point of
+    arranging a story from beats. So the order is kept exactly as given and
+    never sorted.
+
+    Segments must not overlap, which is a fact about the ranges rather than
+    about their position in the list - the renderer stitches them in the order
+    given, so an overlap would play the same footage twice however they are
+    arranged. Judging it by comparing each segment to the one before it in the
+    list only works for a list that ascends, and would reject an arrangement
+    that is perfectly renderable. Returns them as (start, end) pairs, in the
+    order given.
     """
     if not isinstance(raw, list) or not raw:
         raise HTTPException(status_code=400, detail="segments must be a non-empty list")
@@ -540,21 +549,21 @@ def _parse_segment_list(raw) -> list[tuple[float, float]]:
         )
 
     segments: list[tuple[float, float]] = []
-    previous_end: float | None = None
     for index, seg in enumerate(raw):
         if not isinstance(seg, dict) or "start" not in seg or "end" not in seg:
             raise HTTPException(
                 status_code=400,
                 detail=f"segment {index} must be an object with start and end",
             )
-        start, end = _coerce_bounds(seg["start"], seg["end"], f"segment {index}")
-        if previous_end is not None and start < previous_end:
+        segments.append(_coerce_bounds(seg["start"], seg["end"], f"segment {index}"))
+
+    in_source_order = sorted(segments)
+    for earlier, later in zip(in_source_order, in_source_order[1:]):
+        if later[0] < earlier[1]:
             raise HTTPException(
                 status_code=400,
-                detail="segments must be ordered and must not overlap",
+                detail="segments must not overlap, or the same moment would play twice",
             )
-        previous_end = end
-        segments.append((start, end))
     return segments
 
 
@@ -569,12 +578,19 @@ def _segment_hull(segments: list[tuple[float, float]]) -> tuple[float, float]:
     return min(s for s, _ in segments), max(e for _, e in segments)
 
 
-def _segments_are_chronological(segments: list[tuple[float, float]]) -> bool:
-    """Whether the clip plays its source material front to back."""
-    return all(a[0] <= b[0] for a, b in zip(segments, segments[1:]))
-
-
 MINIMUM_CLIP_DURATION = 1.0
+
+# How close to either end of a clip a split may be asked for. The cut is an
+# offset into the rendered clip, so the first half keeps exactly that many
+# seconds and the second half keeps the rest: the margin and the minimum a clip
+# must keep are therefore the same number, and saying so here stops the two
+# drifting into a window where the button is offered and the split refused.
+MINIMUM_SPLIT_MARGIN = MINIMUM_CLIP_DURATION
+
+
+def _in_seconds(value: float) -> str:
+    """A duration for a person to read, without "1 seconds" in it."""
+    return f"{value:g} second" + ("" if value == 1 else "s")
 
 
 def _require_minimum_duration(
@@ -1049,34 +1065,37 @@ async def suggest_caption(
     return {"caption": caption, "platform": platform}
 
 
-def _split_point_is_in_a_gap(segments: list[tuple[float, float]], split_time: float) -> bool:
-    """A point between segments is not a point in the clip.
-
-    Splitting there has no defined meaning: the moment the user picked is
-    footage the clip does not contain. Landing exactly on a segment boundary is
-    fine - that is a real edge of the clip.
-    """
-    return not any(start <= split_time <= end for start, end in segments)
-
-
-def _partition_segments(
-    segments: list[tuple[float, float]], split_time: float
+def _partition_at_clip_offset(
+    segments: list[tuple[float, float]], clip_offset: float
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
     """Divide a clip's segments between the two halves of a split.
 
-    Segments wholly before the point go to the first half, wholly after to the
-    second, and the one containing the point is divided between them.
+    The cut is expressed as an offset into the rendered clip - the position of
+    the playhead in the video the user is watching, running from 0 to the
+    clip's duration. That is the only way of naming a point that always has one
+    answer: source time does not, because a clip may play a later moment before
+    an earlier one, and because a source moment between two segments is not in
+    the clip at all.
+
+    Walking the segments in the order they play, accumulating footage as we go,
+    finds the one segment the offset lands in. Everything played before it goes
+    to the first half, everything after to the second, and it is itself divided
+    at the matching source time. Both halves keep the order the user arranged.
     """
     first: list[tuple[float, float]] = []
     second: list[tuple[float, float]] = []
+    played = 0.0
     for start, end in segments:
-        if end <= split_time:
+        length = end - start
+        if played + length <= clip_offset:
             first.append((start, end))
-        elif start >= split_time:
+        elif played >= clip_offset:
             second.append((start, end))
         else:
-            first.append((start, split_time))
-            second.append((split_time, end))
+            cut = start + (clip_offset - played)
+            first.append((start, cut))
+            second.append((cut, end))
+        played += length
     return first, second
 
 
@@ -1095,44 +1114,47 @@ async def split_clip_endpoint(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    split_time = body.get("split_time")
-    if split_time is None:
-        raise HTTPException(status_code=400, detail="split_time is required")
-
-    split_time = float(split_time)
-
-    clip_segments = clip.resolved_segments
-    # A clip may open on a later moment than it closes on. Splitting such a clip
-    # by source time has no answer: the same instant sits before one segment and
-    # after another, so any partition would be arbitrary.
-    if not _segments_are_chronological(clip_segments):
+    # The cut is a position on the rendered clip, not a source time. See
+    # `_partition_at_clip_offset` for why that is the only unambiguous form.
+    clip_offset = body.get("clip_offset")
+    if clip_offset is None:
         raise HTTPException(
             status_code=400,
             detail=(
-                "this clip's segments are not in chronological order, "
-                "so it cannot be split by source time"
+                "clip_offset is required: the split point is an offset into the "
+                "rendered clip, in seconds from its start, not a source time"
             ),
         )
 
-    hull_start, hull_end = _segment_hull(clip_segments)
+    # An offset that is not a number at all reached float() and came back out as
+    # a 500. NaN does convert, and both bounds below let it through because every
+    # comparison against NaN is false; it is caught after the partition, but by
+    # the minimum-duration rule, which reports it as a half that "would keep only
+    # nan seconds". Both are the same question asked at the wrong moment, so ask
+    # it here, where the answer can say what is actually wrong with the request.
+    try:
+        clip_offset = float(clip_offset)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="clip_offset must be a number") from None
+    if not math.isfinite(clip_offset):
+        raise HTTPException(status_code=400, detail="clip_offset must be a finite number")
 
-    if split_time <= hull_start + 0.5:
+    clip_segments = clip.resolved_segments
+    clip_length = sum(end - start for start, end in clip_segments)
+
+    margin = _in_seconds(MINIMUM_SPLIT_MARGIN)
+    if clip_offset < MINIMUM_SPLIT_MARGIN:
         raise HTTPException(
             status_code=400,
-            detail="split_time must be at least 0.5 seconds after clip start",
+            detail=f"clip_offset must be at least {margin} after the start of the clip",
         )
-    if split_time >= hull_end - 0.5:
+    if clip_offset > clip_length - MINIMUM_SPLIT_MARGIN:
         raise HTTPException(
             status_code=400,
-            detail="split_time must be at least 0.5 seconds before clip end",
+            detail=f"clip_offset must be at least {margin} before the end of the clip",
         )
 
-    if _split_point_is_in_a_gap(clip_segments, split_time):
-        raise HTTPException(
-            status_code=400,
-            detail="split_time falls in a gap between segments, which is not part of the clip",
-        )
-    first_segments, second_segments = _partition_segments(clip_segments, split_time)
+    first_segments, second_segments = _partition_at_clip_offset(clip_segments, clip_offset)
     first_duration = _require_minimum_duration(first_segments, "first half")
     second_duration = _require_minimum_duration(second_segments, "second half")
 
@@ -1285,11 +1307,10 @@ async def get_source_video(
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
 
-    return FileResponse(
-        path=source_path,
-        media_type="video/mp4",
-        filename=f"source_{job_id[:8]}.mp4",
-    )
+    # Served inline, with no filename: this route feeds the clip editor's video
+    # player, and naming a file turns the response into an attachment, which
+    # tells the browser to save it rather than play it.
+    return FileResponse(path=source_path, media_type="video/mp4")
 
 
 @router.get("/jobs/{job_id}/frame")
