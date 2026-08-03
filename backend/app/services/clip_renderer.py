@@ -285,15 +285,18 @@ async def render_clip(
     else:
         final_video = segment_outputs[0]
 
-    # This is the file the clip's preview URL resolves to. The object store gets
-    # it under the preview key; local mode has no upload step, so the local file
-    # has to be sitting at that name too or the preview serves whatever stale
-    # render happens to be there - or nothing at all.
-    preview_path = request.clips_dir / f"{request.name}_captioned.mp4"
-    if final_video != preview_path:
-        shutil.copyfile(final_video, preview_path)
+    # Step B3: the clip's body - captioned, and carrying the clip's transition,
+    # but with none of the decoration the stages below add. Written under one
+    # name whatever the clip's segment shape, for the same reason as the edit
+    # base above: a caller that wants this file should not have to work out its
+    # name from the number of segments. A compilation stitches these, because an
+    # intro card belongs to the clip it introduces, not to every clip in a
+    # sequence - merging decorated clips would play the intro once per clip.
+    body_path = request.clips_dir / f"{request.name}_captioned.mp4"
+    if final_video != body_path:
+        shutil.copyfile(final_video, body_path)
     deps.storage_backend_factory().upload(
-        final_video, storage_keys.clip_captioned(request.job_id, request.name)
+        body_path, storage_keys.clip_captioned(request.job_id, request.name)
     )
 
     # Step C: optional background-music mix
@@ -341,6 +344,24 @@ async def render_clip(
             )
             final_video = overlaid_path
 
+    # The preview: the finished clip, taken here at the end because the music mix
+    # and the intro/outro overlays each replace the final video. The preview is
+    # the only version of a clip most people watch, so it has to be the one they
+    # will get - a preview missing the track someone just added reads as a failed
+    # mix rather than as a preview that stops short.
+    #
+    # It gets a name of its own rather than sharing the body's. The two were one
+    # file while they were the same video, and the moment the preview started
+    # meaning "finished clip" they stopped being: a compilation reading the body
+    # would have picked up a per-clip intro card. The object store gets the
+    # preview under its own key; local mode has no upload step, so the local file
+    # has to be sitting at that name too or the preview serves nothing at all.
+    preview_path = request.clips_dir / f"{request.name}_preview.mp4"
+    shutil.copyfile(final_video, preview_path)
+    deps.storage_backend_factory().upload(
+        preview_path, storage_keys.clip_preview(request.job_id, request.name)
+    )
+
     # Step E: export per platform (shared tail)
     exports = await export_video(
         deps,
@@ -353,7 +374,7 @@ async def render_clip(
         on_step=step,
     )
 
-    preview_url = f"/api/clips/{request.job_id}/{request.name}_captioned.mp4"
+    preview_url = f"/api/clips/{request.job_id}/{request.name}_preview.mp4"
     return RenderResult(
         final_video=final_video,
         exports=exports,

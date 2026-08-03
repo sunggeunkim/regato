@@ -183,8 +183,19 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
     version.captioned_filename || version.video_filename || null;
 
   // Get URLs based on active version or fallback to original
+  //
+  // The captioned view is the clip as it was finished: captions burned in, plus
+  // any background music and intro/outro the job asked for. That is what the
+  // render records as preview_url, and it is what the exports contain, so it is
+  // what someone checking their clip needs to see. The clean view stays the bare
+  // crop - "without captions" means without the decoration too, because no
+  // undecorated captioned file is kept for the clip.
   let cleanVideoUrl = `/api/clips/${jobId}/${clipName}_cropped.mp4`; // Default fallback
-  let captionedVideoUrl = `/api/clips/${jobId}/${clipName}_captioned.mp4`; // Default fallback
+  // Clips rendered before the preview got a file of its own have no preview_url
+  // and no _preview.mp4, so they fall back to the captioned body they have
+  // always played.
+  let captionedVideoUrl =
+    clip.preview_url || `/api/clips/${jobId}/${clipName}_captioned.mp4`;
 
   if (activeVersion) {
     const version = versions.find(v => v.name === activeVersion);

@@ -8,12 +8,15 @@ that download → transcribe → analyze → process-clips runs in order, that t
 job record reaches status="complete", that progress events flow, and that
 clip + export records persist."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
+from app.config import settings
+from app.db_models import Overlay, Project
 from app.event_bus import event_bus
 from app.job_repository import create_job, get_job
 from app.models import ClipSuggestion, Transcript, TranscriptSegment, Word
@@ -132,6 +135,27 @@ class FakeFfmpegService:
         self.calls.append(("export", input_path, platform, output_path, max_duration))
         return self._touch(output_path)
 
+    def mix_audio(self, video_path, audio_track_path, output_path, volume, fade_in, fade_out):
+        self._require(video_path)
+        self._require(audio_track_path)
+        self.calls.append(("mix", video_path, audio_track_path, output_path, volume))
+        return self._touch(output_path)
+
+    def apply_overlays(
+        self,
+        video_path,
+        output_path,
+        intro_path=None,
+        intro_media_type=None,
+        intro_duration=2.0,
+        outro_path=None,
+        outro_media_type=None,
+        outro_duration=3.0,
+    ):
+        self._require(video_path)
+        self.calls.append(("overlay", video_path, output_path, intro_path, outro_path))
+        return self._touch(output_path)
+
 
 async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
     """Synchronous shim for run_in_thread: just call the function inline.
@@ -178,6 +202,8 @@ def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]
         "cropper": FakeFfmpegService("cropper"),
         "captioner": FakeFfmpegService("captioner"),
         "exporter": FakeFfmpegService("exporter"),
+        "audio_mixer": FakeFfmpegService("audio_mixer"),
+        "overlay": FakeFfmpegService("overlay"),
     }
     deps = PipelineDeps(
         downloader=fakes["downloader"],
@@ -186,8 +212,8 @@ def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]
         extractor=fakes["extractor"],
         cropper=fakes["cropper"],
         captioner=fakes["captioner"],
-        audio_mixer=SimpleNamespace(),
-        overlay=SimpleNamespace(),
+        audio_mixer=fakes["audio_mixer"],
+        overlay=fakes["overlay"],
         exporter=fakes["exporter"],
         merger=SimpleNamespace(),
         run_in_thread=_run_in_thread,
@@ -274,6 +300,221 @@ async def test_run_pipeline_runs_end_to_end_with_fake_services(
     # Progress events fired at least once (we don't pin the exact count — that
     # would couple the test to stage internals).
     assert any(e["event"] == "progress" for e in events)
+
+
+async def _seed_music_track(db, user) -> tuple[str, str]:
+    """A project with one audio track, its file sitting where the renderer
+    expects it. Returns the project id and the track id."""
+    from app.db_models import AudioTrack, Project
+
+    project = Project(id="proj-music", user_id=user.id, name="Music Project")
+    track = AudioTrack(
+        id="track-1",
+        project_id=project.id,
+        user_id=user.id,
+        filename="bed.mp3",
+        original_name="bed.mp3",
+    )
+    db.add(project)
+    db.add(track)
+    await db.commit()
+
+    track_path = settings.data_dir / "projects" / project.id / "audio" / track.filename
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"music")
+    return project.id, track.id
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_a_clip_with_background_music_previews_with_the_music(
+    db, approved_user, user_client
+):
+    """The preview is the only thing most people look at, so it has to be the
+    finished clip. A run that mixes in background music must leave the preview
+    holding the mixed video: someone who adds a track and hears silence has no
+    way to tell a working mix from a broken one."""
+    from tests.conftest import TestSessionLocal
+
+    _, track_id = await _seed_music_track(db, approved_user)
+
+    job_id = "pipe-job-music"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=approved_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+        audio_config=json.dumps({"audio_track_id": track_id, "volume": 0.2}),
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(settings.data_dir, TestSessionLocal)
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
+    assert [c[0] for c in fakes["audio_mixer"].calls] == ["mix", "mix"]
+
+    # Fetched the way the browser fetches it, from the URL the clip records.
+    for clip in loaded.clips:
+        response = await user_client.get(clip.preview_url)
+        assert response.status_code == 200
+        assert response.content == b"audio_mixer"
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_a_clip_with_an_intro_previews_with_the_intro(
+    db, approved_user, user_client
+):
+    """The same holds for the intro and outro, which are added after the music
+    and replace the video again. The preview has to be what the export is."""
+    from tests.conftest import TestSessionLocal
+
+    project = Project(id="proj-intro", user_id=approved_user.id, name="Intro Project")
+    intro = Overlay(
+        id="overlay-1",
+        project_id=project.id,
+        user_id=approved_user.id,
+        overlay_type="intro",
+        media_type="image",
+        filename="card.png",
+        original_name="card.png",
+        duration=2.0,
+    )
+    db.add(project)
+    db.add(intro)
+    await db.commit()
+
+    intro_path = settings.data_dir / "projects" / project.id / "overlays" / intro.filename
+    intro_path.parent.mkdir(parents=True, exist_ok=True)
+    intro_path.write_bytes(b"card")
+
+    job_id = "pipe-job-intro"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=approved_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+        overlay_config=json.dumps({"intro_overlay_id": intro.id, "intro_duration": 2.0}),
+    )
+    await db.commit()
+
+    deps, fakes = _build_fake_deps(settings.data_dir, TestSessionLocal)
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    loaded = await get_job(db, job_id)
+    assert loaded.status == "complete", f"pipeline failed: {loaded.error}"
+    assert [c[0] for c in fakes["overlay"].calls] == ["overlay", "overlay"]
+
+    for clip in loaded.clips:
+        response = await user_client.get(clip.preview_url)
+        assert response.status_code == 200
+        assert response.content == b"overlay"
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_a_compilation_is_stitched_from_clip_bodies_not_decorated_clips(
+    db, approved_user, monkeypatch
+):
+    """A compilation stitches whole clips end to end, and each clip's intro card
+    belongs to that clip rather than to the compilation. Handing the decorated
+    clip to the merge would play the intro once per clip and bake each clip's
+    background music into its own segment."""
+    from app.routes.clips import _run_merge_pipeline
+    from app.services import merger
+    from tests.conftest import TestSessionLocal
+
+    project = Project(id="proj-merge", user_id=approved_user.id, name="Merge Project")
+    intro = Overlay(
+        id="overlay-merge",
+        project_id=project.id,
+        user_id=approved_user.id,
+        overlay_type="intro",
+        media_type="image",
+        filename="card.png",
+        original_name="card.png",
+        duration=2.0,
+    )
+    db.add(project)
+    db.add(intro)
+    await db.commit()
+
+    intro_path = settings.data_dir / "projects" / project.id / "overlays" / intro.filename
+    intro_path.parent.mkdir(parents=True, exist_ok=True)
+    intro_path.write_bytes(b"card")
+
+    job_id = "pipe-job-merge-source"
+    await create_job(
+        db,
+        job_id=job_id,
+        user_id=approved_user.id,
+        source_type="youtube",
+        source_url="https://example.com/v",
+        platforms="instagram",
+        overlay_config=json.dumps({"intro_overlay_id": intro.id, "intro_duration": 2.0}),
+    )
+    await db.commit()
+
+    deps, _ = _build_fake_deps(settings.data_dir, TestSessionLocal)
+    await run_pipeline(job_id, "https://example.com/v", deps=deps)
+
+    source_job = await get_job(db, job_id)
+    assert source_job.status == "complete", f"pipeline failed: {source_job.error}"
+
+    # Stitch those clips into one compilation, capturing what the merge is fed.
+    merged_inputs: list[Path] = []
+
+    def _fake_merge(paths, output, transition="cut", fade_duration=0.5):
+        merged_inputs.extend(Path(p) for p in paths)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"merged")
+        return output
+
+    monkeypatch.setattr(merger, "merge_clips", _fake_merge)
+    monkeypatch.setattr(merger, "_get_duration", lambda path: 1.0)
+
+    async def _no_exports(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr("app.routes.clips.export_video", _no_exports)
+
+    merge_job_id = "pipe-job-merge"
+    await create_job(
+        db,
+        job_id=merge_job_id,
+        user_id=approved_user.id,
+        source_type="merge",
+        platforms="instagram",
+        mode="merge",
+    )
+    await db.commit()
+
+    await _run_merge_pipeline(
+        job_id=merge_job_id,
+        clip_records=[
+            (c.job_id, c.resolved_artifact_name, c.resolved_edit_base_filename)
+            for c in sorted(source_job.clips, key=lambda c: c.index)
+        ],
+        transition="cut",
+        fade_duration=0.5,
+        platforms=["instagram"],
+        session_maker=TestSessionLocal,
+    )
+
+    merge_job = await get_job(db, merge_job_id)
+    assert merge_job.status == "complete", f"merge failed: {merge_job.error}"
+
+    assert len(merged_inputs) == 2
+    for path in merged_inputs:
+        assert path.read_bytes() == b"captioner", (
+            f"{path.name} carries the clip's intro into the compilation"
+        )
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,10 @@ def clip_captioned(job_id: str, clip_name: str) -> str:
     return f"jobs/{job_id}/clips/{clip_name}_captioned.mp4"
 
 
+def clip_preview(job_id: str, clip_name: str) -> str:
+    return f"jobs/{job_id}/clips/{clip_name}_preview.mp4"
+
+
 def clip_export(job_id: str, export_filename: str) -> str:
     return f"jobs/{job_id}/clips/{export_filename}"
 

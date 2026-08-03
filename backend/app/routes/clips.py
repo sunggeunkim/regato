@@ -696,6 +696,7 @@ async def trim_clip_endpoint(
         duration=total_duration,
         segments=json.dumps([{"start": s, "end": e} for s, e in segments]),
         edit_base_filename=result.edit_base.name,
+        preview_url=result.preview_url,
     )
     await db.commit()
 
@@ -1230,6 +1231,7 @@ async def split_clip_endpoint(
                 artifact_name=clip_name,
                 segments=json.dumps([{"start": st, "end": en} for st, en in h_segments]),
                 edit_base_filename=render_result.edit_base.name,
+                preview_url=render_result.preview_url,
             )
             # Update export records
             for exp_data in exports_data:

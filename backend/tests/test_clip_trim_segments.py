@@ -122,6 +122,27 @@ async def test_trimming_to_several_segments_keeps_only_those_ranges(user_client,
 
 
 @pytest.mark.asyncio
+async def test_a_trimmed_clip_previews_the_video_its_re_render_wrote(user_client, db):
+    """A re-render writes the clip's preview under the render's own name, so the
+    record has to be updated to it. Leaving the old name behind is the trap ADR
+    0004 describes: a record naming a file this render never wrote."""
+    await _setup_clip(db, job_id="ts-job-prev", clip_id="ts-clip-prev")
+
+    patchers = _apply_patches()
+    try:
+        res = await user_client.post(
+            "/api/clips/ts-clip-prev/trim",
+            json={"start_time": 12.0, "end_time": 20.0},
+        )
+        assert res.status_code == 200, res.text
+    finally:
+        _stop_patches(patchers)
+
+    clip = await _clip_json(user_client, "ts-job-prev")
+    assert clip["preview_url"] == "/api/clips/ts-job-prev/clip_001_preview.mp4"
+
+
+@pytest.mark.asyncio
 async def test_the_rendered_clip_contains_each_range_and_omits_the_gap(user_client, db):
     """The stored numbers could be right while the video is wrong, so assert on
     what the renderer actually produced."""
