@@ -1,0 +1,106 @@
+[
+  {
+    "type": "system",
+    "subtype": "init",
+    "cwd": "/home/runner/work/regato/regato",
+    "session_id": "b475a3b6-d81f-43df-85d7-daf91a976034",
+    "model": "claude-sonnet-5",
+    "permissionMode": "default",
+    "apiKeySource": "none",
+    "claude_code_version": "2.1.220",
+    "output_style": "default",
+    "skills": [
+      "deep-research",
+      "design-sync",
+      "dataviz",
+      "update-config",
+      "verify",
+      "debug",
+      "code-review",
+      "simplify",
+      "batch",
+      "fewer-permission-prompts",
+      "doctor",
+      "loop",
+      "schedule",
+      "claude-api",
+      "run",
+      "run-skill-generator"
+    ],
+    "plugins": [
+      {
+        "name": "code-review",
+        "path": "/home/runner/.claude/plugins/cache/claude-code-plugins/code-review/1.0.0",
+        "source": "code-review@claude-code-plugins",
+        "version": "1.0.0"
+      }
+    ],
+    "capabilities": [
+      "interrupt_receipt_v1",
+      "interrupt_cancel_queued_v1",
+      "msg_lifecycle_v1"
+    ],
+    "analytics_disabled": false,
+    "product_feedback_disabled": false,
+    "uuid": "36cd043c-4b8d-4255-b827-3cde53de9c52",
+    "memory_paths": {
+      "auto": "/home/runner/.claude/projects/-home-runner-work-regato-regato/memory/"
+    },
+    "fast_mode_state": "off",
+    "fast_mode_disabled_reason": "sdk_opt_in_required"
+  },
+  {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": [
+      {
+        "task_id": "a832a246ef2e46234",
+        "task_type": "local_agent",
+        "description": "Check PR 107 review eligibility"
+      }
+    ],
+    "uuid": "1df7df28-7182-48e4-8baa-e7181414222f",
+    "session_id": "b475a3b6-d81f-43df-85d7-daf91a976034"
+  },
+  {
+    "type": "system",
+    "subtype": "background_tasks_changed",
+    "tasks": [
+      {
+        "task_id": "a832a246ef2e46234",
+        "task_type": "local_agent",
+        "description": "Check PR 107 review eligibility"
+      },
+      {
+        "task_id": "a1fd06cc03f3a1301",
+        "task_type": "local_agent",
+        "description": "Find relevant CLAUDE.md files for PR 107"
+      }
+    ],
+    "uuid": "3c77f5c5-a1d8-44f9-9255-988e2d16c163",
+    "session_id": "b475a3b6-d81f-43df-85d7-daf91a976034"
+  },
+  {
+    "is_error": false,
+    "duration_api_ms": 50229,
+    "num_turns": 6,
+    "stop_reason": "end_turn",
+    "session_id": "b475a3b6-d81f-43df-85d7-daf91a976034",
+    "total_cost_usd": 0.26455315,
+    "permission_denials": [
+      "[...trimmed for the fixture]"
+    ],
+    "terminal_reason": "completed",
+    "fast_mode_state": "off",
+    "fast_mode_disabled_reason": "sdk_opt_in_required",
+    "subtype": "success",
+    "api_error_status": null,
+    "result": "I'll wait for the two background agents (eligibility check and CLAUDE.md file discovery) to complete before proceeding \u2014 I'll be notified automatically when they finish. [...trimmed for the fixture]",
+    "ttft_ms": 2722,
+    "ttft_stream_ms": 2348,
+    "time_to_request_ms": 190,
+    "type": "result",
+    "duration_ms": 34175,
+    "uuid": "5d0ea3c2-e941-47fb-9309-44bd07a6fb76"
+  }
+]

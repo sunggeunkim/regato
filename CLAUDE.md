@@ -142,6 +142,10 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 
 CodeRabbit reviews every pull request, alongside the `claude-review` check, the `Tests` workflow and the no-mistakes gate.
 
+A green `claude-review` means the review ran, not that it found nothing - those look identical from the outside, which is why `.github/scripts/assert_review_ran.py` fails the job when a session ends with its own subagents still running.
+The one case it stays quiet for is a pull request that edits `.github/workflows/claude-code-review.yml`: the action refuses to run when that file differs from master, so a change to the review cannot be exercised on the pull request that makes it.
+Expect that skip, and land review changes on their own.
+
 Address every review comment before merging, and reply to each one saying what was done.
 A reply is not optional even when the finding is declined: say why, so the reasoning lives on the pull request rather than in a chat log nobody will find later.
 
