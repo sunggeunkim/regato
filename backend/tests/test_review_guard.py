@@ -116,14 +116,107 @@ def test_an_unreadable_log_warns_rather_than_failing(tmp_path, contents):
     assert "::warning::" in result.stdout
 
 
+def _write_log(tmp_path, events) -> Path:
+    log = tmp_path / "execution.json"
+    log.write_text(json.dumps(events))
+    return log
+
+
+INIT = {"type": "system", "subtype": "init"}
+SUCCESS = {"type": "result", "subtype": "success", "is_error": False}
+
+
+@pytest.mark.parametrize(
+    "events", [[], [INIT]], ids=["empty", "init-only"]
+)
+def test_a_log_that_never_reaches_an_end_fails(tmp_path, events):
+    """No outstanding tasks is not the same as a finished job. A log that stops
+    before the session ends records a run that was cut off partway, and reading
+    the absence of abandoned subagents as success would let exactly the silence
+    this guard exists to catch through under a different shape."""
+    result = _run(_write_log(tmp_path, events))
+
+    assert result.returncode == 1
+    assert "::error::" in result.stdout
+    assert "no end to the session" in result.stdout
+
+
+def test_a_session_that_ended_in_error_fails(tmp_path):
+    """A session that ended badly did not review anything either."""
+    result = _run(
+        _write_log(tmp_path, [INIT, {"type": "result", "subtype": "error_during_execution"}])
+    )
+
+    assert result.returncode == 1
+    assert "::error::" in result.stdout
+
+
+def test_unreadable_task_entries_still_fail_but_do_not_crash(tmp_path):
+    """The list being non-empty is the finding; the descriptions are only there
+    to say what was dropped. Entries this cannot read must not turn a real
+    finding into a stack trace."""
+    result = _run(
+        _write_log(
+            tmp_path,
+            [
+                INIT,
+                {
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": ["not-a-mapping", {"description": "Review for bugs"}],
+                },
+                SUCCESS,
+            ],
+        )
+    )
+
+    assert result.returncode == 1
+    assert "Review for bugs" in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_a_task_list_that_is_not_a_list_warns_rather_than_failing(tmp_path):
+    """If the shape of the field changes entirely there is no finding to
+    report, only an assumption that no longer holds. Say so; do not invent a
+    failure out of it."""
+    result = _run(
+        _write_log(
+            tmp_path,
+            [
+                INIT,
+                {"type": "system", "subtype": "background_tasks_changed", "tasks": "?"},
+                SUCCESS,
+            ],
+        )
+    )
+
+    assert result.returncode == 0
+    assert "::warning::" in result.stdout
+
+
 def test_the_workflow_runs_this_script():
     """The guard is only worth anything if the workflow actually calls it, and
     the workflow is the one file in this change that CI cannot exercise on its
     own pull request - the action refuses to run when it differs from master.
-    So the wiring is checked here instead."""
-    workflow = (
-        Path(__file__).parents[2] / ".github" / "workflows" / "claude-code-review.yml"
-    ).read_text()
+    So the wiring is checked here instead.
 
-    assert "assert_review_ran.py" in workflow
-    assert "execution_file" in workflow, "the script needs the log path passed to it"
+    This asserts the step's actual command rather than searching the file for
+    substrings: a comment mentioning the script, or a step left behind after the
+    guard was removed, would satisfy a substring search while running nothing.
+    """
+    import yaml
+
+    workflow = yaml.safe_load(
+        (
+            Path(__file__).parents[2] / ".github" / "workflows" / "claude-code-review.yml"
+        ).read_text()
+    )
+    steps = workflow["jobs"]["claude-review"]["steps"]
+    commands = [step["run"] for step in steps if "run" in step]
+    guard = [cmd for cmd in commands if "assert_review_ran.py" in cmd]
+
+    assert len(guard) == 1, f"expected exactly one guard step, found {len(guard)}"
+    assert ".github/scripts/assert_review_ran.py" in guard[0]
+    # The guard is useless without the log to read, and the action reports its
+    # path through this output.
+    assert "steps.claude-review.outputs.execution_file" in guard[0]

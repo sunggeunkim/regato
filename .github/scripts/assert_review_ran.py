@@ -35,13 +35,16 @@ from pathlib import Path
 BACKGROUND_TASKS_CHANGED = "background_tasks_changed"
 
 
-def outstanding_tasks(events: list) -> list[dict]:
+def outstanding_tasks(events: list):
     """The background tasks still running when the session ended.
 
     Each ``background_tasks_changed`` event carries the full list of live
     background tasks as of that moment, so the last one is the state at exit.
     A run that never backgrounded anything emits none of these events at all,
     which is the same answer: nothing was left running.
+
+    Returns ``None`` when the field is not a list, which means this no longer
+    knows how to read it - a different answer from "nothing was running".
     """
     changes = [
         event
@@ -50,7 +53,38 @@ def outstanding_tasks(events: list) -> list[dict]:
     ]
     if not changes:
         return []
-    return changes[-1].get("tasks") or []
+    tasks = changes[-1].get("tasks") or []
+    if not isinstance(tasks, list):
+        return None
+    return tasks
+
+
+def session_ended(events: list) -> bool:
+    """Whether the log records the session reaching a successful end.
+
+    No outstanding subagents is not by itself a finished job: a log that stops
+    before the session ends - or has nothing in it at all - has no abandoned
+    tasks to find, and reading that absence as success would let the same
+    silence through under a different shape.
+    """
+    results = [
+        event
+        for event in events
+        if isinstance(event, dict) and event.get("type") == "result"
+    ]
+    if not results:
+        return False
+    final = results[-1]
+    return final.get("subtype") == "success" and not final.get("is_error")
+
+
+def describe(task) -> str:
+    """Name one abandoned task. The list being non-empty is the finding; these
+    descriptions only say what was dropped, so an entry in a shape this cannot
+    read must not turn a real finding into a stack trace."""
+    if isinstance(task, dict):
+        return task.get("description") or "(no description)"
+    return "(unreadable task entry)"
 
 
 def main(argv: list[str]) -> int:
@@ -91,7 +125,20 @@ def main(argv: list[str]) -> int:
         return 0
 
     abandoned = outstanding_tasks(events)
+    if abandoned is None:
+        print(
+            "::warning::The review log no longer records background tasks in a "
+            "shape this understands, so it could not be checked."
+        )
+        return 0
+
     if not abandoned:
+        if not session_ended(events):
+            print(
+                "::error::The review log records no end to the session, so the "
+                "run was cut off before it could review anything."
+            )
+            return 1
         print("The review session finished with no work outstanding.")
         return 0
 
@@ -100,8 +147,7 @@ def main(argv: list[str]) -> int:
         "so no review was produced. This job would otherwise have passed silently."
     )
     for task in abandoned:
-        description = task.get("description", "(no description)")
-        print(f"  still running at exit: {description}")
+        print(f"  still running at exit: {describe(task)}")
     print(
         "\nThe session yields and the run ends with it, so a subagent launched in "
         "the background is never heard from. Re-run the job; if it keeps "
