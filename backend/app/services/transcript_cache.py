@@ -215,6 +215,19 @@ async def store(
                 return False
             await transcript_repository.replace_entry(db, entry, **described)
             await db.commit()
+            # Said out loud, with who asked for it. A YouTube entry is filed
+            # `global`, so this rewrites the one entry every tenant reuses -
+            # which is the deal the store is built on, since an entry is raw
+            # Whisper output and anyone can produce another. It does mean a
+            # forced run that went badly (a truncated download, say) degrades
+            # something shared, and the only way to work out afterwards whose
+            # run did it is to have written it down.
+            logger.info(
+                "%s replaced the stored transcript for %s (scope %s) at their request",
+                identity.user_id,
+                identity.source_key,
+                identity.scope,
+            )
             return True
 
         async with session_maker() as db:

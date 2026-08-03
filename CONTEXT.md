@@ -64,6 +64,8 @@ Nothing about reuse ever fails a job.
 **Forced transcription** - `JobRecord.force_transcribe`, the escape hatch for a transcript that is wrong in a way nothing can detect: a truncated download reported as a success, the wrong audio track, a video whose audio was replaced upstream.
 A forced run skips both reuse steps, its own job transcript included, and the transcript it produces replaces the stored entry rather than sitting beside it.
 Any approved user may ask for it, because a stored transcript holds nothing but raw Whisper output at one model size, so anyone re-transcribing the same video at the same model produces an equally valid entry.
+A YouTube entry is filed `global`, so forcing one rewrites the entry every tenant reuses - deliberately, since a wrong shared entry is exactly what the escape hatch exists to repair, and the same reasoning says the replacement is as legitimate as what it displaces.
+An equally valid entry is not necessarily an equally *good* one, so every replacement is logged with who asked for it.
 It is asked for when a job is created or retried with a new prompt, and it stays on the job, so running that job again forces again - including a plain retry, which re-runs the same job and would overwrite corrections made to its transcript.
 That is why the job page says a job transcribes from scratch, next to the retry button rather than buried in the run's messages.
 Changing `WHISPER_MODEL_SIZE` remains the way to retire *every* entry; there is no purge endpoint and none is wanted.

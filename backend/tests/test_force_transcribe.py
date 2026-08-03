@@ -174,6 +174,29 @@ async def test_progress_says_the_transcription_was_forced(world, tmp_path):
     )
 
 
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_replacing_a_shared_entry_records_who_did_it(world, tmp_path, caplog):
+    """A YouTube transcript is filed `global`, so a forced run rewrites the one
+    entry every tenant reuses. That is the deal the store is built on - an entry
+    is raw Whisper output and anyone can produce another - but it means a bad
+    forced run degrades a shared thing, so the overwrite leaves a trace naming
+    who asked for it."""
+    await _job(world, "job-a", source_key=YOUTUBE_KEY)
+    await _job(world, "job-b", source_key=YOUTUBE_KEY, project_id="p_t2",
+               user_id="bob", force_transcribe=True)
+
+    await run_pipeline("job-a", YOUTUBE_URL, deps=_deps(tmp_path))
+    with caplog.at_level("INFO"):
+        await run_pipeline("job-b", YOUTUBE_URL, deps=_deps(tmp_path))
+
+    replaced = [r.getMessage() for r in caplog.records if "replaced" in r.getMessage()]
+    assert replaced, "replacing a shared entry should say so"
+    assert "bob" in replaced[0]
+    assert "global" in replaced[0]
+    assert YOUTUBE_KEY in replaced[0]
+
+
 # ---- asking for it ----
 
 @pytest.mark.asyncio
