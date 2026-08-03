@@ -142,6 +142,7 @@ async def fetch(
 
 
 async def _record_reuse(session_maker, entry_id: str, source_key: str) -> None:
+    """Bump an entry's ``last_used_at``, and shrug if that cannot be done."""
     try:
         async with session_maker() as db:
             entry = await transcript_repository.get_entry(db, entry_id)

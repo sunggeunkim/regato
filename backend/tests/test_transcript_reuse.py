@@ -5,9 +5,13 @@ calls and refuses a missing input the way Whisper would, so "this run did not
 transcribe" is a fact about the run rather than an absence of evidence. No real
 model is ever constructed.
 
-Deliberately unmarked with ``real_pipeline``: some of these create their jobs
-through the API, and the launch the route does must stay stubbed while the test
-drives the pipeline itself with fakes.
+The tests that drive the pipeline and nothing else carry ``real_pipeline``, the
+marker for a test that wants a real run and stubs the stages itself.
+
+The three at the bottom, which mint their second job through the API, must not:
+the marker also un-stubs the launch the *route* makes, and that one would reach
+for the real downloader and the real Whisper. They create the job with the route
+and then drive the pipeline themselves with fakes.
 """
 
 import dataclasses
@@ -200,6 +204,7 @@ def _transcribe_messages(queue) -> list[str]:
 
 # ---- reuse across jobs ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_the_same_youtube_video_is_only_transcribed_once(world, tmp_path):
     await _job(world, "job-a", source_key=YOUTUBE_KEY)
@@ -216,6 +221,7 @@ async def test_the_same_youtube_video_is_only_transcribed_once(world, tmp_path):
     await _assert_completed(world, "job-b")
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_reused_transcript_becomes_the_second_jobs_own(world, tmp_path):
     """Everything downstream - the transcript endpoint, translation, a later
@@ -232,6 +238,7 @@ async def test_a_reused_transcript_becomes_the_second_jobs_own(world, tmp_path):
     assert own["segments"][0]["words"], "word timings have to survive the round trip"
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_changing_the_whisper_model_transcribes_again(world, tmp_path):
     await _job(world, "job-a", source_key=YOUTUBE_KEY)
@@ -249,6 +256,7 @@ async def test_changing_the_whisper_model_transcribes_again(world, tmp_path):
     assert sorted(e.model_size for e in entries) == ["large-v3-turbo", "large-v4"]
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_job_whose_video_we_cannot_name_files_nothing(world, tmp_path):
     await _job(world, "job-a", source_key=None)
@@ -267,6 +275,7 @@ async def test_a_job_whose_video_we_cannot_name_files_nothing(world, tmp_path):
 
 # ---- who may reuse what ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_youtube_transcript_crosses_tenants(world, tmp_path):
     await _job(world, "job-a", source_key=YOUTUBE_KEY, project_id="p_t1", user_id="alice")
@@ -281,6 +290,7 @@ async def test_a_youtube_transcript_crosses_tenants(world, tmp_path):
     assert entry.scope == "global"
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_an_upload_transcript_does_not_cross_tenants(world, tmp_path):
     """A hit needs byte-identical files, so the requester already holds the
@@ -302,6 +312,7 @@ async def test_an_upload_transcript_does_not_cross_tenants(world, tmp_path):
     assert sorted(e.scope for e in await _entries(world)) == ["tenant:t1", "tenant:t2"]
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_an_upload_transcript_is_reused_inside_one_tenant(world, tmp_path):
     await _job(world, "job-a", source_key=UPLOAD_KEY, project_id="p_t1",
@@ -321,6 +332,7 @@ async def test_an_upload_transcript_is_reused_inside_one_tenant(world, tmp_path)
     assert entry.scope == "tenant:t1"
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_personal_upload_transcript_is_filed_under_its_owner(world, tmp_path):
     await _job(world, "job-a", source_key=UPLOAD_KEY, project_id="p_solo",
@@ -334,6 +346,7 @@ async def test_a_personal_upload_transcript_is_filed_under_its_owner(world, tmp_
 
 # ---- the shared entry holds raw Whisper output, always ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_hand_edited_transcript_is_used_by_its_job_and_never_shared(
     world, tmp_path
@@ -363,6 +376,7 @@ async def test_a_hand_edited_transcript_is_used_by_its_job_and_never_shared(
 
 # ---- the entry is filed the moment transcription succeeds ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_the_entry_survives_a_later_stage_failing(world, tmp_path):
     """The transcript is valid whether or not what came after it worked, and a
@@ -380,6 +394,7 @@ async def test_the_entry_survives_a_later_stage_failing(world, tmp_path):
     assert entry.segment_count == 1
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_cancelling_after_transcription_keeps_the_expensive_part(world, tmp_path):
     """Cancellation is checked between stages, so a cancel asked for during
@@ -411,6 +426,7 @@ async def test_cancelling_after_transcription_keeps_the_expensive_part(world, tm
 
 # ---- degradation ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_stored_transcript_that_has_gone_missing_is_transcribed_again(
     world, tmp_path, caplog
@@ -436,6 +452,7 @@ async def test_a_stored_transcript_that_has_gone_missing_is_transcribed_again(
 
 # ---- what the job page is told ----
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_progress_says_which_of_the_three_things_happened(world, tmp_path):
     await _job(world, "job-a", source_key=YOUTUBE_KEY)
@@ -472,6 +489,11 @@ async def _seed_stored_transcript(tmp_path, source_key, user_id="user-1", tenant
     identity = transcript_cache.identity_for(
         source_key, model_size="large-v3-turbo", user_id=user_id, tenant_id=tenant_id
     )
+    # A key this cannot scope seeds nothing, and store() swallows the failure -
+    # so without this the test fails much later on "the transcriber was called",
+    # which says nothing about why. An eleven-character video id is easy to get
+    # wrong; fail here, where the message names the cause.
+    assert identity is not None, f"cannot scope a transcript for {source_key!r}"
     words = [Word(start=0.0, end=1.0, text="Hello"), Word(start=1.0, end=2.0, text="world")]
     transcript = Transcript(
         duration=2.0, language="en",
