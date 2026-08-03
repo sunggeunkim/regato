@@ -590,7 +590,14 @@ async def retry_job_with_prompt(
     title_override = body.get("title")
     # Retrying is where somebody lands after reading a transcript they do not
     # believe, so this is one of the two places the escape hatch is offered.
-    force_transcribe = bool(body.get("force_transcribe", False))
+    # Taken only as a real JSON boolean: this body is untyped, and coercing
+    # would read the string "false" as true, which is the opposite of what the
+    # caller asked for and costs them a whole transcription.
+    force_transcribe = body.get("force_transcribe", False)
+    if not isinstance(force_transcribe, bool):
+        raise HTTPException(
+            status_code=400, detail="force_transcribe must be true or false"
+        )
 
     if not system_prompt:
         raise HTTPException(status_code=400, detail="system_prompt is required")

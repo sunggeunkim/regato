@@ -9,13 +9,18 @@ replace what is stored".
 These drive the real pipeline against the same fakes the reuse tests use, so
 "this run transcribed" and "this run did not" are facts about the run rather
 than an absence of evidence. No real Whisper model is ever constructed.
+
+The tests that only run the pipeline are marked ``real_pipeline``, since that
+is exactly what they are for. The ones that create a job through the API are
+not: the launch the route does must stay stubbed, or a request would start a
+second run behind the test while it drives its own.
 """
 
 import json
 
 import pytest
 
-from app.db_models import Project
+from app.db_models import JobRecord, Project
 from app.event_bus import event_bus
 from app.job_repository import create_job, get_job
 from app.models import Transcript, TranscriptSegment, Word
@@ -52,6 +57,7 @@ async def _job(db, job_id, *, source_key, force_transcribe=False, project_id="p_
     await db.commit()
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_forced_job_transcribes_though_a_transcript_is_stored(world, tmp_path):
     await _job(world, "job-a", source_key=YOUTUBE_KEY)
@@ -79,6 +85,7 @@ class FullerTranscriber(CountingTranscriber):
         )
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_forced_transcript_replaces_the_stored_one(world, tmp_path):
     """One entry per video, model and audience - forcing corrects the entry
@@ -97,6 +104,7 @@ async def test_a_forced_transcript_replaces_the_stored_one(world, tmp_path):
     assert stored["segments"][1]["text"] == "The line the first pass missed"
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_re_running_a_forced_job_transcribes_again(world, tmp_path):
     """The flag stays on the job, so running the job again forces again.
@@ -114,6 +122,7 @@ async def test_re_running_a_forced_job_transcribes_again(world, tmp_path):
     await _assert_completed(world, "job-a")
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_forcing_an_upload_corrects_only_its_own_tenants_entry(world, tmp_path):
     """An upload is filed per tenant, so a forced run rewrites its own tenant's
@@ -139,6 +148,7 @@ async def test_forcing_an_upload_corrects_only_its_own_tenants_entry(world, tmp_
     assert by_scope["tenant:t2"].segment_count == 1, "another tenant's entry is untouched"
 
 
+@pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_progress_says_the_transcription_was_forced(world, tmp_path):
     """Somebody watching the job page has to be able to tell that this run
@@ -196,13 +206,35 @@ async def test_a_new_job_reuses_what_is_stored_unless_asked_not_to(user_client, 
 
 
 @pytest.mark.asyncio
+async def test_a_retry_refuses_a_force_transcribe_that_is_not_a_boolean(user_client, db):
+    """A JSON body is untyped, and the string "false" is truthy in Python. Read
+    loosely it would mean the opposite of what the caller asked for, and the
+    cost of getting it backwards is a whole transcription."""
+    db.add(Project(id="p-typed", user_id="user-1", name="Typed"))
+    await db.flush()
+    db.add(JobRecord(
+        id="typed", user_id="user-1", project_id="p-typed", status="complete",
+        source_type="youtube", title="Original",
+        source_url="https://www.youtube.com/watch?v=typedvideoo",
+    ))
+    await db.commit()
+
+    res = await user_client.post("/api/jobs/typed/retry-with-prompt", json={
+        "system_prompt": "Find the best bits",
+        "force_transcribe": "false",
+    })
+
+    assert res.status_code == 400, res.text
+    assert "force_transcribe" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_retrying_with_a_new_prompt_can_force_a_fresh_transcription(
     user_client, db, tmp_path
 ):
     """The other moment a user acts on a bad transcript: they are looking at
     the job that produced it."""
     from app.config import settings
-    from app.db_models import JobRecord
 
     source = "https://www.youtube.com/watch?v=forceretryy"
     await _seed_stored_transcript(tmp_path, "youtube:forceretryy")
