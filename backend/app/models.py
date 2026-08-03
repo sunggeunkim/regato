@@ -280,6 +280,10 @@ class JobOut(BaseModel):
     story_config: object | None
     title_prefix: str | None
     shared_with_tenant: bool
+    # Reported because the flag outlives the run it was asked for: plain retry
+    # re-runs the same job, and somebody about to press it should be able to
+    # see that this job transcribes again rather than reusing what it has.
+    force_transcribe: bool
     stage_timings: dict[str, float]
     project: dict | None
     tags: list[dict]
@@ -325,6 +329,7 @@ class JobOut(BaseModel):
             story_config=_parse_json_column(getattr(job, "story_config", None)),
             title_prefix=getattr(job, "title_prefix", None),
             shared_with_tenant=getattr(job, "shared_with_tenant", False),
+            force_transcribe=bool(getattr(job, "force_transcribe", False)),
             project=(
                 {"id": job.project.id, "name": job.project.name} if job.project else None
             ),

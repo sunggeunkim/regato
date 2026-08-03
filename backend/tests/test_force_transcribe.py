@@ -206,6 +206,29 @@ async def test_a_new_job_reuses_what_is_stored_unless_asked_not_to(user_client, 
 
 
 @pytest.mark.asyncio
+async def test_a_job_reports_that_it_forces_transcription(user_client, db):
+    """The flag outlives the run that was asked for it, and plain retry re-runs
+    the same job. Somebody about to hit retry has to be able to see that this
+    job transcribes again rather than reusing the transcript in front of them."""
+    db.add(Project(id="p-shown", user_id="user-1", name="Shown"))
+    await db.flush()
+    db.add_all([
+        JobRecord(id="forced", user_id="user-1", project_id="p-shown", status="complete",
+                  source_type="youtube", title="Forced", force_transcribe=True),
+        JobRecord(id="ordinary", user_id="user-1", project_id="p-shown", status="complete",
+                  source_type="youtube", title="Ordinary"),
+    ])
+    await db.commit()
+
+    forced = await user_client.get("/api/jobs/forced")
+    ordinary = await user_client.get("/api/jobs/ordinary")
+
+    assert forced.status_code == 200, forced.text
+    assert forced.json()["force_transcribe"] is True
+    assert ordinary.json()["force_transcribe"] is False
+
+
+@pytest.mark.asyncio
 async def test_a_retry_refuses_a_force_transcribe_that_is_not_a_boolean(user_client, db):
     """A JSON body is untyped, and the string "false" is truthy in Python. Read
     loosely it would mean the opposite of what the caller asked for, and the
