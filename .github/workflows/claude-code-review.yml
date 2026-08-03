@@ -53,11 +53,29 @@ jobs:
           # posts nothing. Task is needed because the command fans out to five
           # parallel reviewer agents, and the inline-comment MCP tool is how it
           # posts each finding against the line it is about.
+          #
+          # The appended instruction is what keeps the review from evaporating.
+          # Subagents run in the background by default and the session ends when
+          # the turn ends, so an agent that launches its first subagents, says it
+          # will wait for them and yields is never woken - the yielded turn was
+          # the whole run. It has to be told that waiting is not a thing it can
+          # do here.
           claude_args: >-
             --allowedTools "Task,Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh pr list:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(git log:*),Bash(git blame:*),Bash(git diff:*),Bash(git show:*),Bash(git rev-parse:*)"
+            --append-system-prompt "You are running headless in CI. Your turn ending ends the run: there is no later turn in which a background result can reach you. Run every subagent synchronously with run_in_background false, and never end a turn while any subagent result is outstanding. Saying you will wait for a background agent ends the run instead."
           # Until we have seen this post a review, keep the transcript visible so
           # any remaining denied tool shows up by name instead of as a count.
           show_full_output: true
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
+
+      # The instruction above is a request, not a guarantee. This makes the
+      # failure loud if it happens anyway: a review that walked away from its
+      # own subagents produced nothing, and a green check with no comments is
+      # indistinguishable from a clean review, so nobody would go and look.
+      # `always()` because a review that ended badly is exactly the case worth
+      # reporting on. The reasoning lives in the script.
+      - name: Assert the review actually ran
+        if: always()
+        run: python3 .github/scripts/assert_review_ran.py "${{ steps.claude-review.outputs.execution_file }}"
 
