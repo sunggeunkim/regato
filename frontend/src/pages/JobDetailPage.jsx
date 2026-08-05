@@ -7,6 +7,7 @@ import TagManager from "../components/TagManager";
 import TranscriptViewer from "../components/TranscriptViewer";
 import TranslationPanel from "../components/TranslationPanel";
 import { statusLabel } from "../jobStatus";
+import { forgetJobWords } from "../clipEditorData";
 import SceneViewer from "../components/SceneViewer";
 import PromptEditor from "../components/PromptEditor";
 import { useSSE } from "../hooks/useSSE";
@@ -98,8 +99,13 @@ export default function JobDetailPage() {
   }, [job?.id, job?.mode, fetchPromptDetails]);
 
   useEffect(() => {
-    if (sseStatus === "complete") fetchJob();
-  }, [sseStatus, fetchJob]);
+    if (sseStatus !== "complete") return;
+    fetchJob();
+    // A run that has just finished may have transcribed the video again - a
+    // retry does - so the words a clip editor would open on are no longer the
+    // ones remembered for this job.
+    forgetJobWords(jobId);
+  }, [sseStatus, fetchJob, jobId]);
 
   const isRunning = job && !["complete", "failed", "cancelled"].includes(job.status);
 

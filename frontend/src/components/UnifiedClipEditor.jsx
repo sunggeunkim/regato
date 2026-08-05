@@ -7,13 +7,13 @@ import CaptionStyleEditor from "./CaptionStyleEditor";
 import SegmentPanel from "./SegmentPanel";
 import ClipTimeline from "./ClipTimeline";
 import { trimClip, splitClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
+import { loadClipEditorState } from "../clipEditorData";
 import {
   addSegmentAt,
   moveSegment,
   removeSegment,
   segmentsOf,
   sourceToClipTime,
-  spliceEditedWords,
   splitRefusalReason,
   totalDuration,
   updateSegment,
@@ -164,68 +164,37 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     loadAll();
   }, [clip.id]);
 
+  // The three documents an editor session opens on - the job's transcript, the
+  // clip's saved words and its caption style - are fetched together rather than
+  // one after the next, and the job transcript is the same document for every
+  // clip on the page, so it is read once. Both rules live in clipEditorData.js,
+  // where they can be tested without a DOM. What the editor shows is the whole
+  // transcript rather than a window around the clip: a piece added from
+  // anywhere in the video would otherwise have no words at all.
   const loadAll = async () => {
     setLoadingWords(true);
     setIsLoadingStyle(true);
     setWordsError(null);
 
-    // Step 1: load transcript words for the context window
-    try {
-      const jobData = await getTranscript(clip.job_id);
-      const jobWords = jobData.segments?.flatMap((seg) => seg.words || []) || [];
-      let allWords = jobWords;
+    const state = await loadClipEditorState(clip, {
+      fetchTranscript: getTranscript,
+      fetchClipTranscript: getClipTranscript,
+      fetchCaptionStyle: getClipCaptionStyle,
+    });
 
-      // Put the clip's edited words back in their places. The endpoint returns
-      // the words inside the clip's segments, so those are the job words that
-      // stand aside - not everything from the clip's first moment to its last,
-      // which for a multi-segment clip would take the dialogue in the gaps with
-      // it. Words the user deleted stay deleted either way. The clip's saved
-      // segments are what the edited words were saved against, so unsaved
-      // segment edits must not be consulted here.
-      try {
-        const clipData = await getClipTranscript(clip.id);
-        allWords = spliceEditedWords(jobWords, clipData.words || [], segmentsOf(clip));
-      } catch (clipErr) {
-        // No clip-specific transcript, use full transcript as-is
-      }
-
-      // The whole transcript, not a window around the clip. The editor can now
-      // add a piece from anywhere in the video, and a window around where the
-      // clip happened to be when it opened would leave that piece with no words
-      // at all - no captions for it after a save, and nothing to trim against.
-      setWords(allWords);
-    } catch (err) {
-      console.error('❌ loadTranscript error:', err);
-      setWordsError(err.message || "Failed to load transcript");
-    } finally {
-      setLoadingWords(false);
+    if (state.wordsError) {
+      console.error('❌ loadTranscript error:', state.wordsError);
+      setWordsError(state.wordsError);
+    } else {
+      setWords(state.words);
     }
+    setLoadingWords(false);
 
-    // Step 2: caption style (clip > job > default)
-    try {
-      const { style, source } = await getClipCaptionStyle(clip.id);
-      setOriginalCaptionStyle(style);
-      setCaptionStyleBaseline(style);
-      setCaptionStyle(style);
-      setCaptionStyleSource(source); // "clip" or "job"
-    } catch (err) {
-      const defaultStyle = {
-        font_family: "auto",
-        font_size: "medium",
-        font_color: "#FFFFFF",
-        outline_style: "both",
-        position: "bottom",
-        animation: "karaoke",
-        background_color: "#000000",
-        background_opacity: 0.8,
-      };
-      setOriginalCaptionStyle(null);
-      setCaptionStyleBaseline(defaultStyle);
-      setCaptionStyle(defaultStyle);
-      setCaptionStyleSource(null);
-    } finally {
-      setIsLoadingStyle(false);
-    }
+    setOriginalCaptionStyle(state.originalStyle);
+    setCaptionStyleBaseline(state.style);
+    setCaptionStyle(state.style);
+    setCaptionStyleSource(state.styleSource); // "clip", "job" or null
+    setIsLoadingStyle(false);
   };
 
   // The words the clip says: those inside any of its segments, in the order it

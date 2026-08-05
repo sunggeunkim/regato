@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { getTranscript, updateTranscript } from "../api";
+import { forgetJobWords } from "../clipEditorData";
 
 export default function TranscriptViewer({ jobId, clips = [], editable = false }) {
   const [transcript, setTranscript] = useState(null);
@@ -47,6 +48,12 @@ export default function TranscriptViewer({ jobId, clips = [], editable = false }
       text: editedSegments[i] !== undefined ? editedSegments[i] : seg.text,
     }));
     await updateTranscript(jobId, updatedSegments);
+
+    // A clip editor on this page holds the words this job said, remembered per
+    // job so twenty editor opens do not fetch the same 700 KB twenty times.
+    // Those words have just changed, so the memo has to go - otherwise the next
+    // editor opens on the text the user has already corrected, and captions it.
+    forgetJobWords(jobId);
 
     // Update local state
     setTranscript({ ...transcript, segments: updatedSegments });
