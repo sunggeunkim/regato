@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import tenant_scope, transcript_repository
 from app.models import Transcript
-from app.services import storage_keys
+from app.services import json_io, storage_keys
 from app.services.storage import download_in_thread, upload_in_thread
 
 logger = logging.getLogger(__name__)
@@ -191,8 +191,7 @@ async def store(
             identity.source_key, identity.model_size, identity.scope
         )
         local_path = data_dir / storage_key
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(transcript.model_dump_json(indent=2))
+        await json_io.write_model(local_path, transcript)
         await upload_in_thread(storage, local_path, storage_key)
 
         described = dict(
@@ -282,10 +281,8 @@ async def _read(storage_key: str, *, storage, data_dir: Path) -> Transcript | No
     """
     local_path = data_dir / storage_key
     await download_in_thread(storage, storage_key, local_path)
-    if not local_path.exists():
-        return None
     try:
-        return Transcript.model_validate_json(local_path.read_text())
+        return await json_io.read_model(local_path, Transcript)
     except Exception:  # noqa: BLE001 - anything unreadable is a miss
         logger.warning("Stored transcript %s will not parse", storage_key, exc_info=True)
         return None

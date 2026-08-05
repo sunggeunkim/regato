@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select
 
 from app.models import ClipSuggestion, StorySuggestion, Transcript
+from app.services import json_io
 from app.services.pipeline_runner import (
     JobCancelledError,
     ProgressReporter,
@@ -571,10 +572,10 @@ class TranscribeStage:
             await download_in_thread(
                 storage, storage_keys.job_transcript(ctx.job_id), ctx.transcript_path
             )
-            if ctx.transcript_path.exists():
-                ctx.transcript = Transcript.model_validate_json(
-                    ctx.transcript_path.read_text()
-                )
+            ctx.transcript = await json_io.read_model(
+                ctx.transcript_path, Transcript
+            )
+            if ctx.transcript is not None:
                 reporter.emit(
                     "progress",
                     {
@@ -697,8 +698,7 @@ class TranscribeStage:
         from app.services import storage_keys
         from app.services.storage import upload_in_thread
 
-        ctx.transcript_path.parent.mkdir(parents=True, exist_ok=True)
-        ctx.transcript_path.write_text(ctx.transcript.model_dump_json(indent=2))
+        await json_io.write_model(ctx.transcript_path, ctx.transcript)
         await upload_in_thread(
             storage, ctx.transcript_path, storage_keys.job_transcript(ctx.job_id)
         )

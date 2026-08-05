@@ -30,7 +30,7 @@ from app.db_models import ClipRecord, User
 from app.job_repository import create_job, get_job, get_job_access, update_job
 from app.models import ClipOut, Word
 from app.services import captioner, exporter, merger, subtitle_generator
-from app.services import storage_keys, zip_stream
+from app.services import json_io, storage_keys, zip_stream
 from app.services.clip_renderer import (
     RenderRequest,
     default_render_deps,
@@ -65,8 +65,9 @@ async def _load_version_metadata(job_id: str, clip_name: str) -> dict:
         path,
     )
 
-    if path.exists():
-        return json.loads(path.read_text())
+    metadata = await json_io.read_json(path)
+    if metadata is not None:
+        return metadata
 
     # Default structure
     return {
@@ -78,8 +79,7 @@ async def _load_version_metadata(job_id: str, clip_name: str) -> dict:
 async def _save_version_metadata(job_id: str, clip_name: str, metadata: dict):
     """Save version metadata to file and R2."""
     path = _get_version_metadata_path(job_id, clip_name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(metadata, indent=2))
+    await json_io.write_json(path, metadata)
     await upload_in_thread(
         get_storage_backend(),
         path,
@@ -857,9 +857,9 @@ async def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> 
             clip_transcript_path,
         )
 
-        if clip_transcript_path.exists():
-            # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
-            clip_transcript_data = json.loads(clip_transcript_path.read_text())
+        # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
+        clip_transcript_data = await json_io.read_json(clip_transcript_path)
+        if clip_transcript_data is not None:
             all_words = clip_transcript_data.get("words", [])
             # The editor saves context words either side of the clip, and a
             # multi-segment clip also has gaps in the middle - both are dropped.
@@ -875,10 +875,10 @@ async def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> 
         transcript_path,
     )
 
-    if not transcript_path.exists():
+    transcript_data = await json_io.read_json(transcript_path)
+    if transcript_data is None:
         return []
 
-    transcript_data = json.loads(transcript_path.read_text())
     raw_words = [
         w
         for seg in transcript_data.get("segments", [])
@@ -947,7 +947,7 @@ async def edit_clip_transcript(
     # Save clip-specific transcript override
     clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
     clip_transcript_data = {"words": words}
-    clip_transcript_path.write_text(json.dumps(clip_transcript_data, indent=2))
+    await json_io.write_json(clip_transcript_path, clip_transcript_data)
     logger.info(f"Saved clip transcript to {clip_transcript_path} ({len(words)} words)")
     await upload_in_thread(
         get_storage_backend(),
@@ -1441,8 +1441,8 @@ async def get_clip_caption_style(
         style_path,
     )
 
-    if style_path.exists():
-        caption_style = json.loads(style_path.read_text())
+    caption_style = await json_io.read_json(style_path)
+    if caption_style is not None:
         return {"caption_style": caption_style, "source": "clip"}
 
     # Fallback to job default
@@ -1488,7 +1488,7 @@ async def save_clip_caption_style(
     clips_dir.mkdir(parents=True, exist_ok=True)
 
     style_path = clips_dir / f"{clip_name}_caption_style.json"
-    style_path.write_text(json.dumps(caption_style, indent=2))
+    await json_io.write_json(style_path, caption_style)
     await upload_in_thread(
         get_storage_backend(),
         style_path,
@@ -1561,9 +1561,8 @@ async def generate_captioned_edit(
         clip_style_path,
     )
 
-    if clip_style_path.exists():
-        caption_style = json.loads(clip_style_path.read_text())
-    else:
+    caption_style = await json_io.read_json(clip_style_path)
+    if caption_style is None:
         caption_style = json.loads(job.caption_style) if job.caption_style else None
 
     # A version always gets a clean render. The captioned one is produced only
@@ -1602,7 +1601,10 @@ async def generate_captioned_edit(
     # Save versioned transcript (absolute source timestamps)
     transcript_filename = f"{clip_name}_transcript_{safe_name}.json"
     transcript_path = clips_dir / transcript_filename
-    transcript_path.write_text(json.dumps({"words": [{"text": w.text, "start": w.start, "end": w.end} for w in _words_only(segment_words)]}, indent=2))
+    await json_io.write_json(
+        transcript_path,
+        {"words": [{"text": w.text, "start": w.start, "end": w.end} for w in _words_only(segment_words)]},
+    )
     await upload_in_thread(
         get_storage_backend(),
         transcript_path,
@@ -1614,7 +1616,7 @@ async def generate_captioned_edit(
     if clip_style_path.exists():
         style_filename = f"{clip_name}_caption_style_{safe_name}.json"
         style_versioned_path = clips_dir / style_filename
-        style_versioned_path.write_text(clip_style_path.read_text())
+        await json_io.copy_text(clip_style_path, style_versioned_path)
         await upload_in_thread(
             get_storage_backend(),
             style_versioned_path,
@@ -1706,9 +1708,9 @@ async def list_clip_versions(
             else:
                 # Extract from job transcript
                 words = _words_only(await _load_clip_transcript_segment_words(job_id, clip))
-                transcript_version_path.write_text(json.dumps({
+                await json_io.write_json(transcript_version_path, {
                     "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]
-                }, indent=2))
+                })
 
             await upload_in_thread(
                 get_storage_backend(),
@@ -1837,10 +1839,10 @@ async def _job_word_starts(job_id: str) -> list[float]:
         storage_keys.job_transcript(job_id),
         transcript_path,
     )
-    if not transcript_path.exists():
+    transcript_data = await json_io.read_json(transcript_path)
+    if transcript_data is None:
         return []
 
-    transcript_data = json.loads(transcript_path.read_text())
     return [
         w["start"]
         for seg in transcript_data.get("segments", [])
@@ -1944,7 +1946,8 @@ async def get_clip_version_data(
         storage_keys.clip_export(job_id, version["transcript_filename"]),
         transcript_path,
     )
-    words = json.loads(transcript_path.read_text())["words"] if transcript_path.exists() else []
+    version_transcript = await json_io.read_json(transcript_path)
+    words = version_transcript["words"] if version_transcript else []
     words = await _to_absolute_words(words, version, boundaries, job_id)
 
     # Load caption style
@@ -1956,8 +1959,7 @@ async def get_clip_version_data(
             storage_keys.clip_export(job_id, version["caption_style_filename"]),
             style_path,
         )
-        if style_path.exists():
-            caption_style = json.loads(style_path.read_text())
+        caption_style = await json_io.read_json(style_path)
 
     return {
         "version_name": version_name,
