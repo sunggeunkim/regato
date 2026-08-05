@@ -51,7 +51,7 @@ class _RecordingStorage:
     def delete_prefixes(self, root, prefixes):
         return None
 
-    def stream(self, key, range_header=None):
+    def stream(self, key, range_header=None, if_none_match=None):
         return None
 
     def keys_by(self, op):

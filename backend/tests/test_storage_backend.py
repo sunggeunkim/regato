@@ -274,7 +274,9 @@ async def test_s3_backend_stream_forwards_caching_headers(s3_backend):
     assert response.headers.get("etag"), "ETag must be forwarded so browsers can revalidate"
     assert response.headers.get("last-modified"), "Last-Modified must be forwarded for heuristic caching"
     assert response.headers.get("accept-ranges") == "bytes"
-    assert "max-age" in response.headers.get("cache-control", "")
+    # Keep the copy, but ask before every use. A bounded max-age would let a
+    # browser go on playing a clip that a re-caption has since rewritten.
+    assert response.headers.get("cache-control") == "private, no-cache"
 
 
 @pytest.mark.asyncio
@@ -439,10 +441,10 @@ async def test_remote_backend_stream_returns_object(remote_backend, tmp_path):
 
 def test_remote_backend_stream_emits_shared_response_shape(remote_backend, tmp_path):
     """Both remote adapters must emit the headers route handlers rely on:
-    accept-ranges (so browsers know they can issue Range requests) and a
-    bounded cache-control max-age (so a same-name re-export becomes visible
-    in bounded time). If the test double diverges from real-S3 shape, a
-    header bug can slip through tests."""
+    accept-ranges (so browsers know they can issue Range requests), a validator
+    and a cache-control that keeps the copy while requiring a revalidation. If
+    the test double diverges from real-S3 shape, a header bug can slip through
+    tests."""
     src = tmp_path / "src.mp4"
     src.write_bytes(b"some bytes")
     remote_backend.upload(src, "clips/shape.mp4")
@@ -451,7 +453,59 @@ def test_remote_backend_stream_emits_shared_response_shape(remote_backend, tmp_p
 
     assert response is not None
     assert response.headers.get("accept-ranges") == "bytes"
-    assert "max-age" in response.headers.get("cache-control", "")
+    assert response.headers.get("etag")
+    assert response.headers.get("cache-control") == "private, no-cache"
+
+
+def test_remote_backend_stream_answers_304_for_the_version_the_client_holds(
+    remote_backend, tmp_path
+):
+    """The whole point of sending a validator: offer it back and no bytes move.
+
+    Both adapters must do it, because production runs on the S3 one and every
+    route test runs on the fake. Without this the store answers with the whole
+    object every time, which is a clip's video on every page view.
+    """
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"a" * 4096)
+    remote_backend.upload(src, "clips/revalidated.mp4")
+
+    first = remote_backend.stream("clips/revalidated.mp4")
+    etag = first.headers["etag"]
+
+    again = remote_backend.stream("clips/revalidated.mp4", None, etag)
+
+    assert again.status_code == 304
+    assert again.headers["etag"] == etag
+    assert again.body == b""
+
+
+def test_remote_backend_stream_sends_the_object_when_the_validator_differs(
+    remote_backend, tmp_path
+):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"current bytes")
+    remote_backend.upload(src, "clips/moved.mp4")
+
+    response = remote_backend.stream("clips/moved.mp4", None, '"an-older-version"')
+
+    assert response.status_code == 200
+
+
+def test_remote_backend_stream_matches_a_weakened_validator(remote_backend, tmp_path):
+    """nginx weakens a strong ETag whenever it compresses a response, so the tag
+    that comes back can be ``W/"..."`` where the store holds ``"..."``. A store
+    compares strictly, so the marker has to come off before the tag is handed
+    over - otherwise the revalidation silently buys nothing."""
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"weakly validated")
+    remote_backend.upload(src, "clips/weak.mp4")
+
+    etag = remote_backend.stream("clips/weak.mp4").headers["etag"]
+
+    again = remote_backend.stream("clips/weak.mp4", None, f"W/{etag}")
+
+    assert again.status_code == 304
 
 
 def test_remote_backend_stream_206_emits_content_range_header(remote_backend, tmp_path):

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import mimetypes
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from app.config import settings
+from app.services import http_cache
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +56,12 @@ class StorageBackend(Protocol):
 
     def delete_prefixes(self, root: str, prefixes: Sequence[str]) -> None: ...
 
-    def stream(self, key: str, range_header: str | None = None): ...
+    def stream(
+        self,
+        key: str,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+    ): ...
 
     def head(self, key: str) -> bool: ...
 
@@ -82,7 +89,12 @@ class LocalStorageBackend:
     def delete_prefixes(self, root: str, prefixes: Sequence[str]) -> None:
         return None
 
-    def stream(self, key: str, range_header: str | None = None):
+    def stream(
+        self,
+        key: str,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+    ):
         return None
 
     def head(self, key: str) -> bool:
@@ -174,16 +186,33 @@ class S3StorageBackend:
         except Exception:
             logger.exception("Failed to delete S3 prefixes under %s", root)
 
-    def stream(self, key: str, range_header: str | None = None):
+    def stream(
+        self,
+        key: str,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+    ):
         from botocore.exceptions import ClientError
         from starlette.responses import Response, StreamingResponse
 
         kwargs = {"Bucket": settings.s3_bucket, "Key": key}
         if range_header:
             kwargs["Range"] = range_header
+        if if_none_match:
+            # The client's validator is handed to the store rather than checked
+            # here, because the store is the only thing that knows the object's
+            # own tag: asking it first would be a HEAD and then a GET, where
+            # this is the one round trip either way. A store that does not
+            # implement the condition simply answers with the object, which is
+            # what it did before.
+            kwargs["IfNoneMatch"] = http_cache.strong_form(if_none_match)
         try:
             resp = self.client.get_object(**kwargs)
         except ClientError as e:
+            metadata = e.response.get("ResponseMetadata", {})
+            if metadata.get("HTTPStatusCode") == 304:
+                stored = metadata.get("HTTPHeaders", {}).get("etag")
+                return http_cache.not_modified(stored or if_none_match)
             code = e.response.get("Error", {}).get("Code")
             if code == "NoSuchKey":
                 return None
@@ -195,10 +224,14 @@ class S3StorageBackend:
         headers = {
             "content-length": str(resp["ContentLength"]),
             "accept-ranges": "bytes",
-            # Per-version filenames make these objects effectively immutable;
-            # cap at 5 min so a same-name re-export is invisible for at most
-            # that long.
-            "cache-control": "private, max-age=300",
+            # Keep the copy and revalidate before every use, the same answer the
+            # local half of these routes gives. The `max-age=300` this used to
+            # say was reaching for the fact that most of these objects never
+            # change, and it was wrong about the ones that do: a clip's files
+            # are rewritten in place, so a clip re-captioned in the editor went
+            # on playing the old video for up to five minutes. Revalidating
+            # costs a round trip with no body and cannot serve a stale version.
+            "cache-control": http_cache.CACHE_CONTROL,
         }
         if etag := resp.get("ETag"):
             headers["etag"] = etag
@@ -268,18 +301,32 @@ class FakeStorageBackend:
     def head(self, key: str) -> bool:
         return key in self._store
 
-    def stream(self, key: str, range_header: str | None = None):
+    def stream(
+        self,
+        key: str,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+    ):
         from starlette.responses import Response, StreamingResponse
 
         if key not in self._store:
             return None
         body = self._store[key]
 
+        # The stored object's own tag, the way S3 derives one: the content's
+        # MD5, quoted. The condition is answered here for the same reason the
+        # real adapter lets the store answer it - a test that drove the batch
+        # through a stand-in with no condition at all would pin nothing.
+        etag = '"' + hashlib.md5(body, usedforsecurity=False).hexdigest() + '"'
+        if if_none_match and http_cache.is_unchanged(if_none_match, etag):
+            return http_cache.not_modified(etag)
+
         # Keep the response-shape parity with S3StorageBackend so contract
         # tests parametrised over both adapters exercise the same headers.
         base_headers = {
             "accept-ranges": "bytes",
-            "cache-control": "private, max-age=300",
+            "etag": etag,
+            "cache-control": http_cache.CACHE_CONTROL,
         }
 
         if range_header:
@@ -418,7 +465,10 @@ async def delete_prefixes_in_thread(
 
 
 async def stream_in_thread(
-    backend: "StorageBackend", key: str, range_header: str | None = None
+    backend: "StorageBackend",
+    key: str,
+    range_header: str | None = None,
+    if_none_match: str | None = None,
 ):
     """Open a stored object for the client, off the event loop.
 
@@ -437,8 +487,15 @@ async def stream_in_thread(
 
     The chunks themselves are not this function's business - once the response
     is built, Starlette owns the draining.
+
+    ``if_none_match`` is the client's copy, offered to the store: when it names
+    the version the store holds, the answer is an empty 304 and no bytes move at
+    all. That is the object-store half of what the local half of these routes
+    has been doing since the validator arrived - without it, a page of clip
+    posters, a picker grid of scene thumbnails and a re-watched clip video were
+    all pulled back out of the store in full on every view.
     """
-    return await asyncio.to_thread(backend.stream, key, range_header)
+    return await asyncio.to_thread(backend.stream, key, range_header, if_none_match)
 
 
 async def copy_in_thread(src: Path, dst: Path) -> None:

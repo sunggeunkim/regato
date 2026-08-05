@@ -95,7 +95,7 @@ class _ThreadRecordingStorage:
         self.threads.append(("head", threading.current_thread().name))
         return key in self._store
 
-    def stream(self, key, range_header=None):
+    def stream(self, key, range_header=None, if_none_match=None):
         from starlette.responses import StreamingResponse
 
         self.threads.append(("stream", threading.current_thread().name))
@@ -118,7 +118,7 @@ class _SlowStorage:
     def download(self, key, local_path):
         threading.Event().wait(self.seconds)
 
-    def stream(self, key, range_header=None):
+    def stream(self, key, range_header=None, if_none_match=None):
         threading.Event().wait(self.seconds)
         return None
 

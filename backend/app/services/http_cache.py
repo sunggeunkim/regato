@@ -40,8 +40,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 
 #: Keep a copy, and revalidate before every use. Private because everything
 #: served through these routes belongs to one account.
@@ -83,3 +84,56 @@ def not_modified(etag: str) -> Response:
         status_code=304,
         headers={"ETag": etag, "Cache-Control": CACHE_CONTROL},
     )
+
+
+def strong_form(if_none_match: str) -> str:
+    """The same list of tags with every weak marker taken off.
+
+    A weak validator says two copies are equivalent for the client's purpose,
+    which is exactly the question a revalidation asks, so ``W/"x"`` and ``"x"``
+    name the same version here - :func:`is_unchanged` already compares them that
+    way. This is that rule for the one comparison this app does not make itself:
+    the object store's, when the client's tag is handed to it. A store compares
+    strictly, and nginx weakens a strong tag whenever it compresses a response,
+    so passing what arrived through unchanged would mean the tag never matched
+    and the revalidation bought nothing.
+    """
+    return ", ".join(_weak(tag.strip()) for tag in if_none_match.split(",") if tag.strip())
+
+
+def file_response(
+    path: Path,
+    if_none_match: str | None,
+    *,
+    media_type: str | None = None,
+    filename: str | None = None,
+) -> Response | None:
+    """Serve a file off this machine, revalidated - or ``None`` if it is gone.
+
+    The one home for the local half of every route that serves a stored file:
+    a clip's video and its poster, a job's source video, a scene thumbnail, a
+    project's audio track, overlay and watermark. Each of those used to build a
+    bare ``FileResponse``, which carries a validator but never answers 304 and
+    (except on the clip route) said nothing at all about caching - so a browser
+    was left to guess how long its copy was good for.
+
+    ``None`` rather than a 404 because the routes disagree about what a missing
+    file means and say so in their own words.
+    """
+    try:
+        stat_result = os.stat(path)
+    except OSError:
+        return None
+
+    etag = etag_for_stat(stat_result)
+    if is_unchanged(if_none_match, etag):
+        return not_modified(etag)
+
+    response = FileResponse(
+        path=path,
+        media_type=media_type,
+        filename=filename,
+        stat_result=stat_result,
+    )
+    response.headers["Cache-Control"] = CACHE_CONTROL
+    return response

@@ -3,7 +3,6 @@ import io
 import json
 import logging
 import math
-import os
 import re
 import subprocess
 import uuid
@@ -1468,7 +1467,10 @@ async def get_source_video(
 
     source_key = storage_keys.job_source(job_id)
     streamed = await stream_in_thread(
-        get_storage_backend(), source_key, request.headers.get("range")
+        get_storage_backend(),
+        source_key,
+        request.headers.get("range"),
+        request.headers.get("if-none-match"),
     )
     if streamed is not None:
         return streamed
@@ -1476,13 +1478,16 @@ async def get_source_video(
     # Fall back to local file
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
     await download_in_thread(get_storage_backend(), source_key, source_path)
-    if not source_path.exists():
-        raise HTTPException(status_code=404, detail="Source video not found")
 
     # Served inline, with no filename: this route feeds the clip editor's video
     # player, and naming a file turns the response into an attachment, which
     # tells the browser to save it rather than play it.
-    return FileResponse(path=source_path, media_type="video/mp4")
+    response = http_cache.file_response(
+        source_path, request.headers.get("if-none-match"), media_type="video/mp4"
+    )
+    if response is None:
+        raise HTTPException(status_code=404, detail="Source video not found")
+    return response
 
 
 @router.get("/jobs/{job_id}/frame")
@@ -2283,16 +2288,24 @@ async def get_clip_poster(
         clip.poster_url = url
         await db.commit()
 
-    streamed = await stream_in_thread(backend, key, request.headers.get("range"))
+    streamed = await stream_in_thread(
+        backend,
+        key,
+        request.headers.get("range"),
+        request.headers.get("if-none-match"),
+    )
     if streamed is not None:
         return streamed
-    if not poster_path.exists():
-        raise HTTPException(status_code=404, detail="No poster for this clip")
     # Typed from the name, the same answer the store was given at upload, so
     # both storage modes serve the still as the same thing.
-    return FileResponse(
-        path=poster_path, media_type=media_type_for(filename) or "image/jpeg"
+    response = http_cache.file_response(
+        poster_path,
+        request.headers.get("if-none-match"),
+        media_type=media_type_for(filename) or "image/jpeg",
     )
+    if response is None:
+        raise HTTPException(status_code=404, detail="No poster for this clip")
+    return response
 
 
 async def _cut_clip_poster(clip, clips_dir: Path, poster_path: Path, key: str) -> bool:
@@ -2390,7 +2403,10 @@ async def download_clip(
 
     clip_key = storage_keys.clip_export(job_id, filename)
     streamed = await stream_in_thread(
-        get_storage_backend(), clip_key, request.headers.get("range")
+        get_storage_backend(),
+        clip_key,
+        request.headers.get("range"),
+        request.headers.get("if-none-match"),
     )
     if streamed is not None:
         return streamed
@@ -2399,10 +2415,6 @@ async def download_clip(
     clip_path = (clip_dir / filename).resolve()
     if not str(clip_path).startswith(str(clip_dir) + "/"):
         raise HTTPException(status_code=400, detail="Invalid filename")
-    try:
-        stat_result = os.stat(clip_path)
-    except OSError:
-        raise HTTPException(status_code=404, detail="Clip not found") from None
 
     # The point of the old "no-store" here was that a clip's files are rewritten
     # in place - re-caption a clip and {name}_captioned.mp4 is different video
@@ -2411,21 +2423,18 @@ async def download_clip(
     # card's poster and a clip's whole video came down again on every page view.
     # Revalidating gets the same guarantee for a round trip with no body, and
     # the validator moves the moment a render rewrites the file, because it is
-    # this file's own size and modification time - the very string the response
-    # below carries, so the two answers name the same version.
-    etag = http_cache.etag_for_stat(stat_result)
-    if http_cache.is_unchanged(request.headers.get("if-none-match"), etag):
-        return http_cache.not_modified(etag)
-
+    # this file's own size and modification time.
+    #
     # Everything a render writes under a job's clips directory comes back
     # through here, and not all of it is video - a clip's poster is a JPEG. The
     # type comes from the name, the same answer the object store was given when
     # the file was uploaded, so the two modes serve the file as the same thing.
-    response = FileResponse(
-        path=clip_path,
+    response = http_cache.file_response(
+        clip_path,
+        request.headers.get("if-none-match"),
         media_type=media_type_for(filename) or "application/octet-stream",
         filename=filename,
-        stat_result=stat_result,
     )
-    response.headers["Cache-Control"] = http_cache.CACHE_CONTROL
+    if response is None:
+        raise HTTPException(status_code=404, detail="Clip not found")
     return response

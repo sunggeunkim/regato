@@ -506,7 +506,7 @@ async def test_source_video_streamed_from_r2(user_client, db):
     fake_response = StreamingResponse(_fake_chunks(), status_code=200, media_type="video/mp4")
 
     class _StubBackend:
-        def stream(self, key, range_header=None):
+        def stream(self, key, range_header=None, if_none_match=None):
             return fake_response
 
         def download(self, key, local_path):

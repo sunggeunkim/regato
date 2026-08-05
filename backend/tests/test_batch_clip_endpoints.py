@@ -246,7 +246,7 @@ class _SweepRecorder:
         for key in doomed:
             del self.store[key]
 
-    def stream(self, key, range_header=None):
+    def stream(self, key, range_header=None, if_none_match=None):
         return None
 
 

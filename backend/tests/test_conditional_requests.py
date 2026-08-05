@@ -335,3 +335,173 @@ async def test_a_range_request_for_a_clip_file_still_gets_its_range(db, user_cli
 
     assert res.status_code == 206
     assert res.content == b"2345"
+
+
+# --- the object store's half of the same routes -----------------------------
+#
+# Every one of these routes has two halves. In local mode the file at its
+# canonical path *is* the object, and the tests above cover that. In object
+# store mode - which is what production runs on - the handler hands the request
+# to `stream()` and returns whatever comes back, so all of the above was true of
+# a mode nobody deploys. What the store used to answer with was the whole object
+# and `max-age=300`, so a poster, a scene thumbnail or a clip's video came back
+# in full on every view five minutes apart, and a clip re-captioned in the
+# editor went on playing the old bytes until the window ran out.
+
+
+@pytest.fixture
+def stored_backend():
+    """Point every `get_storage_backend()` at an in-memory store.
+
+    The routes reach the store through that one function, so replacing the
+    singleton covers all of them. `conftest`'s autouse reset puts it back.
+    """
+    from app.services import storage
+
+    backend = storage.FakeStorageBackend()
+    storage._backend_instance = backend
+    return backend
+
+
+def _put(backend, key: str, body: bytes, tmp: Path) -> None:
+    scratch = tmp / "scratch.bin"
+    scratch.write_bytes(body)
+    backend.upload(scratch, key)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_clip_file_is_kept_and_revalidated(db, user_client, stored_backend, tmp_path):
+    await _seed_job(db, "cond-store-1")
+    _put(stored_backend, "jobs/cond-store-1/clips/clip_001_poster.jpg", b"jpeg bytes", tmp_path)
+
+    res = await user_client.get("/api/clips/cond-store-1/clip_001_poster.jpg")
+
+    assert res.status_code == 200
+    assert res.headers["cache-control"] == "private, no-cache"
+    assert res.headers["etag"]
+
+
+@pytest.mark.asyncio
+async def test_asking_the_store_again_for_an_unchanged_clip_file_sends_no_bytes(
+    db, user_client, stored_backend, tmp_path
+):
+    await _seed_job(db, "cond-store-2")
+    _put(
+        stored_backend,
+        "jobs/cond-store-2/clips/clip_001_captioned.mp4",
+        b"pretend this is 21 MB",
+        tmp_path,
+    )
+
+    first = await user_client.get("/api/clips/cond-store-2/clip_001_captioned.mp4")
+    second = await user_client.get(
+        "/api/clips/cond-store-2/clip_001_captioned.mp4",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 304
+    assert second.content == b""
+
+
+@pytest.mark.asyncio
+async def test_a_re_rendered_stored_clip_file_is_sent_in_full(
+    db, user_client, stored_backend, tmp_path
+):
+    """The store's validator is the object's own content, so a re-caption that
+    replaces the object replaces the tag - which is the guarantee `max-age` gave
+    up."""
+    await _seed_job(db, "cond-store-3")
+    key = "jobs/cond-store-3/clips/clip_001_captioned.mp4"
+    _put(stored_backend, key, b"the first render", tmp_path)
+
+    first = await user_client.get("/api/clips/cond-store-3/clip_001_captioned.mp4")
+    _put(stored_backend, key, b"a different render entirely", tmp_path)
+
+    second = await user_client.get(
+        "/api/clips/cond-store-3/clip_001_captioned.mp4",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert second.status_code == 200
+    assert second.content == b"a different render entirely"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_scene_thumbnail_is_revalidated_rather_than_refetched(
+    db, user_client, stored_backend, tmp_path
+):
+    """The heaviest fan-out of any picture here: a cell per detected scene."""
+    await _seed_job(db, "cond-store-4")
+    _put(stored_backend, "jobs/cond-store-4/scenes/scene_000.jpg", b"jpeg bytes", tmp_path)
+
+    first = await user_client.get("/api/jobs/cond-store-4/scenes/0/thumbnail")
+    second = await user_client.get(
+        "/api/jobs/cond-store-4/scenes/0/thumbnail",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 304
+    assert second.content == b""
+
+
+# --- the routes that served a file with nothing said about caching ----------
+
+
+@pytest.mark.asyncio
+async def test_a_scene_thumbnail_off_disk_carries_a_validator(db, user_client):
+    await _seed_job(db, "cond-thumb-1")
+    scenes_dir = settings.data_dir / "jobs" / "cond-thumb-1" / "scenes"
+    scenes_dir.mkdir(parents=True, exist_ok=True)
+    (scenes_dir / "scene_000.jpg").write_bytes(b"\xff\xd8\xff jpeg")
+
+    first = await user_client.get("/api/jobs/cond-thumb-1/scenes/0/thumbnail")
+    second = await user_client.get(
+        "/api/jobs/cond-thumb-1/scenes/0/thumbnail",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "private, no-cache"
+    assert second.status_code == 304
+    assert second.content == b""
+
+
+@pytest.mark.asyncio
+async def test_a_missing_scene_thumbnail_is_still_a_404(db, user_client):
+    await _seed_job(db, "cond-thumb-2")
+
+    res = await user_client.get("/api/jobs/cond-thumb-2/scenes/7/thumbnail")
+
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_source_video_off_disk_is_revalidated(db, user_client):
+    """The clip editor's player asks for this file, and it is the largest thing
+    this app serves - up to two gigabytes."""
+    await _seed_job(db, "cond-source-1")
+    job_dir = settings.data_dir / "jobs" / "cond-source-1"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "source.mp4").write_bytes(b"pretend this is 2 GB")
+
+    first = await user_client.get("/api/jobs/cond-source-1/source-video")
+    second = await user_client.get(
+        "/api/jobs/cond-source-1/source-video",
+        headers={"If-None-Match": first.headers["etag"]},
+    )
+
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "private, no-cache"
+    assert second.status_code == 304
+    assert second.content == b""
+
+
+@pytest.mark.asyncio
+async def test_a_missing_source_video_is_still_a_404(db, user_client):
+    await _seed_job(db, "cond-source-2")
+
+    res = await user_client.get("/api/jobs/cond-source-2/source-video")
+
+    assert res.status_code == 404

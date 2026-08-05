@@ -2,7 +2,6 @@ import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
-from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +9,7 @@ from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db
 from app.db_models import AudioTrack, User
-from app.services import storage_keys
+from app.services import http_cache, storage_keys
 from app.services.ffmpeg_utils import probe_duration
 from app.services.storage import (
     delete_in_thread,
@@ -159,13 +158,18 @@ async def preview_audio(
 
     audio_key = storage_keys.project_audio(track.project_id, track.filename)
     streamed = await stream_in_thread(
-        get_storage_backend(), audio_key, request.headers.get("range")
+        get_storage_backend(),
+        audio_key,
+        request.headers.get("range"),
+        request.headers.get("if-none-match"),
     )
     if streamed is not None:
         return streamed
 
     file_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
-    if not file_path.exists():
+    response = http_cache.file_response(
+        file_path, request.headers.get("if-none-match"), filename=track.original_name
+    )
+    if response is None:
         raise HTTPException(status_code=404, detail="Audio file not found")
-
-    return FileResponse(path=file_path, filename=track.original_name)
+    return response

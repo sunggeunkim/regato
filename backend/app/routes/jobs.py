@@ -5,7 +5,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, UploadFile, File, Form
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -1054,14 +1054,22 @@ async def get_scene_thumbnail(
         get_storage_backend(),
         storage_keys.job_scene_thumb(job_id, index),
         request.headers.get("range"),
+        request.headers.get("if-none-match"),
     )
     if streamed is not None:
         return streamed
 
+    # The heaviest fan-out of any picture this app serves: the picker draws a
+    # cell per detected scene, and a detected hour runs to hundreds of them.
     thumb_path = settings.data_dir / "jobs" / job_id / "scenes" / f"scene_{index:03d}.jpg"
-    if not thumb_path.exists():
+    response = http_cache.file_response(
+        thumb_path,
+        request.headers.get("if-none-match"),
+        media_type="image/jpeg",
+    )
+    if response is None:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
-    return FileResponse(path=thumb_path, media_type="image/jpeg")
+    return response
 
 
 @router.post("/jobs/{job_id}/detect-scenes")
