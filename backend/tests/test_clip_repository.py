@@ -86,7 +86,7 @@ async def test_delete_clip_cascades_exports(db, job):
     )
     await db.commit()
     target = await clip_repository.get_clip(db, clip.id)
-    await clip_repository.delete_clip(db, target)
+    await clip_repository.delete_clips(db, [target])
     await db.commit()
     from sqlalchemy import func, select
     exports = (await db.execute(select(func.count(ClipExportRecord.id)))).scalar()

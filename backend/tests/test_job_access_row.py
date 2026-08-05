@@ -184,13 +184,14 @@ async def test_deleting_clips_does_not_reload_the_job_per_clip(user_client, db):
         )
     assert res.status_code == 200
 
-    # A clip in the batch costs its own row, its own exports and its deletes.
-    # What it must not cost is its job's whole graph - every *other* clip of
-    # that job, and every export of those, fetched to answer a question about
-    # one clip. That halved the per-clip cost, from ten statements to five.
+    # A clip in the batch must not cost its job's whole graph - every *other*
+    # clip of that job, and every export of those, fetched to answer a question
+    # about one clip. That halved the per-clip cost, from ten statements to
+    # five; resolving the batch in one go took the rest (see
+    # ``test_batch_clip_endpoints.py``), so the count no longer moves at all.
     assert not any("clips.job_id IN" in s for s in many.statements), many.statements
     per_clip = (len(many.statements) - len(few.statements)) / 4
-    assert per_clip <= 5, (per_clip, many.statements)
+    assert per_clip == 0, (per_clip, many.statements)
 
 
 @pytest.mark.asyncio

@@ -37,6 +37,25 @@ async def get_clip(db: AsyncSession, clip_id: str) -> ClipRecord | None:
     return result.scalar_one_or_none()
 
 
+async def get_clips(db: AsyncSession, clip_ids: list[str]) -> dict[str, ClipRecord]:
+    """The same clips ``get_clip`` answers with, for a whole batch at once.
+
+    Keyed by id, and a missing id is simply absent - the caller decides what an
+    unknown clip means. Three statements however long the list is: the clips,
+    their exports, their jobs. Asking for them one at a time costs those three
+    per clip, and the batch endpoints (delete a selection, merge a selection)
+    are handed lists of twenty.
+    """
+    if not clip_ids:
+        return {}
+    result = await db.execute(
+        select(ClipRecord)
+        .options(selectinload(ClipRecord.exports), selectinload(ClipRecord.job))
+        .where(ClipRecord.id.in_(clip_ids))
+    )
+    return {clip.id: clip for clip in result.scalars().unique().all()}
+
+
 async def add_clip(db: AsyncSession, job_id: str, clip_data: dict) -> ClipRecord:
     exports_data = clip_data.pop("exports", [])
     clip = ClipRecord(job_id=job_id, **clip_data)
@@ -81,9 +100,15 @@ async def clear_clips(db: AsyncSession, job_id: str) -> None:
     await db.flush()
 
 
-async def delete_clip(db: AsyncSession, clip: ClipRecord) -> None:
-    """Delete a clip; its export rows cascade away."""
-    await db.delete(clip)
+async def delete_clips(db: AsyncSession, clips: list[ClipRecord]) -> None:
+    """Delete clips; their export rows cascade away.
+
+    A batch is deleted in one flush rather than one per clip, which is what
+    lets the session send a single statement per table instead of a round trip
+    per row.
+    """
+    for clip in clips:
+        await db.delete(clip)
     await db.flush()
 
 

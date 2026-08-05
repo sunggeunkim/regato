@@ -15,13 +15,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import can_access_job, can_write_project, require_approved
+from app.auth import can_access_job, can_access_jobs, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db, get_session_maker
 from app.clip_repository import (
     add_clip,
-    delete_clip,
+    delete_clips,
     get_clip,
+    get_clips,
     max_clip_index,
     update_clip,
     upsert_clip_export,
@@ -133,7 +134,7 @@ async def _require_edit_base(clip, clips_dir: Path) -> Path:
 
 
 @router.get("/jobs/{job_id}/clips")
-async def get_clips(
+async def get_job_clips(
     job_id: str,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
@@ -220,6 +221,30 @@ async def batch_download_clips(
     )
 
 
+async def _batch_clips(
+    db: AsyncSession, clip_ids: list[str], user: User, *, missing_status: int
+) -> list[ClipRecord]:
+    """The clips named by ``clip_ids``, in the order asked for, refusing the
+    whole batch on the first id that is unknown or not this user's to see.
+
+    An endpoint handed a list of clips resolves them in one go: the clips
+    themselves, then one access decision for the batch. Walking the list and
+    asking per item costs three statements for the clip and two more for the
+    check, every time round - which is what a twenty-clip delete used to pay.
+    The two are indistinguishable to the caller on purpose, the same as the
+    single-clip endpoints: a clip you may not see is a clip that is not there.
+    """
+    by_id = await get_clips(db, clip_ids)
+    allowed = await can_access_jobs(db, [c.job for c in by_id.values()], user)
+    clips: list[ClipRecord] = []
+    for cid in clip_ids:
+        clip = by_id.get(cid)
+        if not clip or clip.job_id not in allowed:
+            raise HTTPException(status_code=missing_status, detail=f"Clip not found: {cid}")
+        clips.append(clip)
+    return clips
+
+
 @router.post("/clips/delete")
 async def delete_clips_endpoint(
     body: dict = Body(...),
@@ -231,20 +256,10 @@ async def delete_clips_endpoint(
     if not isinstance(clip_ids, list) or len(clip_ids) < 1:
         raise HTTPException(status_code=400, detail="At least 1 clip_id is required")
 
-    # Validate all clips exist and user has access
-    clip_records = []
-    for cid in clip_ids:
-        clip = await get_clip(db, cid)
-        if not clip:
-            raise HTTPException(status_code=404, detail=f"Clip not found: {cid}")
-        job = clip.job
-        if not await can_access_job(db, job, user):
-            raise HTTPException(status_code=404, detail=f"Clip not found: {cid}")
-        clip_records.append(clip)
+    clip_records = await _batch_clips(db, clip_ids, user, missing_status=404)
 
     # Delete from database (CASCADE handles ClipExportRecord)
-    for clip in clip_records:
-        await delete_clip(db, clip)
+    await delete_clips(db, clip_records)
     await db.commit()
 
     # Clean up files for each clip
@@ -312,15 +327,7 @@ async def merge_clips_endpoint(
             raise HTTPException(status_code=400, detail="Project not found")
 
     # Validate all clips exist and user has access, collect clip file paths
-    clip_records = []
-    for cid in clip_ids:
-        clip = await get_clip(db, cid)
-        if not clip:
-            raise HTTPException(status_code=400, detail=f"Clip not found: {cid}")
-        job = clip.job
-        if not await can_access_job(db, job, user):
-            raise HTTPException(status_code=400, detail=f"Clip not found: {cid}")
-        clip_records.append(clip)
+    clip_records = await _batch_clips(db, clip_ids, user, missing_status=400)
 
     # Create a new job for the merge
     job_id = str(uuid.uuid4())

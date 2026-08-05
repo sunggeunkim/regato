@@ -111,11 +111,44 @@ async def can_write_project(db: AsyncSession, project_id: str, user: User) -> Pr
     return project if tenant_scope.can_write_project(project, user, role) else None
 
 
+async def can_access_jobs(db: AsyncSession, jobs: list[JobRecord], user: User) -> set[str]:
+    """The ids of the jobs in ``jobs`` this user may read.
+
+    The decision itself belongs to the tenant-scope seam; what happens here is
+    resolving what that seam needs - the job's project, and the caller's role in
+    that project's tenant. Both are resolved per *distinct* value rather than
+    per job, because a batch of clips is normally a batch from one job in one
+    project, and asking twice per item is how a twenty-clip delete ends up
+    making forty queries to answer one question.
+
+    The project lookup stays a ``db.get`` so a caller that already holds the
+    project - anything that fetched its job with ``job_repository.get_job``,
+    which eager-loads it - pays nothing for it.
+    """
+    projects: dict[str, Project | None] = {}
+    for job in jobs:
+        if job.project_id and job.project_id not in projects:
+            projects[job.project_id] = await db.get(Project, job.project_id)
+
+    tenant_ids = {p.tenant_id for p in projects.values() if p and p.tenant_id}
+    roles: dict[str, str] = {}
+    if tenant_ids:
+        result = await db.execute(
+            select(TenantMembership.tenant_id, TenantMembership.role).where(
+                TenantMembership.tenant_id.in_(tenant_ids),
+                TenantMembership.user_id == user.id,
+            )
+        )
+        roles = dict(result.all())
+
+    allowed: set[str] = set()
+    for job in jobs:
+        project = projects.get(job.project_id) if job.project_id else None
+        role = roles.get(project.tenant_id) if project and project.tenant_id else None
+        if tenant_scope.can_read_job(job, user, role):
+            allowed.add(job.id)
+    return allowed
+
+
 async def can_access_job(db: AsyncSession, job: JobRecord, user: User) -> bool:
-    # Resolve the user's role in the job's project's tenant (if any), then defer
-    # the grant decision to the shared tenant-scope seam.
-    role = None
-    if job.project_id:
-        project = await db.get(Project, job.project_id)
-        role = await get_tenant_role(db, project.tenant_id, user.id) if project and project.tenant_id else None
-    return tenant_scope.can_read_job(job, user, role)
+    return job.id in await can_access_jobs(db, [job], user)
