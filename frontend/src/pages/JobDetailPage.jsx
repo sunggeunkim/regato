@@ -204,6 +204,17 @@ export default function JobDetailPage() {
                   <span className="text-xs text-indigo-600" title={job.user_prompt}>Custom instructions</span>
                 </>
               )}
+              {job.force_transcribe && (
+                <>
+                  <span>&middot;</span>
+                  <span
+                    className="text-xs text-amber-700"
+                    title="This job transcribes from scratch every time it runs, retries included, and replaces the transcript stored for this video. Corrections made to its transcript will be overwritten."
+                  >
+                    Transcribes from scratch
+                  </span>
+                </>
+              )}
               <span>&middot;</span>
               <select value={job.project?.id || ""} onChange={(e) => handleChangeProject(e.target.value)} className="bg-white border border-gray-300 rounded text-xs text-gray-600 px-2 py-0.5 focus:outline-none focus:border-blue-500">
                 {!job.project && <option value="">No project</option>}

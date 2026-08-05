@@ -105,6 +105,11 @@ async def create_job_endpoint(
     overlay_config: str | None = Form(default=None),
     story_config: str | None = Form(default=None),
     title_prefix: str | None = Form(default=None),
+    # For a video whose stored transcript turned out to be wrong. Safe to offer
+    # to anyone: a stored transcript is raw Whisper output at a given model
+    # size and nothing else, so anyone re-transcribing the same video at the
+    # same model produces an equally valid one.
+    force_transcribe: bool = Form(default=False),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
@@ -398,6 +403,7 @@ async def create_job_endpoint(
         overlay_config=overlay_config,
         story_config=story_config if mode == "story" else None,
         title_prefix=title_prefix,
+        force_transcribe=force_transcribe,
     )
     await db.commit()
 
@@ -582,6 +588,16 @@ async def retry_job_with_prompt(
     min_clip_duration = body.get("min_clip_duration", 15)
     max_clip_duration = body.get("max_clip_duration", 60)
     title_override = body.get("title")
+    # Retrying is where somebody lands after reading a transcript they do not
+    # believe, so this is one of the two places the escape hatch is offered.
+    # Taken only as a real JSON boolean: this body is untyped, and coercing
+    # would read the string "false" as true, which is the opposite of what the
+    # caller asked for and costs them a whole transcription.
+    force_transcribe = body.get("force_transcribe", False)
+    if not isinstance(force_transcribe, bool):
+        raise HTTPException(
+            status_code=400, detail="force_transcribe must be true or false"
+        )
 
     if not system_prompt:
         raise HTTPException(status_code=400, detail="system_prompt is required")
@@ -731,6 +747,10 @@ async def retry_job_with_prompt(
         overlay_config=job.overlay_config,
         story_config=getattr(job, "story_config", None),
         title_prefix=getattr(job, "title_prefix", None),
+        # Asked for on this retry, not inherited: the run being retried may
+        # have forced already, and repeating that silently would re-transcribe
+        # a video whose transcript is now the corrected one.
+        force_transcribe=force_transcribe,
     )
     await db.commit()
 

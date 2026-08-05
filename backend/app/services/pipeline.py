@@ -290,6 +290,9 @@ class PipelineContext:
     source_key: str | None = None
     job_user_id: str = ""
     job_tenant_id: str | None = None
+    # Transcribe again whatever is already lying about, and replace what is
+    # stored with the result. See ``JobRecord.force_transcribe``.
+    force_transcribe: bool = False
     job_mode: str = "ai"
     manual_segments_raw: str | None = None
     prompt_version_id: str | None = None
@@ -442,6 +445,7 @@ async def _load_job_config(ctx: PipelineContext) -> None:
         # personal, or with no project at all - belongs to the person who made
         # it, and nothing filed on its behalf may be visible any wider.
         ctx.job_tenant_id = job_record.project.tenant_id if job_record.project else None
+        ctx.force_transcribe = bool(getattr(job_record, "force_transcribe", False))
         ctx.job_mode = getattr(job_record, "mode", None) or "ai"
         ctx.manual_segments_raw = getattr(job_record, "manual_segments", None)
         ctx.prompt_version_id = getattr(job_record, "prompt_version_id", None)
@@ -543,6 +547,11 @@ class TranscribeStage:
        makes a second submission of a link, a retry with a different prompt, a
        batch, and an A/B test cost nothing on the GPU.
     3. Whisper.
+
+    A job asked to force transcription skips both of the first two. Somebody
+    ticks that box having seen a transcript that is wrong, and every transcript
+    already lying about for this video came from the run that produced the
+    wrong one - including this job's own, corrections and all.
     """
 
     name: str = "transcribe"
@@ -553,47 +562,51 @@ class TranscribeStage:
 
         storage = ctx.deps.storage_backend_factory()
 
-        storage.download(storage_keys.job_transcript(ctx.job_id), ctx.transcript_path)
-        if ctx.transcript_path.exists():
-            ctx.transcript = Transcript.model_validate_json(ctx.transcript_path.read_text())
-            reporter.emit(
-                "progress",
-                {
-                    "step": "transcribe",
-                    "percent": 35,
-                    "message": f"Using this job's existing transcript (skipped transcription) - {len(ctx.transcript.segments)} segments",
-                    "video_duration": ctx.transcript.duration,
-                },
-            )
-            return
-
         identity = ctx.transcript_identity
-        if identity is not None:
-            reused = await transcript_cache.fetch(
-                identity,
-                session_maker=ctx.deps.session_maker,
-                storage=storage,
-                data_dir=ctx.deps.data_dir,
-            )
-            if reused is not None:
-                ctx.transcript = reused
-                # Copy it into this job before going on. Everything downstream -
-                # the transcript endpoint, translation, a later run of this same
-                # job - reads the job's own file, and the copy is what makes a
-                # reused transcript indistinguishable from a fresh one to all of
-                # them. The copy travels one way only: edits made to it never
-                # reach the shared entry.
-                await self._save_for_job(ctx, storage)
+
+        if not ctx.force_transcribe:
+            storage.download(storage_keys.job_transcript(ctx.job_id), ctx.transcript_path)
+            if ctx.transcript_path.exists():
+                ctx.transcript = Transcript.model_validate_json(
+                    ctx.transcript_path.read_text()
+                )
                 reporter.emit(
                     "progress",
                     {
                         "step": "transcribe",
                         "percent": 35,
-                        "message": f"Reusing this video's transcript from an earlier job (skipped transcription) - {len(reused.segments)} segments",
-                        "video_duration": reused.duration,
+                        "message": f"Using this job's existing transcript (skipped transcription) - {len(ctx.transcript.segments)} segments",
+                        "video_duration": ctx.transcript.duration,
                     },
                 )
                 return
+
+            if identity is not None:
+                reused = await transcript_cache.fetch(
+                    identity,
+                    session_maker=ctx.deps.session_maker,
+                    storage=storage,
+                    data_dir=ctx.deps.data_dir,
+                )
+                if reused is not None:
+                    ctx.transcript = reused
+                    # Copy it into this job before going on. Everything
+                    # downstream - the transcript endpoint, translation, a later
+                    # run of this same job - reads the job's own file, and the
+                    # copy is what makes a reused transcript indistinguishable
+                    # from a fresh one to all of them. The copy travels one way
+                    # only: edits made to it never reach the shared entry.
+                    await self._save_for_job(ctx, storage)
+                    reporter.emit(
+                        "progress",
+                        {
+                            "step": "transcribe",
+                            "percent": 35,
+                            "message": f"Reusing this video's transcript from an earlier job (skipped transcription) - {len(reused.segments)} segments",
+                            "video_duration": reused.duration,
+                        },
+                    )
+                    return
 
         # Transcription is serialised on one GPU, so a job can sit in a queue
         # for minutes before any work starts. Announcing "transcribing" up
@@ -620,7 +633,12 @@ class TranscribeStage:
             await reporter.progress(
                 step="transcribe",
                 percent=18,
-                message="Transcribing audio (this may take a while)...",
+                message=(
+                    "Transcribing from scratch at your request "
+                    "(ignoring any transcript already stored)..."
+                    if ctx.force_transcribe
+                    else "Transcribing audio (this may take a while)..."
+                ),
             )
 
         ctx.transcript = await ctx.deps.run_transcription_in_thread(
@@ -647,14 +665,23 @@ class TranscribeStage:
                 data_dir=ctx.deps.data_dir,
                 device=device,
                 compute_type=compute_type,
+                # A forced run exists to correct what is stored, so its
+                # transcript takes the place of the entry it ignored.
+                replace=ctx.force_transcribe,
             )
 
+        # A forced run says so at the end as well as at the start, because the
+        # finished job page is where somebody goes to check that the transcript
+        # they distrusted really was produced again rather than reused.
+        how = (
+            " - transcribed from scratch at your request" if ctx.force_transcribe else ""
+        )
         reporter.emit(
             "progress",
             {
                 "step": "transcribe",
                 "percent": 35,
-                "message": f"Transcription complete ({len(ctx.transcript.segments)} segments)",
+                "message": f"Transcription complete{how} ({len(ctx.transcript.segments)} segments)",
                 "video_duration": ctx.transcript.duration,
             },
         )

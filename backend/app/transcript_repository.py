@@ -48,6 +48,31 @@ async def find_entry(
     return result.scalars().first()
 
 
+async def find_scoped_entry(
+    db: AsyncSession,
+    *,
+    source_key: str,
+    model_size: str,
+    scope: str,
+) -> TranscriptRecord | None:
+    """The one entry a run of this job would write, if it is already there.
+
+    Asked by a run that has been told to replace what is stored, so it looks up
+    the row it is about to write over by the whole key rather than by what the
+    requester may see. The scope it passes is the scope its own entry would be
+    filed under, which is how a forced run corrects its own tenant's entry and
+    can never reach into another one's.
+    """
+    result = await db.execute(
+        select(TranscriptRecord).where(
+            TranscriptRecord.source_key == source_key,
+            TranscriptRecord.model_size == model_size,
+            TranscriptRecord.scope == scope,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
 async def get_entry(db: AsyncSession, entry_id: str) -> TranscriptRecord | None:
     """One entry by id, for a caller that already decided it may see it."""
     result = await db.execute(
@@ -88,6 +113,38 @@ async def record_entry(
         compute_type=compute_type,
     )
     db.add(entry)
+    await db.flush()
+    return entry
+
+
+async def replace_entry(
+    db: AsyncSession,
+    entry: TranscriptRecord,
+    *,
+    storage_key: str,
+    segment_count: int,
+    duration: float,
+    language: str,
+    device: str,
+    compute_type: str,
+) -> TranscriptRecord:
+    """Point an existing entry at a transcript that has just replaced its own.
+
+    Every field is rewritten, ``created_at`` included, because the row
+    describes the transcript it points at and that transcript is a new one. The
+    key - video, model and scope - is what stays, since it is what makes this
+    the same entry rather than a second one beside it.
+    """
+    entry.storage_key = storage_key
+    entry.segment_count = segment_count
+    entry.duration = duration
+    entry.language = language
+    entry.device = device
+    entry.compute_type = compute_type
+    now = datetime.now(timezone.utc)
+    entry.created_at = now
+    # Never reused yet, exactly as for a freshly inserted entry.
+    entry.last_used_at = now
     await db.flush()
     return entry
 
