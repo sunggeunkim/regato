@@ -102,3 +102,17 @@ Changing `WHISPER_MODEL_SIZE` remains the way to retire *every* entry; there is 
 
 See `docs/adr/0005-a-source-key-names-the-video-behind-a-job.md` and
 `docs/adr/0006-a-transcript-is-stored-per-video-model-and-audience.md`.
+
+## A clip's files
+
+**The clip's own renders** - the three files a render of a clip writes, under the clip's artifact name and nothing else.
+The **edit base** (`{name}_cropped.mp4`) is the whole clip with no captions and no decoration, and is what every later re-encode starts from.
+The **body** (`{name}_captioned.mp4`) is that with captions burned in and nothing else, and is what a compilation stitches.
+The **preview** (`{name}_preview.mp4`) is the finished clip - body plus music and intro/outro - and is what `preview_url` points at.
+A re-render replaces all three.
+
+**A version** - a saved alternative rendering of the same clip, listed in `{name}_versions.json`.
+Everything a version writes carries that version's name, so a version's files are its own and go when it goes.
+
+**Original** is the one version nobody saved: it is minted the first time anyone asks a clip for its versions, and it *names* the clip's own renders rather than snapshotting them - "the clip as it stands" is what the clip's own files already are.
+That is why removing a version leaves the clip's own renders alone: a version may reference them, but taking them would leave a clip with nothing to play and nothing to re-caption.

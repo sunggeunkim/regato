@@ -38,6 +38,8 @@ class StorageBackend(Protocol):
 
     def stream(self, key: str, range_header: str | None = None): ...
 
+    def head(self, key: str) -> bool: ...
+
 
 class LocalStorageBackend:
     """No-op adapter for local-mode operation.
@@ -64,6 +66,9 @@ class LocalStorageBackend:
 
     def stream(self, key: str, range_header: str | None = None):
         return None
+
+    def head(self, key: str) -> bool:
+        return False
 
 
 class S3StorageBackend:
@@ -107,7 +112,7 @@ class S3StorageBackend:
         if local_path.exists():
             return
 
-        if not self._head(key):
+        if not self.head(key):
             logger.debug("S3 key %s does not exist, skipping download", key)
             return
 
@@ -193,7 +198,7 @@ class S3StorageBackend:
             headers=headers,
         )
 
-    def _head(self, key: str) -> bool:
+    def head(self, key: str) -> bool:
         try:
             self.client.head_object(Bucket=settings.s3_bucket, Key=key)
             return True
@@ -239,6 +244,9 @@ class FakeStorageBackend:
         for key in list(self._store):
             if key.startswith(root) and key.startswith(wanted):
                 del self._store[key]
+
+    def head(self, key: str) -> bool:
+        return key in self._store
 
     def stream(self, key: str, range_header: str | None = None):
         from starlette.responses import Response, StreamingResponse
@@ -311,6 +319,33 @@ async def download_in_thread(backend: "StorageBackend", key: str, local_path: Pa
     The counterpart to :func:`upload_in_thread`; see there for why.
     """
     await asyncio.to_thread(backend.download, key, local_path)
+
+
+def _have_object(backend: "StorageBackend", key: str, local_path: Path) -> bool:
+    return local_path.exists() or backend.head(key)
+
+
+async def have_object_in_thread(
+    backend: "StorageBackend", key: str, local_path: Path
+) -> bool:
+    """Whether this file can be served, without moving any of its bytes.
+
+    The app's way of asking that used to be ``download_in_thread`` followed by
+    ``local_path.exists()``, which answers the question by fetching the whole
+    object - a caller that only wants a yes or a no pays for every byte of a
+    clip video to hear it. ``head`` is one request that carries no body, and in
+    local mode it is not even that: the file at its canonical path *is* the
+    object, so the local check answers first and ``LocalStorageBackend.head``
+    says no for the same reason ``stream`` returns ``None``.
+
+    The local path is checked first for the remote case too, because a file
+    already on this machine needs no round trip at all - the same short-circuit
+    ``download`` itself makes.
+
+    Off the loop for the same reason as every other method here: the answer
+    comes from the far end and the caller waits for it.
+    """
+    return await asyncio.to_thread(_have_object, backend, key, local_path)
 
 
 async def delete_in_thread(backend: "StorageBackend", key: str) -> None:

@@ -26,11 +26,17 @@ anyway - but getting the response is a `GET` to the store whose headers the
 caller waits for, once per range request a video player makes and once per cell
 in the scene picker's grid.
 
-These tests pin the property both ways: every transfer, every removal and every
-stream the render path, the download stage and the route handlers make happens
-on some other thread, a slow one leaves the loop free to run other coroutines
-meanwhile, and no module outside `storage.py` calls the blocking
-`upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes`/`stream`
+Asking hides worst of all, because it was not a method: the app's way of
+finding out whether an object exists was to download it and look. `head` is
+that question asked rather than answered by fetching, and it is on the same
+footing as the rest - no body, still a round trip.
+
+These tests pin the property both ways: every transfer, every removal, every
+stream and every existence check the render path, the download stage and the
+route handlers make happens on some other thread, a slow one leaves the loop
+free to run other coroutines meanwhile, and no module outside `storage.py`
+calls the blocking
+`upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes`/`stream`/`head`
 directly.
 """
 
@@ -45,7 +51,11 @@ from unittest import mock
 import pytest
 
 from app.services.clip_renderer import RenderDeps, RenderRequest, render_clip
-from app.services.storage import download_in_thread, upload_in_thread
+from app.services.storage import (
+    download_in_thread,
+    have_object_in_thread,
+    upload_in_thread,
+)
 
 
 class _ThreadRecordingStorage:
@@ -80,6 +90,10 @@ class _ThreadRecordingStorage:
         wanted = tuple(prefixes)
         for key in [k for k in self._store if k.startswith(root) and k.startswith(wanted)]:
             del self._store[key]
+
+    def head(self, key):
+        self.threads.append(("head", threading.current_thread().name))
+        return key in self._store
 
     def stream(self, key, range_header=None):
         from starlette.responses import StreamingResponse
@@ -175,6 +189,29 @@ async def test_upload_and_download_run_off_the_event_loop_thread(tmp_path):
     assert all(name != loop_thread for _, name in storage.threads)
     # The transfer still happened - threading it must not turn it into a no-op.
     assert (tmp_path / "b.mp4").read_bytes() == b"bytes"
+
+
+@pytest.mark.asyncio
+async def test_asking_whether_an_object_is_there_stays_off_the_loop(tmp_path):
+    """`head` carries no body and so reads as free, but it is still a round trip
+    the caller waits out. A file already on this machine skips it entirely."""
+    storage = _ThreadRecordingStorage()
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"bytes")
+    loop_thread = threading.current_thread().name
+
+    await upload_in_thread(storage, source, "k")
+    del storage.threads[:]
+
+    assert await have_object_in_thread(storage, "k", tmp_path / "absent.mp4") is True
+    assert await have_object_in_thread(storage, "nope", tmp_path / "absent.mp4") is False
+    assert [kind for kind, _ in storage.threads] == ["head", "head"]
+    assert all(name != loop_thread for _, name in storage.threads)
+
+    # A local file answers on its own; the store is not asked at all.
+    del storage.threads[:]
+    assert await have_object_in_thread(storage, "nope", source) is True
+    assert storage.threads == []
 
 
 @pytest.mark.asyncio
@@ -614,7 +651,8 @@ def test_nothing_calls_the_blocking_transfer_directly():
     `stream` is on the list even though it moves no bytes of its own: it is a
     `GET` to the store whose headers the caller waits for, and it is the method
     the app calls most - one per range request a video player makes, one per
-    cell in the scene picker's grid.
+    cell in the scene picker's grid. `head` is on it for the same reason: no
+    body, still a round trip the caller sits out.
 
     `delete` is also the name of the SQLAlchemy session's own removal, which is
     not a network call the loop waits on and is not what this forbids, so a
@@ -641,6 +679,7 @@ def test_nothing_calls_the_blocking_transfer_directly():
                 "delete_prefix",
                 "delete_prefixes",
                 "stream",
+                "head",
             ):
                 continue
             if (

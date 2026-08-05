@@ -4,7 +4,6 @@ import json
 import logging
 import math
 import re
-import shutil
 import subprocess
 import uuid
 from datetime import datetime
@@ -44,6 +43,7 @@ from app.services.storage import (
     delete_prefixes_in_thread,
     download_in_thread,
     get_storage_backend,
+    have_object_in_thread,
     stream_in_thread,
     unlink_prefixed_in_thread,
     upload_in_thread,
@@ -90,6 +90,26 @@ async def _save_version_metadata(job_id: str, clip_name: str, metadata: dict):
         path,
         storage_keys.clip_versions(job_id, clip_name),
     )
+
+
+def _clip_own_renders(clip) -> set[str]:
+    """The file names a clip's own render wrote.
+
+    Three files belong to the clip rather than to any version of it: the edit
+    base (its whole video, uncaptioned), the body (captioned, undecorated) and
+    the preview (what `preview_url` points at). Everything a saved version
+    writes carries that version's name, so this set is exactly the names a
+    version may reference but must never remove.
+    """
+    name = clip.resolved_artifact_name
+    own = {
+        f"{name}_cropped.mp4",
+        f"{name}_captioned.mp4",
+        f"{name}_preview.mp4",
+    }
+    if clip.resolved_edit_base_filename:
+        own.add(clip.resolved_edit_base_filename)
+    return own
 
 
 def _sanitize_version_name(name: str) -> str:
@@ -1702,13 +1722,16 @@ async def list_clip_versions(
     # Auto-migrate original captioned version if no versions exist yet
     if len(metadata["versions"]) == 0:
         original_captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-        await download_in_thread(
+        # Whether the clip has a captioned render, asked rather than fetched.
+        # This is a yes/no about a video: pulling it back to look at it cost the
+        # whole file, once per clip, on a page that mounts a card per clip.
+        has_captioned = await have_object_in_thread(
             get_storage_backend(),
             storage_keys.clip_captioned(job_id, clip_name),
             original_captioned_path,
         )
 
-        if original_captioned_path.exists():
+        if has_captioned:
             logger.info(f"Auto-migrating original captioned version for {clip_name}")
 
             # Check if original transcript exists (clip-specific edited version)
@@ -1726,7 +1749,7 @@ async def list_clip_versions(
 
             if original_transcript_path.exists():
                 # Use edited transcript
-                shutil.copy(original_transcript_path, transcript_version_path)
+                await json_io.copy_text(original_transcript_path, transcript_version_path)
             else:
                 # Extract from job transcript
                 words = _words_only(await _load_clip_transcript_segment_words(job_id, clip))
@@ -1752,7 +1775,7 @@ async def list_clip_versions(
             if original_style_path.exists():
                 style_filename = f"{clip_name}_caption_style_original.json"
                 style_version_path = clips_dir / style_filename
-                shutil.copy(original_style_path, style_version_path)
+                await json_io.copy_text(original_style_path, style_version_path)
                 await upload_in_thread(
                     get_storage_backend(),
                     style_version_path,
@@ -1765,36 +1788,27 @@ async def list_clip_versions(
             except Exception:
                 created_at = datetime.utcnow().isoformat() + "Z"
 
-            # Create clean version for migration (copy the clip's uncaptioned
-            # video). A clip that does not record which file that is gets a
-            # version with no clean file rather than a copy of a leftover, which
-            # the listing already copes with.
-            original_clean_filename = f"{clip_name}_clean_original.mp4"
-            original_clean_path = clips_dir / original_clean_filename
-            edit_base_filename = clip.resolved_edit_base_filename
-            clean_written = False
-            if edit_base_filename:
-                cropped_path = clips_dir / edit_base_filename
-                await download_in_thread(
-                    get_storage_backend(),
-                    storage_keys.clip_cropped(job_id, clip_name),
-                    cropped_path,
-                )
-                if cropped_path.exists():
-                    await copy_in_thread(cropped_path, original_clean_path)
-                    await upload_in_thread(
-                        get_storage_backend(),
-                        original_clean_path,
-                        storage_keys.clip_export(job_id, original_clean_filename),
-                    )
-                    clean_written = True
+            # The clean side of the Original version is the clip's own
+            # uncaptioned render, named rather than copied. A saved version gets
+            # a snapshot of its own because its render is its own; "Original" is
+            # by definition the clip as it stands, and the captioned side of
+            # this same entry has always named the clip's own file. Copying only
+            # the clean half bought no snapshot the other half already gave up,
+            # and it cost a fetch of the whole video, a second copy of it on
+            # disk and an upload of that copy - per clip, on a page that mounts
+            # a card per clip.
+            #
+            # A clip that does not record which file holds its uncaptioned video
+            # gets a version with no clean file rather than a guess, which the
+            # listing already copes with.
+            original_clean_filename = clip.resolved_edit_base_filename
 
             # Create version entry for original
             original_version = {
                 "name": "Original",
                 "created_at": created_at,
                 "captioned_filename": f"{clip_name}_captioned.mp4",
-                "clean_filename": original_clean_filename if clean_written else None,
+                "clean_filename": original_clean_filename,
                 "transcript_filename": transcript_filename,
                 "caption_style_filename": style_filename,
                 "timebase": "absolute",
@@ -2019,11 +2033,17 @@ async def delete_clip_version(
     if not version:
         raise HTTPException(status_code=404, detail=f"Version '{version_name}' not found")
 
-    # Delete associated files (local + R2)
+    # Delete associated files (local + R2), except the ones the clip's own
+    # render wrote. The auto-migrated "Original" entry names those rather than
+    # snapshots of them - its captioned side always has - so removing them here
+    # would take the clip's body and its edit base with the version, leaving a
+    # clip that cannot be played and cannot be re-captioned. A version's own
+    # files carry its name and are its to remove.
+    own_renders = _clip_own_renders(clip)
     file_keys = ["captioned_filename", "clean_filename", "transcript_filename", "caption_style_filename"]
     for key in file_keys:
         filename = version.get(key)
-        if filename:
+        if filename and filename not in own_renders:
             local_path = clips_dir / filename
             local_path.unlink(missing_ok=True)
             await delete_in_thread(
