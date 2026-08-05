@@ -117,16 +117,10 @@ def _make_transcript(job_id):
 
 
 # Mock all ffmpeg-dependent services to avoid needing real ffmpeg
-def _mock_extract_clip(source, start, end, output):
+def _mock_crop_range_to_vertical(source, start, end, output):
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(b"extracted-clip-data")
+    output.write_bytes(b"cropped-clip-data")
     return output
-
-
-def _mock_crop_to_vertical(input_path, output_path):
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(b"cropped-clip-data")
-    return output_path
 
 
 def _mock_burn_captions(video_path, words, output_path, caption_style=None):
@@ -149,8 +143,7 @@ def _mock_extract_frame(source_path, t, output_path):
 # Patches for all pipeline services. Storage operations are no-ops in test
 # mode (storage_backend=local), so the storage layer doesn't need patching.
 _service_patches = {
-    "app.services.extractor.extract_clip": _mock_extract_clip,
-    "app.services.cropper.crop_to_vertical": _mock_crop_to_vertical,
+    "app.services.cropper.crop_range_to_vertical": _mock_crop_range_to_vertical,
     "app.services.exporter.export_for_platform": _mock_export_for_platform,
 }
 
@@ -773,8 +766,10 @@ async def test_trim_only_includes_words_in_range(user_client, db):
     _make_source_video("tw-job-1")
     _make_transcript("tw-job-1")
 
-    with patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip), \
-         patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
+    with patch(
+        "app.services.cropper.crop_range_to_vertical",
+        side_effect=_mock_crop_range_to_vertical,
+    ), \
          patch("app.services.exporter.export_for_platform", side_effect=_mock_export_for_platform):
 
         res = await user_client.post(

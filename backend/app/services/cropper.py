@@ -69,7 +69,11 @@ def face_center_in_frame(
 
 
 def detect_face_center_x(
-    video_path: Path, sample_interval: int = 30, detect_width: int = DETECT_WIDTH
+    video_path: Path,
+    sample_interval: int = 30,
+    detect_width: int = DETECT_WIDTH,
+    start: float | None = None,
+    end: float | None = None,
 ) -> int | None:
     """Sample frames and find the median horizontal center of detected faces.
 
@@ -78,14 +82,33 @@ def detect_face_center_x(
     stream with ``grab``, which advances the decoder without the colour
     conversion and full-frame copy that ``read`` does on top of it - work that
     was being spent on twenty-nine of every thirty frames and then thrown away.
+
+    ``start`` and ``end`` narrow the search to one range of the video. The crop
+    window is placed for one clip, so only that clip's frames can inform it -
+    and the video handed in is now the whole source, which is minutes long where
+    the clip is seconds. Without the range this would read the entire source to
+    place a window over half a minute of it.
     """
     cap = cv2.VideoCapture(str(video_path))
     cascade = get_face_cascade()
 
+    if start:
+        cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
+
+    # How many frames of the range there are to look at. The frame rate is what
+    # turns the range into a count; when the container will not say, the budget
+    # is dropped and the search runs to the end of the stream - slower than it
+    # needs to be, never wrong.
+    max_frames: int | None = None
+    if end is not None:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+        if fps > 0:
+            max_frames = max(1, round((end - (start or 0.0)) * fps))
+
     face_centers: list[float] = []
     frame_idx = 0
 
-    while True:
+    while max_frames is None or frame_idx < max_frames:
         if frame_idx % sample_interval == 0:
             ok, frame = cap.read()
         else:
@@ -121,22 +144,56 @@ def get_video_dimensions(video_path: Path) -> tuple[int, int]:
 
 
 def build_crop_command(
-    input_path: Path, output_path: Path, *, crop_w: int, height: int, x_offset: int
+    input_path: Path,
+    output_path: Path,
+    *,
+    crop_w: int,
+    height: int,
+    x_offset: int,
+    start: float,
+    duration: float,
 ) -> list[str]:
-    """Build the ffmpeg argv that crops to a 9:16 window and scales to 1080x1920."""
+    """Build the ffmpeg argv that cuts one range and crops it to 1080x1920.
+
+    Cutting and cropping are one pass because they were never two jobs: the cut
+    used to be written out at the source's own resolution purely so the crop
+    could read it back and encode it again, which is two full encodes for one
+    segment and an intermediate the size of the source range. Everything the cut
+    knew - the range - is an argument to the same command as the crop filter.
+
+    The range is cut exactly as asked. Half a second either side used to be
+    added to soften the boundaries, but a clip stitched from several ranges then
+    contained the material between them - a second of it at every join, which is
+    precisely the footage the clip was assembled to exclude. It also left the
+    recorded duration shorter than the video it described.
+
+    Pure; this is the unit-test surface for both the cut math and the crop
+    window.
+    """
     return [
-        "ffmpeg", "-y", "-i", str(input_path),
+        "ffmpeg", "-y",
+        "-ss", str(start),
+        "-i", str(input_path),
+        "-t", str(duration),
         "-vf", f"crop={crop_w}:{height}:{x_offset}:0,scale=1080:1920:flags=lanczos",
         *video_encode_args(),
-        "-c:a", "copy",
+        "-c:a", "aac", "-b:a", "128k",
+        "-avoid_negative_ts", "make_zero",
         *FASTSTART_ARGS,
         str(output_path),
     ]
 
 
-def crop_to_vertical(input_path: Path, output_path: Path) -> Path:
-    """Crop landscape video to 9:16 portrait with smart face detection."""
-    width, height = get_video_dimensions(input_path)
+def crop_range_to_vertical(
+    source: Path, start: float, end: float, output_path: Path
+) -> Path:
+    """Cut one range of a source video and crop it to 9:16 portrait, in one pass.
+
+    Face detection decides where the crop window sits, and it reads the same
+    range of the same source the cut does.
+    """
+    width, height = get_video_dimensions(source)
+    actual_start = max(0.0, start)
 
     # Target 9:16 ratio based on full height
     crop_w = int(height * 9 / 16)
@@ -145,13 +202,13 @@ def crop_to_vertical(input_path: Path, output_path: Path) -> Path:
 
     # Where that window sits. When it is already as wide as the video there is
     # nowhere to slide it and the offset is 0 whatever the faces say, so asking
-    # is a whole decode of the clip spent on an answer we have. That is the
+    # is a whole decode of the range spent on an answer we have. That is the
     # ordinary case for footage shot vertically, which arrives here to be scaled
     # rather than cropped.
     if crop_w >= width:
         x_offset = 0
     else:
-        face_cx = detect_face_center_x(input_path)
+        face_cx = detect_face_center_x(source, start=actual_start, end=end)
         if face_cx is not None:
             x_offset = max(0, min(face_cx - crop_w // 2, width - crop_w))
         else:
@@ -159,7 +216,13 @@ def crop_to_vertical(input_path: Path, output_path: Path) -> Path:
 
     run_ffmpeg(
         build_crop_command(
-            input_path, output_path, crop_w=crop_w, height=height, x_offset=x_offset
+            source,
+            output_path,
+            crop_w=crop_w,
+            height=height,
+            x_offset=x_offset,
+            start=actual_start,
+            duration=end - actual_start,
         )
     )
     return output_path

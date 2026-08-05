@@ -26,11 +26,8 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
-    def extract_clip(self, source, start, end, output):
+    def crop_range_to_vertical(self, source, start, end, output):
         return self._touch(output)
-
-    def crop_to_vertical(self, input_path, output_path):
-        return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
         return self._touch(output_path)
@@ -93,7 +90,6 @@ def _story_deps(tmp_path, session_maker):
         downloader=SimpleNamespace(),
         transcriber=_FakeTranscriber(),
         analyzer=_StoryAnalyzer(),
-        extractor=svc,
         cropper=svc,
         captioner=svc,
         audio_mixer=SimpleNamespace(),
@@ -194,16 +190,10 @@ async def test_a_clip_predating_stored_segments_reads_as_one_segment(
     assert [(s["start"], s["end"]) for s in clip["segments"]] == [(12.0, 42.0)]
 
 
-def _mock_extract_clip(source, start, end, output):
+def _mock_crop_range_to_vertical(source, start, end, output):
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(b"extracted")
+    output.write_bytes(b"cropped")
     return output
-
-
-def _mock_crop_to_vertical(input_path, output_path):
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(b"cropped")
-    return output_path
 
 
 def _mock_export_for_platform(input_path, platform, output_path):
@@ -222,8 +212,10 @@ def _render_patches():
     from unittest.mock import patch
 
     return [
-        patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip),
-        patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical),
+        patch(
+            "app.services.cropper.crop_range_to_vertical",
+            side_effect=_mock_crop_range_to_vertical,
+        ),
         patch(
             "app.services.exporter.export_for_platform",
             side_effect=_mock_export_for_platform,

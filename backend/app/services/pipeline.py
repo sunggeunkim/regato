@@ -164,7 +164,6 @@ class PipelineDeps:
     downloader: Any
     transcriber: Any
     analyzer: Any
-    extractor: Any
     cropper: Any
     captioner: Any
     audio_mixer: Any
@@ -199,7 +198,6 @@ def default_deps() -> PipelineDeps:
         captioner,
         cropper,
         downloader,
-        extractor,
         exporter,
         merger,
     )
@@ -212,7 +210,6 @@ def default_deps() -> PipelineDeps:
         downloader=downloader,
         transcriber=transcriber_service,
         analyzer=analyzer,
-        extractor=extractor,
         cropper=cropper,
         captioner=captioner,
         audio_mixer=audio_mixer,
@@ -920,15 +917,13 @@ class ProcessClipsStage:
         # status transition for the major phases plus an SSE progress event with
         # this clip's percentage band.
         status_for = {
-            "extract": "extracting",
             "crop": "cropping",
             "caption": "captioning",
             "merging": "merging",
             "export_start": "exporting",
         }
         percent_for = {
-            "extract": base_progress,
-            "crop": base_progress + 3,
+            "crop": base_progress,
             "caption": base_progress + 5,
             "caption_skipped": base_progress + 10,
             "merging": base_progress + 8,

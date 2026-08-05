@@ -4,8 +4,7 @@ const STEPS = [
   { key: "download", label: "Download" },
   { key: "transcribe", label: "Transcribe" },
   { key: "analyze", label: "Analyze" },
-  { key: "extract", label: "Extract" },
-  { key: "crop", label: "Crop" },
+  { key: "crop", label: "Cut & crop" },
   { key: "caption", label: "Caption" },
   { key: "export", label: "Export" },
 ];
@@ -15,8 +14,7 @@ const BASE_ESTIMATES = {
   download: 30000,      // 30 seconds
   transcribe: 120000,   // 2 minutes fallback
   analyze: 20000,       // 20 seconds (OpenAI API)
-  extract: 15000,       // 15 seconds
-  crop: 20000,          // 20 seconds
+  crop: 30000,          // 30 seconds - one pass cuts the range and crops it
   caption: 15000,       // 15 seconds
   export: 10000,        // 10 seconds
 };
@@ -31,8 +29,7 @@ function getStepEstimates(videoDurationSec) {
     download: Math.max(10000, durationMs * 0.05),  // ~5% of duration, min 10s
     transcribe: durationMs * 0.3,                   // ~30% of duration (Whisper on CPU)
     analyze: 20000,                                 // Fixed - API call
-    extract: durationMs * 0.1,                      // ~10% of duration
-    crop: durationMs * 0.15,                        // ~15% of duration (face detection)
+    crop: durationMs * 0.2,                         // ~20% of duration (face detection + one encode)
     caption: durationMs * 0.1,                      // ~10% of duration
     export: durationMs * 0.05,                      // ~5% of duration
   };

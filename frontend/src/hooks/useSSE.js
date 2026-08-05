@@ -6,7 +6,9 @@ const STATUS_TO_STEP = {
   waiting_for_gpu: "transcribe",
   transcribing: "transcribe",
   analyzing: "analyze",
-  extracting: "extract",
+  // No run reports "extracting" any more - the cut and the crop are one
+  // step. A job left in that status by an older build still points at it.
+  extracting: "crop",
   cropping: "crop",
   captioning: "caption",
   exporting: "export",

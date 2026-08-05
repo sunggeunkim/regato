@@ -107,7 +107,8 @@ def test_cropped_output_is_faststart(source_video, tmp_path):
     out = tmp_path / "cropped.mp4"
     ffmpeg_utils.run_ffmpeg(
         cropper.build_crop_command(
-            source_video, out, crop_w=72, height=128, x_offset=28
+            source_video, out, crop_w=72, height=128, x_offset=28,
+            start=0.0, duration=1.0,
         )
     )
     assert_faststart(out)

@@ -94,7 +94,7 @@ class FakeAnalyzer:
 
 
 class FakeFfmpegService:
-    """Stands in for extractor / cropper / captioner / exporter.
+    """Stands in for cropper / captioner / exporter.
 
     Each call records its arguments and touches the output path so subsequent
     pipeline stages see the file exists (`stat().st_size` is read by the
@@ -115,15 +115,10 @@ class FakeFfmpegService:
         path.write_bytes(self.name.encode())
         return path
 
-    def extract_clip(self, source, start, end, output):
+    def crop_range_to_vertical(self, source, start, end, output):
         self._require(source)
-        self.calls.append(("extract", source, start, end, output))
+        self.calls.append(("crop", source, start, end, output))
         return self._touch(output)
-
-    def crop_to_vertical(self, input_path, output_path):
-        self._require(input_path)
-        self.calls.append(("crop", input_path, output_path))
-        return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
         self._require(video_path)
@@ -198,7 +193,6 @@ def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]
         "downloader": FakeDownloader(),
         "transcriber": FakeTranscriber(),
         "analyzer": FakeAnalyzer(),
-        "extractor": FakeFfmpegService("extractor"),
         "cropper": FakeFfmpegService("cropper"),
         "captioner": FakeFfmpegService("captioner"),
         "exporter": FakeFfmpegService("exporter"),
@@ -209,7 +203,6 @@ def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]
         downloader=fakes["downloader"],
         transcriber=fakes["transcriber"],
         analyzer=fakes["analyzer"],
-        extractor=fakes["extractor"],
         cropper=fakes["cropper"],
         captioner=fakes["captioner"],
         audio_mixer=fakes["audio_mixer"],
@@ -272,8 +265,7 @@ async def test_run_pipeline_runs_end_to_end_with_fake_services(
     assert len(fakes["downloader"].calls) == 1
     assert len(fakes["transcriber"].calls) == 1
     assert len(fakes["analyzer"].analyze_transcript_calls) == 1
-    # Two suggestions × {extract, crop, caption} = 6 ffmpeg-ish per-segment calls
-    assert len(fakes["extractor"].calls) == 2
+    # Two suggestions × {cut-and-crop, caption} = 4 ffmpeg-ish per-segment calls
     assert len(fakes["cropper"].calls) == 2
     assert len(fakes["captioner"].calls) == 2
     # Two suggestions × two platforms = 4 platform exports
@@ -601,7 +593,7 @@ async def test_waiting_for_gpu_is_saved_before_transcribing(
 async def test_run_pipeline_cancels_between_clips(db, pipeline_user, tmp_path):
     """Requesting cancellation while clip N is processing halts the loop
     before clip N+1 starts. The completed clip stays persisted; remaining
-    clips never reach the extractor."""
+    clips never reach the cropper."""
     from tests.conftest import TestSessionLocal
 
     job_id = "pipe-cancel-1"
@@ -636,7 +628,7 @@ async def test_run_pipeline_cancels_between_clips(db, pipeline_user, tmp_path):
     assert loaded.error == "Cancelled by user"
     # Only the first clip persisted; the second never started.
     assert len(loaded.clips) == 1
-    assert len(fakes["extractor"].calls) == 1
+    assert len(fakes["cropper"].calls) == 1
 
 
 @pytest.mark.asyncio

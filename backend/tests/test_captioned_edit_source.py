@@ -89,18 +89,11 @@ async def test_a_stale_single_segment_render_is_never_captioned(user_client, db,
     assert list(clips_dir.glob("*_clean_v1.mp4")) == []
 
 
-def _mock_extract_clip(source, start, end, output):
-    assert source.exists(), f"extract got a missing source: {source}"
+def _mock_crop_range_to_vertical(source, start, end, output):
+    assert source.exists(), f"cut-and-crop got a missing source: {source}"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(f"[{start}-{end}]".encode())
     return output
-
-
-def _mock_crop_to_vertical(input_path, output_path):
-    assert input_path.exists(), f"crop got a missing input: {input_path}"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(input_path.read_bytes())
-    return output_path
 
 
 def _mock_merge_clips(paths, output, transition="cut"):
@@ -139,8 +132,9 @@ async def test_a_trimmed_multi_segment_clip_is_captioned_from_its_own_video(
         burned_from.append(video_path.read_bytes())
         return _mock_burn_captions(video_path, words, output_path, caption_style)
 
-    monkeypatch.setattr("app.services.extractor.extract_clip", _mock_extract_clip)
-    monkeypatch.setattr("app.services.cropper.crop_to_vertical", _mock_crop_to_vertical)
+    monkeypatch.setattr(
+        "app.services.cropper.crop_range_to_vertical", _mock_crop_range_to_vertical
+    )
     monkeypatch.setattr("app.services.merger.merge_clips", _mock_merge_clips)
     monkeypatch.setattr("app.services.exporter.export_for_platform", _mock_export_for_platform)
     monkeypatch.setattr("app.services.captioner.burn_captions", _spy)
@@ -174,8 +168,9 @@ async def test_a_multi_segment_half_of_a_split_is_captioned_from_its_own_video(
     )
     (settings.data_dir / "jobs" / "ce-job-4" / "source.mp4").write_bytes(b"src")
 
-    monkeypatch.setattr("app.services.extractor.extract_clip", _mock_extract_clip)
-    monkeypatch.setattr("app.services.cropper.crop_to_vertical", _mock_crop_to_vertical)
+    monkeypatch.setattr(
+        "app.services.cropper.crop_range_to_vertical", _mock_crop_range_to_vertical
+    )
     monkeypatch.setattr("app.services.merger.merge_clips", _mock_merge_clips)
     monkeypatch.setattr("app.services.exporter.export_for_platform", _mock_export_for_platform)
 
@@ -237,18 +232,15 @@ async def test_re_exporting_never_falls_back_to_a_stale_render(
 
 
 class _RecordingService:
-    """extractor / cropper / captioner / merger / exporter for the pipeline run.
+    """cropper / captioner / merger / exporter for the pipeline run.
 
     Each stand-in demands a real input file, the way its ffmpeg counterpart does,
     and carries its input's bytes forward so the finished file says which source
     ranges went into it."""
 
-    def extract_clip(self, source, start, end, output):
-        assert source.exists(), f"extract got a missing source: {source}"
+    def crop_range_to_vertical(self, source, start, end, output):
+        assert source.exists(), f"cut-and-crop got a missing source: {source}"
         return _write(output, f"[{start}-{end}]".encode())
-
-    def crop_to_vertical(self, input_path, output_path):
-        return _write(output_path, _read(input_path))
 
     def burn_captions(self, video_path, words, output_path, caption_style=None):
         return _write(output_path, b"captioned(" + _read(video_path) + b")")
@@ -341,7 +333,7 @@ async def test_a_story_clip_is_captioned_from_the_video_its_pipeline_run_made(
         ),
         transcriber=SimpleNamespace(transcribe=lambda video_path, job_dir: transcript),
         analyzer=SimpleNamespace(analyze_story=lambda *a, **k: [story]),
-        extractor=svc, cropper=svc, captioner=svc, merger=svc, exporter=svc,
+        cropper=svc, captioner=svc, merger=svc, exporter=svc,
         audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(),
         run_in_thread=_inline,
         run_transcription_in_thread=_inline,

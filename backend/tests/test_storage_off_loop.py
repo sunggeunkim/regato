@@ -69,11 +69,8 @@ class _FakeFfmpeg:
         path.write_bytes(b"video")
         return path
 
-    def extract_clip(self, source, start, end, output):
+    def crop_range_to_vertical(self, source, start, end, output):
         return self._touch(output)
-
-    def crop_to_vertical(self, input_path, output_path):
-        return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
         return self._touch(output_path)
@@ -92,7 +89,7 @@ async def _run_in_thread(func, *args):
 def _deps(storage):
     svc = _FakeFfmpeg()
     return RenderDeps(
-        extractor=svc, cropper=svc, captioner=svc, merger=svc,
+        cropper=svc, captioner=svc, merger=svc,
         audio_mixer=svc, overlay=svc, exporter=svc,
         run_in_thread=_run_in_thread,
         storage_backend_factory=lambda: storage,
@@ -181,7 +178,7 @@ async def test_the_source_video_is_moved_off_the_loop(tmp_path):
 
     deps = PipelineDeps(
         downloader=SimpleNamespace(download_video=download_video),
-        transcriber=None, analyzer=None, extractor=None, cropper=None,
+        transcriber=None, analyzer=None, cropper=None,
         captioner=None, audio_mixer=None, overlay=None, exporter=None, merger=None,
         run_in_thread=_run_in_thread,
         run_transcription_in_thread=_run_in_thread,

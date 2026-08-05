@@ -90,13 +90,9 @@ class FakeFfmpegService:
     def _require(self, path) -> None:
         assert Path(path).exists(), f"{self.name} input missing: {path}"
 
-    def extract_clip(self, source, start, end, output):
+    def crop_range_to_vertical(self, source, start, end, output):
         self._require(source)
         return self._touch(output)
-
-    def crop_to_vertical(self, input_path, output_path):
-        self._require(input_path)
-        return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
         self._require(video_path)
@@ -120,7 +116,6 @@ def _deps(tmp_path: Path, transcriber=None, **overrides) -> PipelineDeps:
         downloader=FakeDownloader(),
         transcriber=transcriber or CountingTranscriber(),
         analyzer=FakeAnalyzer(),
-        extractor=FakeFfmpegService("extractor"),
         cropper=FakeFfmpegService("cropper"),
         captioner=FakeFfmpegService("captioner"),
         audio_mixer=SimpleNamespace(),

@@ -27,11 +27,8 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
-    def extract_clip(self, source, start, end, output):
+    def crop_range_to_vertical(self, source, start, end, output):
         return self._touch(output)
-
-    def crop_to_vertical(self, input_path, output_path):
-        return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
         return self._touch(output_path)
@@ -67,7 +64,7 @@ def _deps(tmp_path, session_maker):
     svc = _FakeFfmpeg("svc")
     return PipelineDeps(
         downloader=SimpleNamespace(), transcriber=_FakeTranscriber(),
-        analyzer=SimpleNamespace(), extractor=svc, cropper=svc, captioner=svc,
+        analyzer=SimpleNamespace(), cropper=svc, captioner=svc,
         audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(), exporter=svc,
         merger=svc, run_in_thread=_run_in_thread,
         run_transcription_in_thread=_run_in_thread,

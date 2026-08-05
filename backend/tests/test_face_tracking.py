@@ -12,8 +12,8 @@ import cv2
 import numpy as np
 import pytest
 
-from app.services import cropper
-from app.services.cropper import crop_to_vertical, detect_face_center_x
+from app.services import cropper, ffmpeg_utils
+from app.services.cropper import crop_range_to_vertical, detect_face_center_x
 
 FACE_X = 1400
 FRAME_W = 1920
@@ -73,6 +73,15 @@ def blank_video(tmp_path):
     return write_video(tmp_path / "blank.mp4", [frame.copy() for _ in range(60)])
 
 
+@pytest.fixture
+def moving_face_video(tmp_path):
+    """Four seconds: the face sits left of centre, then jumps right of it."""
+    left = draw_face(np.full((FRAME_H, FRAME_W, 3), 120, np.uint8), 400, 500, 120)
+    right = draw_face(np.full((FRAME_H, FRAME_W, 3), 120, np.uint8), FACE_X, 500, 120)
+    frames = [left.copy() for _ in range(60)] + [right.copy() for _ in range(60)]
+    return write_video(tmp_path / "moving.mp4", frames)
+
+
 def test_detects_the_face_where_it_was_drawn(face_video):
     center = detect_face_center_x(face_video)
     assert center is not None
@@ -90,6 +99,19 @@ def test_shrinking_the_frame_does_not_move_the_answer(face_video):
 
 def test_no_faces_means_no_answer(blank_video):
     assert detect_face_center_x(blank_video) is None
+
+
+def test_only_the_clips_own_range_places_its_crop(moving_face_video):
+    """The search now reads the whole source rather than a cut-out copy of the
+    range, so the range has to bound it. Without that a clip would be cropped
+    around a face that is nowhere in it - and the search would decode minutes of
+    video to place a window over seconds."""
+    first_half = detect_face_center_x(moving_face_video, start=0.0, end=2.0)
+    second_half = detect_face_center_x(moving_face_video, start=2.0, end=4.0)
+
+    assert first_half is not None and second_half is not None
+    assert abs(first_half - 400) < 30, f"first half found the face at {first_half}"
+    assert abs(second_half - FACE_X) < 30, f"second half found the face at {second_half}"
 
 
 class CountingCapture:
@@ -151,7 +173,7 @@ def test_a_vertical_source_is_not_searched_for_faces(monkeypatch, tmp_path):
     commands = []
     monkeypatch.setattr(cropper, "run_ffmpeg", commands.append)
 
-    crop_to_vertical(tmp_path / "in.mp4", tmp_path / "out.mp4")
+    crop_range_to_vertical(tmp_path / "in.mp4", 0.0, 5.0, tmp_path / "out.mp4")
 
     assert "crop=1080:1920:0:0" in " ".join(commands[0])
 
@@ -162,8 +184,30 @@ def test_a_landscape_source_crops_around_the_face(monkeypatch, tmp_path):
     commands = []
     monkeypatch.setattr(cropper, "run_ffmpeg", commands.append)
 
-    crop_to_vertical(tmp_path / "in.mp4", tmp_path / "out.mp4")
+    crop_range_to_vertical(tmp_path / "in.mp4", 0.0, 5.0, tmp_path / "out.mp4")
 
     crop_w = int(FRAME_H * 9 / 16)
     x_offset = FACE_X - crop_w // 2
     assert f"crop={crop_w}:{FRAME_H}:{x_offset}:0" in " ".join(commands[0])
+
+
+def test_the_range_is_cut_and_cropped_without_an_intermediate(moving_face_video, tmp_path):
+    """Real ffmpeg, end to end: the second half of the source comes back as a
+    1080x1920 clip of the right length, and the only file the stage wrote is
+    that clip. The cut used to land a source-resolution copy of the range on
+    disk first, purely for the crop to read it back and encode it again."""
+    out = tmp_path / "segment.mp4"
+    cropper.crop_range_to_vertical(moving_face_video, 2.0, 4.0, out)
+
+    assert cropper.get_video_dimensions(out) == (1080, 1920)
+
+    duration = float(
+        ffmpeg_utils.run_ffmpeg([
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "csv=p=0", str(out),
+        ]).stdout.decode().strip()
+    )
+    assert abs(duration - 2.0) < 0.2, f"cut came back {duration}s long"
+
+    written = sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".mp4")
+    assert written == ["moving.mp4", "segment.mp4"], f"stage left {written} behind"

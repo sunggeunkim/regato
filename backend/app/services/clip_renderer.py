@@ -1,7 +1,7 @@
 """The Clip-rendering module — the single home for turning source time ranges
 into a captioned, platform-exported clip.
 
-The sequence (extract → crop → optional caption per segment → optional multi-segment
+The sequence (cut-and-crop → optional caption per segment → optional multi-segment
 merge → optional audio mix → optional intro/outro overlays → export per platform →
 export records) lived inline in the pipeline's per-clip processing and was
 re-implemented across several clip-editing route handlers. It now lives here once.
@@ -28,7 +28,6 @@ class RenderDeps:
     """Collaborators the renderer needs. ``PipelineDeps`` is structurally a
     superset, so the pipeline can pass its own deps directly."""
 
-    extractor: Any
     cropper: Any
     captioner: Any
     merger: Any
@@ -45,12 +44,11 @@ def default_render_deps() -> RenderDeps:
     """Production deps wired to the real service modules — for route callers."""
     from app.config import settings
     from app.database import AsyncSessionLocal
-    from app.services import audio_mixer, captioner, cropper, exporter, extractor, merger, overlay
+    from app.services import audio_mixer, captioner, cropper, exporter, merger, overlay
     from app.services.storage import get_storage_backend
     from app.worker import run_in_thread
 
     return RenderDeps(
-        extractor=extractor,
         cropper=cropper,
         captioner=captioner,
         merger=merger,
@@ -192,6 +190,9 @@ def _clear_previous_intermediates(clips_dir: Path, name: str) -> None:
     if not clips_dir.exists():
         return
     doomed = [
+        # No render writes a _raw.mp4 any more - the cut and the crop are one
+        # pass. Clips rendered before that are still sitting next to one, and it
+        # is a whole source-resolution copy of the range, so it stays on the list.
         clips_dir / f"{name}_raw.mp4",
         clips_dir / f"{name}_merged.mp4",
         clips_dir / f"{name}_mixed.mp4",
@@ -217,22 +218,22 @@ async def render_clip(
     captions_enabled = request.caption_enabled and request.transcript is not None
     _clear_previous_intermediates(request.clips_dir, request.name)
 
-    # Step A: extract + crop + optional caption, per segment
+    # Step A: cut-and-crop + optional caption, per segment
     segment_outputs: list[Path] = []
     cropped_outputs: list[Path] = []
     for seg_idx, (seg_start, seg_end) in enumerate(request.segments):
         seg_suffix = f"_seg{seg_idx:02d}" if multi_segment else ""
         seg_name = f"{request.name}{seg_suffix}"
 
-        await step("extract", f"Extracting segment {seg_idx + 1}...")
-        raw_path = request.clips_dir / f"{seg_name}_raw.mp4"
-        await deps.run_in_thread(
-            deps.extractor.extract_clip, request.source_video, seg_start, seg_end, raw_path
-        )
-
-        await step("crop", f"Cropping segment {seg_idx + 1}...")
+        await step("crop", f"Cutting and cropping segment {seg_idx + 1}...")
         cropped_path = request.clips_dir / f"{seg_name}_cropped.mp4"
-        await deps.run_in_thread(deps.cropper.crop_to_vertical, raw_path, cropped_path)
+        await deps.run_in_thread(
+            deps.cropper.crop_range_to_vertical,
+            request.source_video,
+            seg_start,
+            seg_end,
+            cropped_path,
+        )
         cropped_outputs.append(cropped_path)
 
         if captions_enabled:

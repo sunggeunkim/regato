@@ -14,16 +14,10 @@ import pytest
 from app.db_models import ClipRecord, JobRecord, Project
 
 
-def _mock_extract_clip(source, start, end, output):
+def _mock_crop_range_to_vertical(source, start, end, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(f"[{start}-{end}]".encode())
     return output
-
-
-def _mock_crop_to_vertical(input_path, output_path):
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(input_path.read_bytes())
-    return output_path
 
 
 def _mock_merge_clips(paths, output, transition="cut"):
@@ -42,8 +36,7 @@ def _mock_export_for_platform(input_path, platform, output_path, max_duration=No
 
 
 _patches = {
-    "app.services.extractor.extract_clip": _mock_extract_clip,
-    "app.services.cropper.crop_to_vertical": _mock_crop_to_vertical,
+    "app.services.cropper.crop_range_to_vertical": _mock_crop_range_to_vertical,
     "app.services.merger.merge_clips": _mock_merge_clips,
     "app.services.exporter.export_for_platform": _mock_export_for_platform,
 }

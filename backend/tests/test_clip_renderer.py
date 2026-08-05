@@ -1,6 +1,6 @@
 """Unit tests for the Clip-rendering module.
 
-The rendering module owns the extract→crop→[caption]→[merge]→export sequence.
+The rendering module owns the cut-and-crop→[caption]→[merge]→export sequence.
 These exercise it through fake services (no ffmpeg), asserting which services are
 called, the produced export records, the final video chosen, and storage uploads.
 """
@@ -19,7 +19,7 @@ from app.services.clip_renderer import (
 
 
 class _FakeFfmpeg:
-    """extractor / cropper / captioner / merger / exporter stand-in."""
+    """cropper / captioner / merger / exporter stand-in."""
 
     def __init__(self, name):
         self.name = name
@@ -30,13 +30,9 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
-    def extract_clip(self, source, start, end, output):
-        self.calls.append(("extract", source, start, end, output))
+    def crop_range_to_vertical(self, source, start, end, output):
+        self.calls.append(("crop", source, start, end, output))
         return self._touch(output)
-
-    def crop_to_vertical(self, input_path, output_path):
-        self.calls.append(("crop", input_path, output_path))
-        return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
         self.calls.append(("caption", video_path, len(words), output_path))
@@ -92,7 +88,7 @@ async def _run_in_thread(func, *args):
 
 def _deps(svc, storage, *, session_maker=None, data_dir=Path("/tmp")):
     return RenderDeps(
-        extractor=svc, cropper=svc, captioner=svc, merger=svc,
+        cropper=svc, captioner=svc, merger=svc,
         audio_mixer=svc, overlay=svc, exporter=svc,
         run_in_thread=_run_in_thread,
         storage_backend_factory=lambda: storage,
@@ -128,7 +124,6 @@ async def test_render_single_segment_with_caption(tmp_path):
     result = await render_clip(_deps(svc, storage), _request(tmp_path))
 
     kinds = [c[0] for c in svc.calls]
-    assert kinds.count("extract") == 1
     assert kinds.count("crop") == 1
     assert kinds.count("caption") == 1
     assert kinds.count("merge") == 0
@@ -152,7 +147,6 @@ async def test_render_multi_segment_merges(tmp_path):
         _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)], transition="crossfade"),
     )
     kinds = [c[0] for c in svc.calls]
-    assert kinds.count("extract") == 2
     assert kinds.count("crop") == 2
     assert kinds.count("caption") == 2
     # Two stitches: the crops into the clip's uncaptioned video, and the
@@ -293,7 +287,6 @@ async def test_render_emits_steps(tmp_path):
         steps.append(step)
 
     await render_clip(_deps(svc, _FakeStorage()), _request(tmp_path), on_step=on_step)
-    assert "extract" in steps
     assert "crop" in steps
     assert "caption" in steps
     assert "export" in steps

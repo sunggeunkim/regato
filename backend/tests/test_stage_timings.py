@@ -237,7 +237,7 @@ async def test_time_waiting_for_the_gpu_is_recorded_apart_from_transcribing(
 
     deps = PipelineDeps(
         downloader=SimpleNamespace(), transcriber=SimpleNamespace(transcribe=None),
-        analyzer=SimpleNamespace(), extractor=SimpleNamespace(),
+        analyzer=SimpleNamespace(),
         cropper=SimpleNamespace(), captioner=SimpleNamespace(),
         audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(),
         exporter=SimpleNamespace(), merger=SimpleNamespace(),

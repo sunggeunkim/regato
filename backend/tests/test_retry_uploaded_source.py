@@ -15,20 +15,13 @@ from app.db_models import JobRecord, Project
 from app.models import Transcript, TranscriptSegment, Word
 
 
-def _mock_extract_clip(source, start, end, output):
-    # The real extractor fails without its input, so the stand-in must too -
+def _mock_crop_range_to_vertical(source, start, end, output):
+    # The real cut-and-crop fails without its input, so the stand-in must too -
     # otherwise a missing source video passes straight through the test.
     assert source.exists(), f"source video missing: {source}"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(b"extracted")
+    output.write_bytes(b"cropped")
     return output
-
-
-def _mock_crop_to_vertical(input_path, output_path):
-    assert input_path.exists(), f"input missing: {input_path}"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(b"cropped")
-    return output_path
 
 
 def _mock_burn_captions(video_path, words, output_path, caption_style=None):
@@ -72,8 +65,10 @@ def _mock_analyze(transcript, system_prompt, min_dur, max_dur, user_prompt):
 
 def _patches():
     return [
-        patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip),
-        patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical),
+        patch(
+            "app.services.cropper.crop_range_to_vertical",
+            side_effect=_mock_crop_range_to_vertical,
+        ),
         patch("app.services.captioner.burn_captions", side_effect=_mock_burn_captions),
         patch("app.services.exporter.export_for_platform", side_effect=_mock_export_for_platform),
         # Never load a real model or run a real transcription.
