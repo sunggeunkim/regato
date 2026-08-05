@@ -5,6 +5,7 @@ The LocalStorageBackend is no-op for the first four and returns None from
 stream() so route handlers fall through to serving the local file. The
 S3StorageBackend wraps boto3 and is exercised via moto.
 """
+import os
 from pathlib import Path
 
 import boto3
@@ -131,6 +132,115 @@ def test_s3_backend_download_silently_skips_missing_key(s3_backend, tmp_path):
     backend.download("jobs/abc/missing.mp4", dest)
 
     assert not dest.exists()
+
+
+def _record_requests(backend):
+    """Record the HTTP verb of every request the backend's client sends.
+
+    boto3 emits `before-send` with the prepared request, which is the last
+    place the count is honest: `download_file` fans one call out into a head
+    and then one or more ranged GETs, and nothing above this hook can see that.
+    """
+    sent: list[str] = []
+
+    def before_send(request, **kwargs):
+        sent.append(request.method)
+        return None
+
+    backend.client.meta.events.register("before-send.s3", before_send)
+    return sent
+
+
+def test_s3_backend_download_is_one_request(s3_backend, tmp_path):
+    """Fetching an object costs one round trip.
+
+    It used to cost three: this adapter's own `head` to find out whether the
+    key exists, and then `download_file`, which heads again on its own account
+    to learn the size before choosing how many ranged GETs to make. A GET
+    answers both questions at once.
+    """
+    backend, seed, _read, _exists = s3_backend
+    seed("jobs/abc/source.mp4", b"x" * 4096)
+    sent = _record_requests(backend)
+
+    backend.download("jobs/abc/source.mp4", tmp_path / "source.mp4")
+
+    assert sent == ["GET"]
+
+
+def test_s3_backend_download_of_missing_key_is_one_request(s3_backend, tmp_path):
+    """A key that is not there costs one round trip too, not a head and a get."""
+    backend, _seed, _read, _exists = s3_backend
+    sent = _record_requests(backend)
+
+    backend.download("jobs/abc/missing.mp4", tmp_path / "source.mp4")
+
+    assert sent == ["GET"]
+    assert not (tmp_path / "source.mp4").exists()
+
+
+def test_s3_backend_download_leaves_nothing_behind_when_the_body_fails(
+    s3_backend, tmp_path, monkeypatch
+):
+    """A transfer that dies midway leaves neither a partial file at the
+    destination nor the working file it was being written to, so a later step
+    cannot mistake half an object for the whole of one."""
+    backend, seed, _read, _exists = s3_backend
+    seed("jobs/abc/source.mp4", b"y" * 4096)
+
+    real_get = backend.client.get_object
+
+    def dying_get(**kwargs):
+        resp = real_get(**kwargs)
+
+        class DyingBody:
+            def iter_chunks(self, size):
+                yield b"half"
+                raise OSError("connection reset")
+
+            def close(self):
+                resp["Body"].close()
+
+        return {**resp, "Body": DyingBody()}
+
+    monkeypatch.setattr(backend.client, "get_object", dying_get)
+    dest = tmp_path / "nested" / "source.mp4"
+
+    backend.download("jobs/abc/source.mp4", dest)
+
+    assert not dest.exists()
+    assert list(dest.parent.iterdir()) == []
+
+
+def test_s3_backend_download_replaces_the_destination_atomically(
+    s3_backend, tmp_path, monkeypatch
+):
+    """The destination only ever holds a whole object.
+
+    The body is written under a name of its own and renamed into place, so a
+    reader racing the fetch sees either what was there before or all of this,
+    never a truncated file - which is the shape of the JSON parse errors two
+    concurrent fetches of the same transcript used to produce.
+    """
+    backend, seed, _read, _exists = s3_backend
+    seed("jobs/abc/transcript.json", b"z" * 8192)
+    dest = tmp_path / "transcript.json"
+    seen: list[int] = []
+
+    real_replace = os.replace
+
+    def watching_replace(src, dst):
+        seen.append(dest.stat().st_size if dest.exists() else -1)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("app.services.storage.os.replace", watching_replace)
+
+    backend.download("jobs/abc/transcript.json", dest)
+
+    # The destination did not exist at all until the rename put the whole
+    # object there in one step.
+    assert seen == [-1]
+    assert dest.read_bytes() == b"z" * 8192
 
 
 def test_s3_backend_delete_removes_the_key(s3_backend):
