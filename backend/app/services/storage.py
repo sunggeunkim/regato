@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import shutil
 from pathlib import Path
 from typing import Protocol
 
@@ -287,6 +288,17 @@ async def download_in_thread(backend: "StorageBackend", key: str, local_path: Pa
     The counterpart to :func:`upload_in_thread`; see there for why.
     """
     await asyncio.to_thread(backend.download, key, local_path)
+
+
+async def copy_in_thread(src: Path, dst: Path) -> None:
+    """Duplicate a local file off the event loop.
+
+    Same rule as :func:`upload_in_thread`, for the files that never leave the
+    machine: everything copied here is a video - a rendered clip, or a source
+    that is allowed to be two gigabytes - and ``shutil.copyfile`` blocks until
+    the last byte lands.
+    """
+    await asyncio.to_thread(shutil.copyfile, src, dst)
 
 
 # Singleton for the StorageBackend protocol. Lazy-initialised on first call

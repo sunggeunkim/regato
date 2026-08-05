@@ -7,12 +7,18 @@ stream and cannot emit the pipeline's own progress events - the job looks
 frozen exactly while it is working hardest, and a source video is allowed to be
 two gigabytes.
 
-These tests pin the property three ways: every transfer the render path makes
-happens on some other thread, so does the download stage's move of the source
-video, and a slow transfer leaves the loop free to run other coroutines
-meanwhile.
+The rule holds for a request just as much as for a background job. A route
+handler is a coroutine on the same loop, so an endpoint that stores an uploaded
+video or pulls a clip back down stops the process exactly the same way - and
+those endpoints move the same files.
+
+These tests pin the property both ways: every transfer the render path, the
+download stage and the route handlers make happens on some other thread, a slow
+transfer leaves the loop free to run other coroutines meanwhile, and no module
+outside `storage.py` calls the blocking `upload`/`download` directly.
 """
 
+import ast
 import asyncio
 import threading
 from pathlib import Path
@@ -213,3 +219,121 @@ async def test_a_slow_transfer_leaves_the_loop_free(tmp_path):
         task.cancel()
 
     assert ticks >= 5
+
+
+@pytest.fixture
+def recording_backend():
+    """Make every `get_storage_backend()` in the process hand back a recorder.
+
+    The route handlers reach the store through that one function, so replacing
+    the singleton behind it covers all of them at once. The autouse
+    `_reset_storage_backend_singleton` fixture puts it back afterwards.
+    """
+    from app.services import storage
+
+    recorder = _ThreadRecordingStorage()
+    storage._backend_instance = recorder
+    return recorder
+
+
+@pytest.mark.asyncio
+async def test_an_upload_endpoint_stores_the_video_off_the_loop(
+    user_client, recording_backend
+):
+    """The largest transfer in the app happens in a request, not a job: POST
+    /api/jobs hands the store a file that is allowed to be two gigabytes."""
+    project = await user_client.post("/api/projects", json={"name": "Off loop"})
+    assert project.status_code in (200, 201), project.text
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.post(
+        "/api/jobs",
+        data={"project_id": project.json()["id"]},
+        files={"file": ("video.mp4", b"video bytes", "video/mp4")},
+    )
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["upload"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_download_pulls_every_export_off_the_loop(
+    user_client, db, recording_backend
+):
+    """One request, one transfer per export - four videos here. On the loop
+    that is four whole-file waits with nothing else served in between."""
+    from tests.test_batch_download import _create_job_with_clips
+
+    await _create_job_with_clips(db, job_id="off-loop-batch")
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.get("/api/jobs/off-loop-batch/download")
+    assert res.status_code == 200
+
+    kinds = [kind for kind, _ in recording_backend.threads]
+    assert kinds == ["download"] * 4
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_reading_and_writing_a_transcript_stays_off_the_loop(
+    user_client, db, recording_backend
+):
+    from app.config import settings
+    from app.db_models import JobRecord
+
+    db.add(
+        JobRecord(
+            id="off-loop-tx",
+            user_id="user-1",
+            source_type="youtube",
+            status="complete",
+        )
+    )
+    await db.commit()
+
+    transcript_path = settings.data_dir / "jobs" / "off-loop-tx" / "transcript.json"
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
+    transcript_path.write_text('{"segments": []}')
+
+    loop_thread = threading.current_thread().name
+
+    assert (await user_client.get("/api/jobs/off-loop-tx/transcript")).status_code == 200
+    res = await user_client.patch(
+        "/api/jobs/off-loop-tx/transcript",
+        json={"segments": [{"start": 0.0, "end": 1.0, "text": "hi"}]},
+    )
+    assert res.status_code == 200
+
+    assert [kind for kind, _ in recording_backend.threads] == ["download", "upload"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+def test_nothing_calls_the_blocking_transfer_directly():
+    """The seam only helps if everything goes through it.
+
+    `upload`/`download` on a backend block the calling thread outright, so a
+    single direct call from a coroutine reintroduces the whole problem for that
+    file. Only `storage.py` - which is where the threading happens - may name
+    them.
+    """
+    app_dir = Path(__file__).resolve().parent.parent / "app"
+    offenders = []
+
+    for path in sorted(app_dir.rglob("*.py")):
+        if path.name == "storage.py":
+            continue
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not isinstance(func, ast.Attribute) or func.attr not in (
+                "upload",
+                "download",
+            ):
+                continue
+            offenders.append(f"{path.name}:{node.lineno} {ast.unparse(func)}")
+
+    assert offenders == []

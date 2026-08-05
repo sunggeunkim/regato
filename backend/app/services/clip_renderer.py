@@ -11,8 +11,6 @@ NOT own progress reporting or persistence — callers supply an optional ``on_st
 hook for progress and persist the returned export records themselves.
 """
 
-import asyncio
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -20,7 +18,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select
 
 from app.services import storage_keys
-from app.services.storage import download_in_thread, upload_in_thread
+from app.services.storage import copy_in_thread, download_in_thread, upload_in_thread
 
 OnStep = Callable[[str, str], Awaitable[None]]
 
@@ -96,17 +94,6 @@ class RenderResult:
 
 async def _noop(step: str, message: str) -> None:
     return None
-
-
-async def _copy_in_thread(src: Path, dst: Path) -> None:
-    """Duplicate a rendered video off the event loop.
-
-    Both copies here are of a finished clip - tens or hundreds of megabytes -
-    and ``shutil.copyfile`` blocks until the last byte lands. On the loop that
-    is the whole process stopped, including the SSE stream that is meant to be
-    telling the user how the render is going.
-    """
-    await asyncio.to_thread(shutil.copyfile, src, dst)
 
 
 async def _resolve_audio_track(deps: RenderDeps, track_id: str) -> Path | None:
@@ -315,7 +302,7 @@ async def render_clip(
     # sequence - merging decorated clips would play the intro once per clip.
     body_path = request.clips_dir / f"{request.name}_captioned.mp4"
     if final_video != body_path:
-        await _copy_in_thread(final_video, body_path)
+        await copy_in_thread(final_video, body_path)
     await upload_in_thread(
         deps.storage_backend_factory(),
         body_path,
@@ -380,7 +367,7 @@ async def render_clip(
     # preview under its own key; local mode has no upload step, so the local file
     # has to be sitting at that name too or the preview serves nothing at all.
     preview_path = request.clips_dir / f"{request.name}_preview.mp4"
-    await _copy_in_thread(final_video, preview_path)
+    await copy_in_thread(final_video, preview_path)
     await upload_in_thread(
         deps.storage_backend_factory(),
         preview_path,
