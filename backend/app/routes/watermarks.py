@@ -11,6 +11,7 @@ from app.database import get_db
 from app.db_models import User, Watermark
 from app.services import storage_keys
 from app.services.storage import get_storage_backend, upload_in_thread
+from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
 
@@ -50,8 +51,15 @@ async def upload_watermark(
     filename = f"{file_id}_{safe_name}"
     file_path = watermark_dir / filename
 
-    content = await file.read()
-    file_path.write_bytes(content)
+    try:
+        size_bytes = await stream_upload_to_disk(
+            file, file_path, settings.upload_max_size_mb * 1024 * 1024
+        )
+    except UploadTooLargeError:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds {settings.upload_max_size_mb} MB limit",
+        )
     await upload_in_thread(
         get_storage_backend(),
         file_path,
@@ -78,7 +86,7 @@ async def upload_watermark(
         original_name=file.filename or "watermark",
         position=position,
         opacity=opacity,
-        file_size_bytes=len(content),
+        file_size_bytes=size_bytes,
     )
     db.add(watermark)
     await db.commit()

@@ -233,6 +233,25 @@ def probe_spec(video_path: Path) -> MediaSpec | None:
     )
 
 
+def probe_duration(media_path: Path) -> float | None:
+    """Read how long a media file runs, or None if it cannot be read.
+
+    Blocking, like every other ffprobe call here: an async caller has to hand it
+    to a thread rather than run it on the event loop.
+    """
+    try:
+        result = run_ffmpeg([
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "csv=p=0",
+            str(media_path),
+        ], timeout=30)
+        return float(result.stdout.decode().strip())
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        logger.warning("Could not read duration of %s: %s", media_path, e)
+        return None
+
+
 def write_concat_list(paths: list[Path], list_path: Path) -> Path:
     """Write the file list the concat demuxer reads."""
     list_path.write_text(

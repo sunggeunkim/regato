@@ -32,6 +32,7 @@ from app.services.storage import (
     get_storage_backend,
     upload_in_thread,
 )
+from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
 
@@ -351,10 +352,6 @@ async def create_job_endpoint(
         source_filename = file.filename
         video_path = job_dir / "source.mp4"
 
-        # Stream file to disk while enforcing size limit
-        MAX_UPLOAD_BYTES = settings.upload_max_size_mb * 1024 * 1024
-        total_written = 0
-        CHUNK_SIZE = 1024 * 1024  # 1 MB chunks
         # Which video this is, worked out from the bytes on their way past. An
         # upload has no URL to name it by, so the content is the only identity
         # it has - and this is the one moment the whole file goes through our
@@ -362,21 +359,18 @@ async def create_job_endpoint(
         # every run and every retry.
         digest = SourceDigest()
 
-        with open(video_path, "wb") as f:
-            while True:
-                chunk = await file.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                digest.update(chunk)
-                total_written += len(chunk)
-                if total_written > MAX_UPLOAD_BYTES:
-                    # Clean up partial file
-                    video_path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"File exceeds {settings.upload_max_size_mb} MB limit"
-                    )
-                f.write(chunk)
+        try:
+            await stream_upload_to_disk(
+                file,
+                video_path,
+                settings.upload_max_size_mb * 1024 * 1024,
+                on_chunk=digest.update,
+            )
+        except UploadTooLargeError:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds {settings.upload_max_size_mb} MB limit",
+            )
 
         source_key = digest.key()
         await upload_in_thread(get_storage_backend(), video_path, storage_keys.job_source(job_id))

@@ -1,4 +1,4 @@
-import subprocess
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
@@ -11,26 +11,11 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import AudioTrack, User
 from app.services import storage_keys
+from app.services.ffmpeg_utils import probe_duration
 from app.services.storage import get_storage_backend, upload_in_thread
+from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
-
-
-def _probe_duration(file_path) -> float | None:
-    """Get audio duration using ffprobe."""
-    try:
-        result = subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "csv=p=0",
-                str(file_path),
-            ],
-            capture_output=True, text=True, timeout=30,
-        )
-        return float(result.stdout.strip())
-    except (subprocess.SubprocessError, ValueError):
-        return None
 
 
 @router.post("/projects/{project_id}/audio")
@@ -53,15 +38,22 @@ async def upload_audio(
     filename = f"{file_id}_{safe_name}"
     file_path = audio_dir / filename
 
-    content = await file.read()
-    file_path.write_bytes(content)
+    try:
+        size_bytes = await stream_upload_to_disk(
+            file, file_path, settings.upload_max_size_mb * 1024 * 1024
+        )
+    except UploadTooLargeError:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds {settings.upload_max_size_mb} MB limit",
+        )
     await upload_in_thread(
         get_storage_backend(),
         file_path,
         storage_keys.project_audio(project_id, filename),
     )
 
-    duration = _probe_duration(file_path)
+    duration = await asyncio.to_thread(probe_duration, file_path)
 
     track = AudioTrack(
         project_id=project_id,
@@ -69,7 +61,7 @@ async def upload_audio(
         filename=filename,
         original_name=file.filename or "audio",
         duration=duration,
-        file_size_bytes=len(content),
+        file_size_bytes=size_bytes,
     )
     db.add(track)
     await db.commit()

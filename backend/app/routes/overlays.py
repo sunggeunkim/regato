@@ -1,4 +1,4 @@
-import subprocess
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, File
@@ -11,26 +11,11 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import Overlay, User
 from app.services import storage_keys
+from app.services.ffmpeg_utils import probe_duration
 from app.services.storage import get_storage_backend, upload_in_thread
+from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
-
-
-def _probe_duration(file_path) -> float | None:
-    """Get video duration using ffprobe."""
-    try:
-        result = subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "csv=p=0",
-                str(file_path),
-            ],
-            capture_output=True, text=True, timeout=30,
-        )
-        return float(result.stdout.strip())
-    except (subprocess.SubprocessError, ValueError):
-        return None
 
 
 def _detect_media_type(content_type: str | None) -> str:
@@ -67,8 +52,15 @@ async def upload_overlay(
     filename = f"{file_id}_{safe_name}"
     file_path = overlay_dir / filename
 
-    content = await file.read()
-    file_path.write_bytes(content)
+    try:
+        size_bytes = await stream_upload_to_disk(
+            file, file_path, settings.upload_max_size_mb * 1024 * 1024
+        )
+    except UploadTooLargeError:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds {settings.upload_max_size_mb} MB limit",
+        )
     await upload_in_thread(
         get_storage_backend(),
         file_path,
@@ -78,7 +70,7 @@ async def upload_overlay(
     # For video files, detect actual duration
     actual_duration = duration
     if media_type == "video":
-        probed = _probe_duration(file_path)
+        probed = await asyncio.to_thread(probe_duration, file_path)
         if probed:
             actual_duration = probed
 
@@ -90,7 +82,7 @@ async def upload_overlay(
         filename=filename,
         original_name=file.filename or "overlay",
         duration=actual_duration,
-        file_size_bytes=len(content),
+        file_size_bytes=size_bytes,
     )
     db.add(overlay)
     await db.commit()
