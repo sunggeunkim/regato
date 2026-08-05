@@ -69,11 +69,46 @@ def test_build_concat_command_filter_complex():
     assert "[outv]" in argv and "[outa]" in argv
 
 
-def test_build_crossfade_pair_command():
-    argv = merger.build_crossfade_pair_command(
-        "a.mp4", "b.mp4", "out.mp4", fade_duration=0.5, offset=4.5
+def test_build_crossfade_command_two_clips():
+    argv = merger.build_crossfade_command(
+        ["a.mp4", "b.mp4"], [5.0, 5.0], "out.mp4", fade_duration=0.5
     )
     fc = _val(argv, "-filter_complex")
-    assert "xfade=transition=fade:duration=0.5:offset=4.5" in fc
-    assert "acrossfade=d=0.5" in fc
+    assert "[0:v][1:v]xfade=transition=fade:duration=0.5:offset=4.5[outv]" in fc
+    assert "[0:a][1:a]acrossfade=d=0.5[outa]" in fc
     assert _val(argv, "-movflags") == "+faststart"
+
+
+def test_build_crossfade_command_chains_every_clip_into_one_pass():
+    """Three clips means one ffmpeg run with three inputs, not two runs that
+    re-encode the growing intermediate."""
+    argv = merger.build_crossfade_command(
+        ["a.mp4", "b.mp4", "c.mp4"], [5.0, 5.0, 5.0], "out.mp4", fade_duration=0.5
+    )
+    assert argv.count("-i") == 3
+    fc = _val(argv, "-filter_complex")
+    # Each join folds the next clip into the previous join's output.
+    assert "[0:v][1:v]xfade=transition=fade:duration=0.5:offset=4.5[v1]" in fc
+    assert "[v1][2:v]xfade=transition=fade:duration=0.5:offset=9.0[outv]" in fc
+    assert "[0:a][1:a]acrossfade=d=0.5[a1]" in fc
+    assert "[a1][2:a]acrossfade=d=0.5[outa]" in fc
+
+
+def test_crossfade_offsets_account_for_the_time_each_fade_eats():
+    """A fade overlaps the two clips it joins, so every join after the first sits
+    earlier than the plain sum of the durations before it."""
+    argv = merger.build_crossfade_command(
+        ["a.mp4", "b.mp4", "c.mp4", "d.mp4"], [10.0, 4.0, 6.0, 3.0], "out.mp4", 1.0
+    )
+    fc = _val(argv, "-filter_complex")
+    assert "offset=9.0[v1]" in fc          # 10 - 1
+    assert "offset=12.0[v2]" in fc         # 9 + 4 - 1
+    assert "offset=17.0[outv]" in fc       # 12 + 6 - 1
+
+
+def test_crossfade_offset_never_goes_negative():
+    """A clip shorter than the fade cannot start its fade before it starts."""
+    argv = merger.build_crossfade_command(
+        ["a.mp4", "b.mp4"], [0.2, 5.0], "out.mp4", fade_duration=0.5
+    )
+    assert "offset=0.0[outv]" in _val(argv, "-filter_complex")

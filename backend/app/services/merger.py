@@ -1,4 +1,3 @@
-import tempfile
 from pathlib import Path
 
 from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
@@ -26,17 +25,55 @@ def build_concat_command(clip_paths: list[Path], output: Path) -> list[str]:
     ]
 
 
-def build_crossfade_pair_command(
-    first: Path, second: Path, output: Path, fade_duration: float, offset: float
+def build_crossfade_command(
+    clip_paths: list[Path],
+    durations: list[float],
+    output: Path,
+    fade_duration: float,
 ) -> list[str]:
-    """Build the ffmpeg argv that crossfades two clips with the given fade/offset."""
+    """Build the ffmpeg argv that crossfades every clip into one video in a single pass.
+
+    All the clips go in as inputs and the fades are chained inside one filter
+    graph, so the material is encoded exactly once however many clips there are.
+    Folding them in a pair at a time instead means re-encoding everything joined
+    so far at every join, and that cost grows with the square of the clip count -
+    six eight-second clips paid for about two and a half minutes of encoding to
+    produce forty-five seconds of video.
+
+    ``xfade`` needs to be told where each join sits on the running timeline, and
+    it counts from the start of the accumulated video rather than from the clip
+    being folded in. Each fade also eats ``fade_duration`` of running time, so
+    the offsets are worked out from the clip durations here rather than measured
+    off an intermediate file that no longer exists. ``acrossfade`` needs no
+    offset: it always joins the tail of one stream to the head of the next.
+
+    Pure; this is the unit-test surface for the crossfade timeline math.
+    """
+    inputs: list[str] = []
+    for path in clip_paths:
+        inputs.extend(["-i", str(path)])
+
+    last = len(clip_paths) - 1
+    filter_parts: list[str] = []
+    v_prev, a_prev = "[0:v]", "[0:a]"
+    running = durations[0]
+
+    for i in range(1, len(clip_paths)):
+        offset = round(max(0.0, running - fade_duration), 3)
+        v_out = "[outv]" if i == last else f"[v{i}]"
+        a_out = "[outa]" if i == last else f"[a{i}]"
+        filter_parts.append(
+            f"{v_prev}[{i}:v]xfade=transition=fade:"
+            f"duration={fade_duration}:offset={offset}{v_out}"
+        )
+        filter_parts.append(f"{a_prev}[{i}:a]acrossfade=d={fade_duration}{a_out}")
+        v_prev, a_prev = v_out, a_out
+        running = offset + durations[i]
+
     return [
         "ffmpeg", "-y",
-        "-i", str(first),
-        "-i", str(second),
-        "-filter_complex",
-        f"[0:v][1:v]xfade=transition=fade:duration={fade_duration}:offset={offset}[outv];"
-        f"[0:a][1:a]acrossfade=d={fade_duration}[outa]",
+        *inputs,
+        "-filter_complex", ";".join(filter_parts),
         "-map", "[outv]", "-map", "[outa]",
         *video_encode_args(),
         "-c:a", "aac", "-b:a", "128k",
@@ -87,31 +124,13 @@ def _merge_concat(clip_paths: list[Path], output: Path) -> None:
 
 
 def _merge_crossfade(clip_paths: list[Path], output: Path, fade_duration: float) -> None:
-    """Merge clips with crossfade transitions using ffmpeg xfade filter."""
-    if len(clip_paths) == 2:
-        # Simple two-clip crossfade
-        offset = max(0, _get_duration(clip_paths[0]) - fade_duration)
-        run_ffmpeg(
-            build_crossfade_pair_command(
-                clip_paths[0], clip_paths[1], output, fade_duration, offset
-            )
-        )
-    else:
-        # Chain crossfades for 3+ clips: merge first two, then fold in each next.
-        with tempfile.TemporaryDirectory() as tmpdir:
-            current = clip_paths[0]
-            for i in range(1, len(clip_paths)):
-                temp_output = Path(tmpdir) / f"merge_step_{i}.mp4"
-                offset = max(0, _get_duration(current) - fade_duration)
-                run_ffmpeg(
-                    build_crossfade_pair_command(
-                        current, clip_paths[i], temp_output, fade_duration, offset
-                    )
-                )
-                current = temp_output
+    """Merge clips with crossfade transitions using ffmpeg xfade filter.
 
-            # Copy final result to output
-            run_ffmpeg(["ffmpeg", "-y", "-i", str(current), "-c", "copy", str(output)])
+    Every clip is measured up front because the single-pass filter graph has to
+    know where each join lands before any of it runs.
+    """
+    durations = [_get_duration(p) for p in clip_paths]
+    run_ffmpeg(build_crossfade_command(clip_paths, durations, output, fade_duration))
 
 
 def _get_duration(video_path: Path) -> float:
