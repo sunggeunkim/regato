@@ -735,9 +735,7 @@ class AnalyzeStage:
     async def _scene(ctx: PipelineContext) -> None:
         reporter = ctx.reporter
         from app.job_repository import update_job
-        from app.services import storage_keys
-        from app.services.scene_detector import detect_scenes, extract_scene_thumbnail
-        from app.services.storage import upload_in_thread
+        from app.services.scene_detector import detect_scenes, write_scene_thumbnails
 
         reporter.emit(
             "progress",
@@ -745,27 +743,21 @@ class AnalyzeStage:
         )
         scenes = await ctx.deps.run_in_thread(detect_scenes, ctx.video_path, "adaptive")
 
-        scenes_dir = ctx.job_dir / "scenes"
-        scenes_dir.mkdir(parents=True, exist_ok=True)
-        for i, scene in enumerate(scenes):
+        for scene in scenes:
             excerpt = ""
             for seg in ctx.transcript.segments:
                 if seg.end > scene["start_time"] and seg.start < scene["end_time"]:
                     excerpt += seg.text.strip() + " "
             scene["description"] = excerpt.strip()[:200]
-            thumb_path = scenes_dir / f"scene_{i:03d}.jpg"
-            mid = (scene["start_time"] + scene["end_time"]) / 2
-            try:
-                await ctx.deps.run_in_thread(
-                    extract_scene_thumbnail, ctx.video_path, mid, thumb_path
-                )
-                await upload_in_thread(
-                    ctx.deps.storage_backend_factory(),
-                    thumb_path,
-                    storage_keys.job_scene_thumb(ctx.job_id, i),
-                )
-            except Exception:
-                pass
+
+        await write_scene_thumbnails(
+            ctx.video_path,
+            scenes,
+            ctx.job_dir / "scenes",
+            ctx.job_id,
+            run_in_thread=ctx.deps.run_in_thread,
+            storage=ctx.deps.storage_backend_factory(),
+        )
 
         async with ctx.deps.session_maker() as db:
             await update_job(db, ctx.job_id, scene_data=json.dumps(scenes))

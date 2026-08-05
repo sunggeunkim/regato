@@ -4,7 +4,8 @@ import re
 import shutil
 import uuid
 
-from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, UploadFile, File, Form
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -957,16 +958,50 @@ async def get_scenes(
         raise HTTPException(status_code=404, detail="Scene data not available")
 
     scenes = json.loads(job.scene_data)
-    thumbnail_urls = []
     for i, scene in enumerate(scenes):
         thumb_path = settings.data_dir / "jobs" / job_id / "scenes" / f"scene_{i:03d}.jpg"
-        if thumb_path.exists():
-            scene["thumbnail_url"] = f"/api/clips/{job_id}/scenes/scene_{i:03d}.jpg"
-        else:
-            scene["thumbnail_url"] = None
-        thumbnail_urls.append(scene)
+        scene["thumbnail_url"] = _scene_thumbnail_url(job_id, i) if thumb_path.exists() else None
 
-    return {"scenes": thumbnail_urls}
+    return {"scenes": scenes}
+
+
+def _scene_thumbnail_url(job_id: str, index: int) -> str:
+    """Where the browser fetches a scene thumbnail.
+
+    These used to be advertised under `/api/clips/{job_id}/scenes/scene_000.jpg`,
+    which no route could ever answer: the clip download route's `{filename}`
+    matches a single path segment, and it rejects any name carrying a slash
+    outright. Every thumbnail the scene stage cut was a 404 in the picker, so
+    the pictures were being made, stored and paid for and then never seen.
+    """
+    return f"/api/jobs/{job_id}/scenes/{index}/thumbnail"
+
+
+@router.get("/jobs/{job_id}/scenes/{index}/thumbnail")
+async def get_scene_thumbnail(
+    job_id: str,
+    index: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """Serve one scene's thumbnail, from the object store or off local disk."""
+    job = await get_job(db, job_id)
+    if not job or not await can_access_job(db, job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+    if index < 0:
+        raise HTTPException(status_code=400, detail="index must be non-negative")
+
+    streamed = get_storage_backend().stream(
+        storage_keys.job_scene_thumb(job_id, index), request.headers.get("range")
+    )
+    if streamed is not None:
+        return streamed
+
+    thumb_path = settings.data_dir / "jobs" / job_id / "scenes" / f"scene_{index:03d}.jpg"
+    if not thumb_path.exists():
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    return FileResponse(path=thumb_path, media_type="image/jpeg")
 
 
 @router.post("/jobs/{job_id}/detect-scenes")
@@ -994,47 +1029,48 @@ async def detect_scenes_endpoint(
     threshold = body.get("threshold")
     min_scene_len = body.get("min_scene_len", 15)
 
-    from app.services.scene_detector import detect_scenes, extract_scene_thumbnail
+    from app.services.scene_detector import detect_scenes, write_scene_thumbnails
     from app.worker import run_in_thread
 
     scenes = await run_in_thread(
         detect_scenes, video_path, method, threshold, min_scene_len
     )
 
-    # Load transcript if available to add descriptions
+    # Load transcript if available to add descriptions. A job's transcript is a
+    # file, not a column - asking the record for one raised AttributeError and
+    # took the whole endpoint down with it. A job with no transcript yet is
+    # ordinary here: the descriptions are decoration on top of the scenes.
     from app.models import Transcript
     transcript = None
-    if job.transcript_json:
-        transcript = Transcript.model_validate_json(job.transcript_json)
+    transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.job_transcript(job_id),
+        transcript_path,
+    )
+    if transcript_path.exists():
+        try:
+            transcript = Transcript.model_validate_json(transcript_path.read_text())
+        except ValueError:
+            transcript = None
 
-    # Generate thumbnails and add descriptions for each scene
-    scenes_dir = settings.data_dir / "jobs" / job_id / "scenes"
-    scenes_dir.mkdir(parents=True, exist_ok=True)
-    for i, scene in enumerate(scenes):
-        # Add transcript excerpt as description
+    # Add transcript excerpt as description
+    for scene in scenes:
+        excerpt = ""
         if transcript:
-            excerpt = ""
             for seg in transcript.segments:
                 if seg.end > scene["start_time"] and seg.start < scene["end_time"]:
                     excerpt += seg.text.strip() + " "
-            scene["description"] = excerpt.strip()[:200]  # Limit to 200 chars
-        else:
-            scene["description"] = ""
+        scene["description"] = excerpt.strip()[:200]  # Limit to 200 chars
 
-        # Generate thumbnail
-        thumb_path = scenes_dir / f"scene_{i:03d}.jpg"
-        mid_time = (scene["start_time"] + scene["end_time"]) / 2
-        try:
-            await run_in_thread(
-                extract_scene_thumbnail, video_path, mid_time, thumb_path
-            )
-            await upload_in_thread(
-                get_storage_backend(),
-                thumb_path,
-                storage_keys.job_scene_thumb(job_id, i),
-            )
-        except Exception:
-            pass  # Thumbnail generation is best-effort
+    await write_scene_thumbnails(
+        video_path,
+        scenes,
+        settings.data_dir / "jobs" / job_id / "scenes",
+        job_id,
+        run_in_thread=run_in_thread,
+        storage=get_storage_backend(),
+    )
 
     # Store scene data on the job
     await update_job(db, job_id, scene_data=json.dumps(scenes))
