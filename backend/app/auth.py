@@ -47,23 +47,41 @@ async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> User:
+    """Who is making this request, in one statement.
+
+    This is the most-executed query in the app: every authenticated endpoint
+    depends on it, so it runs before any handler does its own work - once per
+    clip download, once per range request a video player makes, once per cell
+    in the scene picker's grid. It used to be two statements, a session lookup
+    and then a user lookup on the id that session carried, which is two round
+    trips to answer one question. The session's whole reason to exist is to
+    name a user, so the join belongs in the database.
+
+    The join is outer rather than inner so the two failures stay
+    distinguishable: no row at all means there is no live session under that
+    cookie, while a row with no user means the session outlived the account it
+    names. Only the session's id is selected beside the user, because nothing
+    here reads the rest of the session row.
+    """
     session_id = request.cookies.get(SESSION_COOKIE)
     if not session_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     result = await db.execute(
-        select(Session).where(
+        select(Session.id, User)
+        .select_from(Session)
+        .outerjoin(User, User.id == Session.user_id)
+        .where(
             Session.id == session_id,
             Session.expires_at > datetime.now(timezone.utc),
         )
     )
-    session = result.scalar_one_or_none()
-    if not session:
+    row = result.first()
+    if row is None:
         raise HTTPException(status_code=401, detail="Session expired")
 
-    result = await db.execute(select(User).where(User.id == session.user_id))
-    user = result.scalar_one_or_none()
-    if not user:
+    user = row[1]
+    if user is None:
         raise HTTPException(status_code=401, detail="User not found")
 
     return user
