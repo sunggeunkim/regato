@@ -10,7 +10,7 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import User, Watermark
 from app.services import storage_keys
-from app.services.storage import get_storage_backend
+from app.services.storage import get_storage_backend, upload_in_thread
 
 router = APIRouter()
 
@@ -52,7 +52,11 @@ async def upload_watermark(
 
     content = await file.read()
     file_path.write_bytes(content)
-    get_storage_backend().upload(file_path, storage_keys.project_watermark(project_id, filename))
+    await upload_in_thread(
+        get_storage_backend(),
+        file_path,
+        storage_keys.project_watermark(project_id, filename),
+    )
 
     # Remove any existing watermark for this project
     result = await db.execute(

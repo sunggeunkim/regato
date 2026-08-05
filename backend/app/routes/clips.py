@@ -37,7 +37,12 @@ from app.services.clip_renderer import (
     export_video,
     render_clip,
 )
-from app.services.storage import get_storage_backend
+from app.services.storage import (
+    copy_in_thread,
+    download_in_thread,
+    get_storage_backend,
+    upload_in_thread,
+)
 from app.worker import run_in_thread
 
 router = APIRouter()
@@ -51,10 +56,14 @@ def _get_version_metadata_path(job_id: str, clip_name: str) -> Path:
     return clips_dir / f"{clip_name}_versions.json"
 
 
-def _load_version_metadata(job_id: str, clip_name: str) -> dict:
+async def _load_version_metadata(job_id: str, clip_name: str) -> dict:
     """Load version metadata, return empty structure if doesn't exist."""
     path = _get_version_metadata_path(job_id, clip_name)
-    get_storage_backend().download(storage_keys.clip_versions(job_id, clip_name), path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.clip_versions(job_id, clip_name),
+        path,
+    )
 
     if path.exists():
         return json.loads(path.read_text())
@@ -66,12 +75,16 @@ def _load_version_metadata(job_id: str, clip_name: str) -> dict:
     }
 
 
-def _save_version_metadata(job_id: str, clip_name: str, metadata: dict):
+async def _save_version_metadata(job_id: str, clip_name: str, metadata: dict):
     """Save version metadata to file and R2."""
     path = _get_version_metadata_path(job_id, clip_name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(metadata, indent=2))
-    get_storage_backend().upload(path, storage_keys.clip_versions(job_id, clip_name))
+    await upload_in_thread(
+        get_storage_backend(),
+        path,
+        storage_keys.clip_versions(job_id, clip_name),
+    )
 
 
 def _sanitize_version_name(name: str) -> str:
@@ -82,7 +95,7 @@ def _sanitize_version_name(name: str) -> str:
     return sanitized.lower()[:50]  # Max 50 chars
 
 
-def _require_edit_base(clip, clips_dir: Path) -> Path:
+async def _require_edit_base(clip, clips_dir: Path) -> Path:
     """The local file holding this clip's whole video without captions.
 
     Every endpoint that re-encodes a clip - burning captions into a version, or
@@ -107,8 +120,10 @@ def _require_edit_base(clip, clips_dir: Path) -> Path:
             ),
         )
     path = clips_dir / filename
-    get_storage_backend().download(
-        storage_keys.clip_cropped(clip.job_id, clip.resolved_artifact_name), path
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.clip_cropped(clip.job_id, clip.resolved_artifact_name),
+        path,
     )
     if not path.exists():
         raise HTTPException(status_code=400, detail="Cropped video not found")
@@ -173,7 +188,11 @@ async def batch_download_clips(
                     continue
 
                 file_path = clips_dir / export.filename
-                get_storage_backend().download(storage_keys.clip_export(job_id, export.filename), file_path)
+                await download_in_thread(
+                    get_storage_backend(),
+                    storage_keys.clip_export(job_id, export.filename),
+                    file_path,
+                )
                 if file_path.exists():
                     archive_name = f"{safe_title}_{export.platform}.mp4"
                     zf.write(file_path, archive_name)
@@ -380,7 +399,7 @@ async def _run_merge_pipeline(
             )
             for filename, key in candidates:
                 candidate = settings.data_dir / "jobs" / source_job_id / "clips" / filename
-                get_storage_backend().download(key, candidate)
+                await download_in_thread(get_storage_backend(), key, candidate)
                 if candidate.exists():
                     clip_paths.append(candidate)
                     break
@@ -399,7 +418,7 @@ async def _run_merge_pipeline(
         await run_in_thread(
             merger.merge_clips, clip_paths, merged_path, transition, fade_duration
         )
-        get_storage_backend().upload(merged_path, storage_keys.clip_merged(job_id))
+        await upload_in_thread(get_storage_backend(), merged_path, storage_keys.clip_merged(job_id))
 
         # Export for each platform
         async with session_maker() as db:
@@ -661,7 +680,7 @@ async def trim_clip_endpoint(
 
     # Find source video
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    get_storage_backend().download(storage_keys.job_source(job_id), source_path)
+    await download_in_thread(get_storage_backend(), storage_keys.job_source(job_id), source_path)
     if not source_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
@@ -804,7 +823,7 @@ def _rebase_to_clip_timeline(
     return rebased
 
 
-def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> list[tuple[int, Word]]:
+async def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> list[tuple[int, Word]]:
     """Load a clip's transcript words paired with the segment each belongs to.
 
     Checks for a clip-specific override first.
@@ -823,7 +842,11 @@ def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> list[t
     # Check for clip-specific transcript override
     for clip_name in candidate_names:
         clip_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-        get_storage_backend().download(storage_keys.clip_transcript(job_id, clip_name), clip_transcript_path)
+        await download_in_thread(
+            get_storage_backend(),
+            storage_keys.clip_transcript(job_id, clip_name),
+            clip_transcript_path,
+        )
 
         if clip_transcript_path.exists():
             # Use clip-specific edited transcript (may contain context words beyond clip boundaries)
@@ -837,7 +860,11 @@ def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> list[t
 
     # Fall back to original transcript
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.job_transcript(job_id),
+        transcript_path,
+    )
 
     if not transcript_path.exists():
         return []
@@ -865,7 +892,7 @@ async def get_clip_transcript(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    clip_words = _words_only(_load_clip_transcript_segment_words(job.id, clip))
+    clip_words = _words_only(await _load_clip_transcript_segment_words(job.id, clip))
 
     return {
         "words": [{"text": w.text, "start": w.start, "end": w.end} for w in clip_words]
@@ -913,9 +940,13 @@ async def edit_clip_transcript(
     clip_transcript_data = {"words": words}
     clip_transcript_path.write_text(json.dumps(clip_transcript_data, indent=2))
     logger.info(f"Saved clip transcript to {clip_transcript_path} ({len(words)} words)")
-    get_storage_backend().upload(clip_transcript_path, storage_keys.clip_transcript(job_id, clip_name))
+    await upload_in_thread(
+        get_storage_backend(),
+        clip_transcript_path,
+        storage_keys.clip_transcript(job_id, clip_name),
+    )
 
-    cropped_path = _require_edit_base(clip, clips_dir)
+    cropped_path = await _require_edit_base(clip, clips_dir)
 
     # Skip caption burning - subtitles available as separate download
     # The edited transcript is saved and will be used for subtitle file generation
@@ -930,7 +961,11 @@ async def edit_clip_transcript(
             exporter.export_for_platform, cropped_path, platform, export_path
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
-        get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
+        await upload_in_thread(
+            get_storage_backend(),
+            export_path,
+            storage_keys.clip_export(job_id, export_filename),
+        )
 
         # Update existing export record or create new one
         await upsert_clip_export(
@@ -976,7 +1011,7 @@ async def re_caption_clip(
     clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
-    cropped_path = _require_edit_base(clip, clips_dir)
+    cropped_path = await _require_edit_base(clip, clips_dir)
 
     # Skip caption burning - subtitles available as separate download
     # Note: This endpoint now just re-exports the clip without burning captions
@@ -992,7 +1027,11 @@ async def re_caption_clip(
             cropped_path, platform, export_path,
         )
         file_size = export_path.stat().st_size if export_path.exists() else 0
-        get_storage_backend().upload(export_path, storage_keys.clip_export(job_id, export_filename))
+        await upload_in_thread(
+            get_storage_backend(),
+            export_path,
+            storage_keys.clip_export(job_id, export_filename),
+        )
 
         # Update existing export record or create new one
         await upsert_clip_export(
@@ -1163,7 +1202,7 @@ async def split_clip_endpoint(
 
     # Find source video
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    get_storage_backend().download(storage_keys.job_source(job_id), source_path)
+    await download_in_thread(get_storage_backend(), storage_keys.job_source(job_id), source_path)
     if not source_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
@@ -1303,7 +1342,7 @@ async def get_source_video(
 
     # Fall back to local file
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    get_storage_backend().download(source_key, source_path)
+    await download_in_thread(get_storage_backend(), source_key, source_path)
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
 
@@ -1325,7 +1364,7 @@ async def get_frame(
         raise HTTPException(status_code=404, detail="Job not found")
 
     source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    get_storage_backend().download(storage_keys.job_source(job_id), source_path)
+    await download_in_thread(get_storage_backend(), storage_keys.job_source(job_id), source_path)
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
 
@@ -1388,7 +1427,11 @@ async def get_clip_caption_style(
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
     style_path = clips_dir / f"{clip_name}_caption_style.json"
 
-    get_storage_backend().download(storage_keys.clip_caption_style(job_id, clip_name), style_path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.clip_caption_style(job_id, clip_name),
+        style_path,
+    )
 
     if style_path.exists():
         caption_style = json.loads(style_path.read_text())
@@ -1438,7 +1481,11 @@ async def save_clip_caption_style(
 
     style_path = clips_dir / f"{clip_name}_caption_style.json"
     style_path.write_text(json.dumps(caption_style, indent=2))
-    get_storage_backend().upload(style_path, storage_keys.clip_caption_style(job_id, clip_name))
+    await upload_in_thread(
+        get_storage_backend(),
+        style_path,
+        storage_keys.clip_caption_style(job_id, clip_name),
+    )
 
     logger.info(f"Saved caption style for {clip_name}")
     return {"ok": True}
@@ -1474,7 +1521,7 @@ async def generate_captioned_edit(
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
     # Load version metadata
-    metadata = _load_version_metadata(job_id, clip_name)
+    metadata = await _load_version_metadata(job_id, clip_name)
 
     # Check uniqueness
     existing_names = [v["name"] for v in metadata["versions"]]
@@ -1486,10 +1533,10 @@ async def generate_captioned_edit(
 
     # The clip's own uncaptioned video - the file its render recorded, not a name
     # guessed from a convention that only holds for single-range clips.
-    cropped_path = _require_edit_base(clip, clips_dir)
+    cropped_path = await _require_edit_base(clip, clips_dir)
 
     # Load transcript words (uses edited version if exists, otherwise original)
-    segment_words = _load_clip_transcript_segment_words(job_id, clip)
+    segment_words = await _load_clip_transcript_segment_words(job_id, clip)
     if not segment_words:
         raise HTTPException(status_code=400, detail="No transcript available")
 
@@ -1500,7 +1547,11 @@ async def generate_captioned_edit(
 
     # Load caption style (clip-specific or job default)
     clip_style_path = clips_dir / f"{clip_name}_caption_style.json"
-    get_storage_backend().download(storage_keys.clip_caption_style(job_id, clip_name), clip_style_path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.clip_caption_style(job_id, clip_name),
+        clip_style_path,
+    )
 
     if clip_style_path.exists():
         caption_style = json.loads(clip_style_path.read_text())
@@ -1523,20 +1574,32 @@ async def generate_captioned_edit(
             captioned_path,
             caption_style,
         )
-        get_storage_backend().upload(captioned_path, storage_keys.clip_export(job_id, captioned_filename))
+        await upload_in_thread(
+            get_storage_backend(),
+            captioned_path,
+            storage_keys.clip_export(job_id, captioned_filename),
+        )
         logger.info(f"Created captioned version '{version_name}' for {clip_name}")
 
     # Generate clean version (copy of cropped video)
     clean_path = clips_dir / clean_filename
-    shutil.copy(cropped_path, clean_path)
-    get_storage_backend().upload(clean_path, storage_keys.clip_export(job_id, clean_filename))
+    await copy_in_thread(cropped_path, clean_path)
+    await upload_in_thread(
+        get_storage_backend(),
+        clean_path,
+        storage_keys.clip_export(job_id, clean_filename),
+    )
     logger.info(f"Created clean version '{version_name}' for {clip_name}")
 
     # Save versioned transcript (absolute source timestamps)
     transcript_filename = f"{clip_name}_transcript_{safe_name}.json"
     transcript_path = clips_dir / transcript_filename
     transcript_path.write_text(json.dumps({"words": [{"text": w.text, "start": w.start, "end": w.end} for w in _words_only(segment_words)]}, indent=2))
-    get_storage_backend().upload(transcript_path, storage_keys.clip_export(job_id, transcript_filename))
+    await upload_in_thread(
+        get_storage_backend(),
+        transcript_path,
+        storage_keys.clip_export(job_id, transcript_filename),
+    )
 
     # Save versioned caption style if exists
     style_filename = None
@@ -1544,7 +1607,11 @@ async def generate_captioned_edit(
         style_filename = f"{clip_name}_caption_style_{safe_name}.json"
         style_versioned_path = clips_dir / style_filename
         style_versioned_path.write_text(clip_style_path.read_text())
-        get_storage_backend().upload(style_versioned_path, storage_keys.clip_export(job_id, style_filename))
+        await upload_in_thread(
+            get_storage_backend(),
+            style_versioned_path,
+            storage_keys.clip_export(job_id, style_filename),
+        )
 
     # Add to version metadata
     version_entry = {
@@ -1565,7 +1632,7 @@ async def generate_captioned_edit(
     metadata["active_version"] = version_name  # Set as active
 
     # Save metadata
-    _save_version_metadata(job_id, clip_name, metadata)
+    await _save_version_metadata(job_id, clip_name, metadata)
 
     return {
         "ok": True,
@@ -1598,19 +1665,27 @@ async def list_clip_versions(
     clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
-    metadata = _load_version_metadata(job_id, clip_name)
+    metadata = await _load_version_metadata(job_id, clip_name)
 
     # Auto-migrate original captioned version if no versions exist yet
     if len(metadata["versions"]) == 0:
         original_captioned_path = clips_dir / f"{clip_name}_captioned.mp4"
-        get_storage_backend().download(storage_keys.clip_captioned(job_id, clip_name), original_captioned_path)
+        await download_in_thread(
+            get_storage_backend(),
+            storage_keys.clip_captioned(job_id, clip_name),
+            original_captioned_path,
+        )
 
         if original_captioned_path.exists():
             logger.info(f"Auto-migrating original captioned version for {clip_name}")
 
             # Check if original transcript exists (clip-specific edited version)
             original_transcript_path = clips_dir / f"{clip_name}_transcript.json"
-            get_storage_backend().download(storage_keys.clip_transcript(job_id, clip_name), original_transcript_path)
+            await download_in_thread(
+                get_storage_backend(),
+                storage_keys.clip_transcript(job_id, clip_name),
+                original_transcript_path,
+            )
 
             # If no clip-specific transcript, we'll reference the original job transcript
             # but we need to save it as a versioned file for consistency
@@ -1622,23 +1697,35 @@ async def list_clip_versions(
                 shutil.copy(original_transcript_path, transcript_version_path)
             else:
                 # Extract from job transcript
-                words = _words_only(_load_clip_transcript_segment_words(job_id, clip))
+                words = _words_only(await _load_clip_transcript_segment_words(job_id, clip))
                 transcript_version_path.write_text(json.dumps({
                     "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]
                 }, indent=2))
 
-            get_storage_backend().upload(transcript_version_path, storage_keys.clip_export(job_id, transcript_filename))
+            await upload_in_thread(
+                get_storage_backend(),
+                transcript_version_path,
+                storage_keys.clip_export(job_id, transcript_filename),
+            )
 
             # Check if original caption style exists
             style_filename = None
             original_style_path = clips_dir / f"{clip_name}_caption_style.json"
-            get_storage_backend().download(storage_keys.clip_caption_style(job_id, clip_name), original_style_path)
+            await download_in_thread(
+                get_storage_backend(),
+                storage_keys.clip_caption_style(job_id, clip_name),
+                original_style_path,
+            )
 
             if original_style_path.exists():
                 style_filename = f"{clip_name}_caption_style_original.json"
                 style_version_path = clips_dir / style_filename
                 shutil.copy(original_style_path, style_version_path)
-                get_storage_backend().upload(style_version_path, storage_keys.clip_export(job_id, style_filename))
+                await upload_in_thread(
+                    get_storage_backend(),
+                    style_version_path,
+                    storage_keys.clip_export(job_id, style_filename),
+                )
 
             # Get file creation time or use current time
             try:
@@ -1656,10 +1743,18 @@ async def list_clip_versions(
             clean_written = False
             if edit_base_filename:
                 cropped_path = clips_dir / edit_base_filename
-                get_storage_backend().download(storage_keys.clip_cropped(job_id, clip_name), cropped_path)
+                await download_in_thread(
+                    get_storage_backend(),
+                    storage_keys.clip_cropped(job_id, clip_name),
+                    cropped_path,
+                )
                 if cropped_path.exists():
-                    shutil.copy(cropped_path, original_clean_path)
-                    get_storage_backend().upload(original_clean_path, storage_keys.clip_export(job_id, original_clean_filename))
+                    await copy_in_thread(cropped_path, original_clean_path)
+                    await upload_in_thread(
+                        get_storage_backend(),
+                        original_clean_path,
+                        storage_keys.clip_export(job_id, original_clean_filename),
+                    )
                     clean_written = True
 
             # Create version entry for original
@@ -1682,7 +1777,7 @@ async def list_clip_versions(
             metadata["active_version"] = "Original"
 
             # Save updated metadata
-            _save_version_metadata(job_id, clip_name, metadata)
+            await _save_version_metadata(job_id, clip_name, metadata)
 
             logger.info(f"Successfully migrated original version for {clip_name}")
 
@@ -1713,7 +1808,7 @@ async def set_active_version(
         raise HTTPException(status_code=400, detail="version_name is required")
 
     clip_name = clip.resolved_artifact_name
-    metadata = _load_version_metadata(clip.job_id, clip_name)
+    metadata = await _load_version_metadata(clip.job_id, clip_name)
 
     # Validate version exists
     if version_name not in [v["name"] for v in metadata["versions"]]:
@@ -1721,15 +1816,19 @@ async def set_active_version(
 
     # Set as active
     metadata["active_version"] = version_name
-    _save_version_metadata(clip.job_id, clip_name, metadata)
+    await _save_version_metadata(clip.job_id, clip_name, metadata)
 
     return {"ok": True, "active_version": version_name}
 
 
-def _job_word_starts(job_id: str) -> list[float]:
+async def _job_word_starts(job_id: str) -> list[float]:
     """Every word start in the job transcript, in absolute source time."""
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.job_transcript(job_id),
+        transcript_path,
+    )
     if not transcript_path.exists():
         return []
 
@@ -1741,7 +1840,7 @@ def _job_word_starts(job_id: str) -> list[float]:
     ]
 
 
-def _to_absolute_words(
+async def _to_absolute_words(
     words: list[dict], version: dict, boundaries: dict, job_id: str
 ) -> list[dict]:
     """Normalise a version transcript to absolute source timestamps.
@@ -1779,7 +1878,7 @@ def _to_absolute_words(
     if not as_is_fits:
         return words  # neither reading fits; leave the file as written
 
-    job_starts = _job_word_starts(job_id)
+    job_starts = await _job_word_starts(job_id)
     if not job_starts:
         return words
 
@@ -1813,7 +1912,7 @@ async def get_clip_version_data(
     clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
-    metadata = _load_version_metadata(job_id, clip_name)
+    metadata = await _load_version_metadata(job_id, clip_name)
 
     # Find version
     version = next((v for v in metadata["versions"] if v["name"] == version_name), None)
@@ -1832,15 +1931,23 @@ async def get_clip_version_data(
 
     # Load transcript, normalised to absolute source timestamps
     transcript_path = clips_dir / version["transcript_filename"]
-    get_storage_backend().download(storage_keys.clip_export(job_id, version['transcript_filename']), transcript_path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.clip_export(job_id, version["transcript_filename"]),
+        transcript_path,
+    )
     words = json.loads(transcript_path.read_text())["words"] if transcript_path.exists() else []
-    words = _to_absolute_words(words, version, boundaries, job_id)
+    words = await _to_absolute_words(words, version, boundaries, job_id)
 
     # Load caption style
     caption_style = None
     if version["caption_style_filename"]:
         style_path = clips_dir / version["caption_style_filename"]
-        get_storage_backend().download(storage_keys.clip_export(job_id, version['caption_style_filename']), style_path)
+        await download_in_thread(
+            get_storage_backend(),
+            storage_keys.clip_export(job_id, version["caption_style_filename"]),
+            style_path,
+        )
         if style_path.exists():
             caption_style = json.loads(style_path.read_text())
 
@@ -1873,7 +1980,7 @@ async def delete_clip_version(
     clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
 
-    metadata = _load_version_metadata(job_id, clip_name)
+    metadata = await _load_version_metadata(job_id, clip_name)
 
     # Find version entry by name
     version = next((v for v in metadata["versions"] if v["name"] == version_name), None)
@@ -1899,7 +2006,7 @@ async def delete_clip_version(
         else:
             metadata["active_version"] = None
 
-    _save_version_metadata(job_id, clip_name, metadata)
+    await _save_version_metadata(job_id, clip_name, metadata)
 
     return {
         "ok": True,
@@ -1935,7 +2042,7 @@ async def download_clip_subtitle(
     # other consumer uses rather than reading the transcript its own way.
     clip_name = clip.resolved_artifact_name
     words = _rebase_to_clip_timeline(
-        _load_clip_transcript_segment_words(clip.job_id, clip),
+        await _load_clip_transcript_segment_words(clip.job_id, clip),
         clip.resolved_segments,
     )
 

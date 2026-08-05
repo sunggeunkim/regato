@@ -11,7 +11,7 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import AudioTrack, User
 from app.services import storage_keys
-from app.services.storage import get_storage_backend
+from app.services.storage import get_storage_backend, upload_in_thread
 
 router = APIRouter()
 
@@ -55,7 +55,11 @@ async def upload_audio(
 
     content = await file.read()
     file_path.write_bytes(content)
-    get_storage_backend().upload(file_path, storage_keys.project_audio(project_id, filename))
+    await upload_in_thread(
+        get_storage_backend(),
+        file_path,
+        storage_keys.project_audio(project_id, filename),
+    )
 
     duration = _probe_duration(file_path)
 
