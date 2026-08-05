@@ -220,6 +220,16 @@ class ClipExportOut(BaseModel):
         )
 
 
+def poster_url_for(clip) -> str:
+    """Where a card fetches this clip's poster still.
+
+    The one place the answer is composed, because a clip is put on the wire by
+    two payloads - a job's own page and the clip library - and a poster missing
+    from one of them is a page of cards loading whole videos to draw thumbnails.
+    """
+    return clip.poster_url or f"/api/clips/{clip.id}/poster"
+
+
 class ClipOut(BaseModel):
     id: str
     index: int
@@ -231,9 +241,12 @@ class ClipOut(BaseModel):
     virality_score: int
     reasoning: str
     preview_url: str
-    # None for a clip with no poster - the card then has to load the video to
-    # show anything, so the absence has to reach the browser rather than being
-    # papered over with a URL that answers 404.
+    # Where the card gets the still it draws instead of loading the video. A
+    # clip the render cut one for names that file; a clip rendered before
+    # posters existed names the endpoint that cuts it on the first ask, which
+    # then records the file here and is never reached for that clip again. Only
+    # a clip with no video to cut from answers 404, and that clip's clean view
+    # will not play either, so there is no first frame being given up.
     poster_url: str | None = None
     segments: list[ClipSegmentOut] = []
     exports: list[ClipExportOut] = []
@@ -254,7 +267,7 @@ class ClipOut(BaseModel):
             virality_score=clip.virality_score,
             reasoning=clip.reasoning,
             preview_url=clip.preview_url,
-            poster_url=clip.poster_url,
+            poster_url=poster_url_for(clip),
             exports=[ClipExportOut.from_record(e) for e in clip.exports],
         )
 

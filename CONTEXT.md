@@ -112,7 +112,8 @@ The **preview** is the finished clip - body plus music and intro/outro - and is 
 It is a file of its own (`{name}_preview.mp4`) only for a clip that has music or an intro or an outro, because only then is the finished clip a different video from the body; a clip with none of those - which is every clip unless somebody asked for one - *is* its body, and its `preview_url` names the body rather than a copy of it.
 The **poster** (`{name}_poster.jpg`) is one still cut out of the edit base - the picture a clip card shows before anybody presses play.
 It comes off the edit base rather than off the finished clip because a card opens on the clip's clean view, and a still carrying captions or an intro card over a video that plays neither is a picture of a different clip.
-It is the one render that is allowed to be missing: a clip whose poster would not cut is still a clip, and a clip rendered before posters existed has none, so `poster_url` is null in both cases and the card falls back to loading the video for its first frame.
+It is the one render that is allowed to be missing: a clip whose poster would not cut is still a clip.
+A clip rendered before posters existed has none either, and rather than let that card go on loading the whole video for its first frame, `GET /api/clips/{clip_id}/poster` cuts one on the first ask and records it - the same still off the same file, just taken later.
 A re-render replaces all of these.
 
 **A version** - a saved alternative rendering of the same clip, listed in `{name}_versions.json`.

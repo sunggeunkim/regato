@@ -6,6 +6,7 @@ import math
 import re
 import subprocess
 import uuid
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -37,6 +38,7 @@ from app.services.clip_renderer import (
     export_video,
     render_clip,
 )
+from app.services.ffmpeg_utils import write_frame_thumbnail
 from app.services.storage import (
     copy_in_thread,
     delete_in_thread,
@@ -60,6 +62,30 @@ logger = logging.getLogger(__name__)
 # clips opens at the same moment.
 MAX_VERSION_BATCH = 200
 VERSION_BATCH_CONCURRENCY = 8
+
+# How many clip posters may be cut at the same time. Every other fan-out in this
+# app is bounded inside one request; this one is bounded across requests,
+# because the fan-out is the page: a job page of twenty clips rendered before
+# posters existed asks for twenty of them in the same instant, and a poster that
+# has to be cut may first have to fetch a whole clip video back from the store.
+# The ffmpeg call itself is already bounded by the CPU pool's four slots - this
+# bounds the fetching that goes with it.
+POSTER_CUT_CONCURRENCY = 4
+
+# One semaphore per event loop rather than one for the process: an
+# ``asyncio.Semaphore`` binds itself to the first loop that awaits it and raises
+# on any other, and the test suite runs a loop per test. A loop that has gone
+# takes its entry with it.
+_poster_slots_by_loop: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _poster_cut_slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _poster_slots_by_loop.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(POSTER_CUT_CONCURRENCY)
+        _poster_slots_by_loop[loop] = slots
+    return slots
 
 
 # Version metadata helper functions
@@ -2140,6 +2166,96 @@ async def delete_clip_version(
         "active_version": metadata["active_version"],
         "versions_remaining": len(metadata["versions"]),
     }
+
+
+@router.get("/clips/{clip_id}/poster")
+async def get_clip_poster(
+    clip_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """This clip's poster still, cut on the first ask if it was never cut.
+
+    A render cuts a poster for every clip it produces, but every clip rendered
+    before posters existed has none - and a card with no poster has to load the
+    video to draw anything. ``preload="metadata"`` is what a browser does about
+    that, and it is nothing like as cheap as it sounds: Chrome asks for the whole
+    file and reads about 6 MB of a 21 MB clip before hanging up, so twenty cards
+    is 122 MB and twenty video requests *per page view*, for ever.
+
+    So the poster is cut here instead, off the clip's edit base, the same file
+    and the same still a render would have produced - the card opens on the
+    clip's clean view and a poster carrying captions over a video that plays none
+    is a picture of a different clip. The cut happens once: the still is stored
+    beside the clip's other files and recorded on the clip, so the next page
+    names it directly and never reaches this handler again.
+
+    404 means there is no video to cut from - a clip whose edit base is gone, or
+    one made of several ranges that was rendered before the render recorded which
+    file holds it. That clip's clean view cannot be played either, so there is
+    nothing a first frame would have shown.
+    """
+    clip = await get_clip(db, clip_id)
+    if not clip or not await can_access_job(db, clip.job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job_id = clip.job_id
+    clip_name = clip.resolved_artifact_name
+    filename = f"{clip_name}_poster.jpg"
+    key = storage_keys.clip_poster(job_id, clip_name)
+    clips_dir = settings.data_dir / "jobs" / job_id / "clips"
+    poster_path = clips_dir / filename
+    backend = get_storage_backend()
+
+    if not await have_object_in_thread(backend, key, poster_path):
+        async with _poster_cut_slots():
+            # Somebody else may have cut it while this request waited for a slot.
+            if not await have_object_in_thread(backend, key, poster_path):
+                if not await _cut_clip_poster(clip, clips_dir, poster_path, key):
+                    raise HTTPException(status_code=404, detail="No poster for this clip")
+
+    url = f"/api/clips/{job_id}/{filename}"
+    if clip.poster_url != url:
+        # Record it so the next payload names the file and this handler is never
+        # reached for this clip again. The clip is already loaded here, so this
+        # is the write on its own rather than a fetch and a write.
+        clip.poster_url = url
+        await db.commit()
+
+    streamed = await stream_in_thread(backend, key, request.headers.get("range"))
+    if streamed is not None:
+        return streamed
+    if not poster_path.exists():
+        raise HTTPException(status_code=404, detail="No poster for this clip")
+    # Typed from the name, the same answer the store was given at upload, so
+    # both storage modes serve the still as the same thing.
+    return FileResponse(
+        path=poster_path, media_type=media_type_for(filename) or "image/jpeg"
+    )
+
+
+async def _cut_clip_poster(clip, clips_dir: Path, poster_path: Path, key: str) -> bool:
+    """Cut and store one clip's poster, or answer False if it will not cut.
+
+    Best-effort in the same way a render's own poster is: a clip without one
+    still plays, so nothing here is allowed to be an error the caller has to
+    handle. The still comes off the edit base rather than off the finished video
+    for the reason the render gives - see ``clip_renderer.render_clip``.
+    """
+    try:
+        base_path = await _require_edit_base(clip, clips_dir)
+    except HTTPException:
+        return False
+
+    try:
+        await run_in_thread(write_frame_thumbnail, base_path, 0.0, poster_path)
+    except Exception:
+        logger.warning("Could not cut a poster for clip %s", clip.id)
+        return False
+
+    await upload_in_thread(get_storage_backend(), poster_path, key)
+    return True
 
 
 @router.get("/clips/{clip_id}/subtitle")
