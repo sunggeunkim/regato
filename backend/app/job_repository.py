@@ -71,6 +71,32 @@ async def get_job(db: AsyncSession, job_id: str) -> JobRecord | None:
     return result.scalar_one_or_none()
 
 
+# The columns an access decision reads, and nothing else. ``can_read_job`` asks
+# two questions of a job - who owns it, and which project it belongs to - so a
+# handler that fetches a job only to answer "may this person have this file?"
+# needs no more than these. Loading the whole job for that question means the
+# job's scene data (hundreds of kilobytes on a long video) and five more
+# queries pulling every clip, every export, the tags, the project, the prompt
+# version and the creator, all discarded before the response is written.
+_ACCESS_COLUMNS = (JobRecord.id, JobRecord.user_id, JobRecord.project_id)
+
+
+async def get_job_access(db: AsyncSession, job_id: str) -> JobRecord | None:
+    """Load a job as an *access row*: the columns the access decision reads.
+
+    Everything else on the record is left in the database, and no relationship
+    is loaded. That makes this the right fetch for a handler whose only use of
+    the job is ``can_access_job`` - a file download, a thumbnail, an SSE
+    subscription - and the wrong one for anything that reads the job itself:
+    touching a column that is not here costs a second query, and in an async
+    session it raises rather than silently issuing one.
+    """
+    result = await db.execute(
+        select(JobRecord).options(load_only(*_ACCESS_COLUMNS)).where(JobRecord.id == job_id)
+    )
+    return result.scalar_one_or_none()
+
+
 @dataclass(frozen=True)
 class JobListing:
     """One row of a job list: the job, and how many clips it has.

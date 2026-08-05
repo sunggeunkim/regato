@@ -26,7 +26,7 @@ from app.clip_repository import (
     upsert_clip_export,
 )
 from app.db_models import ClipRecord, User
-from app.job_repository import create_job, get_job, update_job
+from app.job_repository import create_job, get_job, get_job_access, update_job
 from app.models import ClipOut, Word
 from app.services import captioner, exporter, merger, subtitle_generator
 from app.services import storage_keys, zip_stream
@@ -234,8 +234,8 @@ async def delete_clips_endpoint(
         clip = await get_clip(db, cid)
         if not clip:
             raise HTTPException(status_code=404, detail=f"Clip not found: {cid}")
-        job = await get_job(db, clip.job_id)
-        if not job or not await can_access_job(db, job, user):
+        job = clip.job
+        if not await can_access_job(db, job, user):
             raise HTTPException(status_code=404, detail=f"Clip not found: {cid}")
         clip_records.append(clip)
 
@@ -312,8 +312,8 @@ async def merge_clips_endpoint(
         clip = await get_clip(db, cid)
         if not clip:
             raise HTTPException(status_code=400, detail=f"Clip not found: {cid}")
-        job = await get_job(db, clip.job_id)
-        if not job or not await can_access_job(db, job, user):
+        job = clip.job
+        if not await can_access_job(db, job, user):
             raise HTTPException(status_code=400, detail=f"Clip not found: {cid}")
         clip_records.append(clip)
 
@@ -493,8 +493,8 @@ async def update_clip_endpoint(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     allowed_fields = {"title", "description"}
@@ -657,8 +657,8 @@ async def trim_clip_endpoint(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     segments_raw = body.get("segments")
@@ -896,8 +896,8 @@ async def get_clip_transcript(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     clip_words = _words_only(await _load_clip_transcript_segment_words(job.id, clip))
@@ -918,8 +918,8 @@ async def edit_clip_transcript(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     words = body.get("words", [])
@@ -1011,8 +1011,8 @@ async def re_caption_clip(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
@@ -1077,8 +1077,8 @@ async def re_export_clip(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     platforms = body.get("platforms", [])
@@ -1099,8 +1099,8 @@ async def suggest_caption(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     platform = body.get("platform", "instagram")
@@ -1339,7 +1339,7 @@ async def get_source_video(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -1367,7 +1367,7 @@ async def get_frame(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -1425,8 +1425,8 @@ async def get_clip_caption_style(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     # Check for clip-specific style
@@ -1466,8 +1466,8 @@ async def save_clip_caption_style(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     caption_style = body.get("caption_style")
@@ -1511,8 +1511,8 @@ async def generate_captioned_edit(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     # Get parameters from request body
@@ -1665,8 +1665,8 @@ async def list_clip_versions(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
@@ -1807,8 +1807,8 @@ async def set_active_version(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     version_name = body.get("version_name")
@@ -1912,8 +1912,8 @@ async def get_clip_version_data(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
@@ -1980,8 +1980,8 @@ async def delete_clip_version(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     job_id = clip.job_id
@@ -2036,8 +2036,8 @@ async def download_clip_subtitle(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
-    if not job or not await can_access_job(db, job, user):
+    job = clip.job
+    if not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
     # Validate format
@@ -2086,7 +2086,7 @@ async def download_clip(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 

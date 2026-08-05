@@ -16,7 +16,7 @@ from app.database import get_db, get_session_maker
 from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.clip_repository import clear_clips
-from app.job_repository import create_job, get_job, list_user_jobs, update_job
+from app.job_repository import create_job, get_job, get_job_access, list_user_jobs, update_job
 from app.models import JobOut, JobSummaryOut
 from app.services.pipeline import (
     claim_pipeline,
@@ -859,7 +859,7 @@ async def job_events(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -887,7 +887,7 @@ async def get_transcript(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -910,7 +910,7 @@ async def update_transcript(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -986,7 +986,7 @@ async def get_scene_thumbnail(
     user: User = Depends(require_approved),
 ):
     """Serve one scene's thumbnail, from the object store or off local disk."""
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     if index < 0:
@@ -1012,7 +1012,7 @@ async def detect_scenes_endpoint(
     user: User = Depends(require_approved),
 ):
     """Run scene detection on a job's source video."""
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -1110,7 +1110,7 @@ async def translate_job(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 

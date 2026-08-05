@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import require_approved
 from app.database import get_db
 from app.db_models import Tag, User
-from app.job_repository import add_tag_to_job, get_job, remove_tag_from_job
+from app.job_repository import add_tag_to_job, get_job_access, remove_tag_from_job
 
 router = APIRouter(tags=["tags"])
 
@@ -98,7 +98,7 @@ async def assign_tag_to_job(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -119,7 +119,7 @@ async def unassign_tag_from_job(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail="Job not found")
 

@@ -21,6 +21,14 @@ _SORT_COLUMNS = {
 
 
 async def get_clip(db: AsyncSession, clip_id: str) -> ClipRecord | None:
+    """One clip with its exports and the job it belongs to.
+
+    The job comes along because every caller needs it: a clip is only readable
+    if its job is, and ``can_access_job`` asks the job who owns it. Handlers
+    check access against ``clip.job`` rather than fetching the job again -
+    ``job_repository.get_job`` would answer with the whole job graph, every
+    other clip of that job included, to decide one clip's visibility.
+    """
     result = await db.execute(
         select(ClipRecord)
         .options(selectinload(ClipRecord.exports), selectinload(ClipRecord.job))
