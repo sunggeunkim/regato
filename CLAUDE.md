@@ -61,7 +61,15 @@ FastAPI application. All commands run from `backend/` directory.
 **Core modules:**
 - `main.py` — App entrypoint, CORS, SessionMiddleware, router registration, startup schema migration, and `fail_stranded_jobs`, which marks every job still in a live status as failed on startup (nothing can be running when the process has just booted, so those are leftovers from a run the previous process took down with it)
 - `config.py` — `pydantic-settings` loading from `.env` (singleton `settings`)
-- `database.py` — Async SQLAlchemy engine, `AsyncSessionLocal`, `Base`, `get_db` dependency, and `get_session_maker` (the session factory as a dependency, for background tasks that outlive the request)
+- `database.py` — Async SQLAlchemy engine, `AsyncSessionLocal`, `Base`, `get_db` dependency, and `get_session_maker` (the session factory as a dependency, for background tasks that outlive the request).
+It also owns how many database connections this process keeps, as `pool_options`.
+A page of this app is not one request, it is a fan-out: a job page draws a card per clip and every card fetches its own poster, so twenty authenticated requests arrive in the same instant and each needs a connection for the length of its session lookup.
+SQLAlchemy's pool holds five by default, and a request that finds it empty opens a connection of its own - an *overflow* connection, which is closed again the moment it is handed back, so the next page view opens it all over again.
+That handshake is 30.7 ms against the 0.75 ms access check the request came to make.
+Measured end to end through the app against PostgreSQL 16, one job page's twenty concurrent clip-file requests took 342.5 ms with the default five and 59.1 ms with a pool wide enough to hold them, and twelve such page views opened 134 new connections against 19 - the 19 being the pool filling once.
+So the number to pick is the width of the fan-out (`PAGE_FANOUT`, and `DB_POOL_SIZE` defaults to it), not the average number of requests in flight; `DB_MAX_OVERFLOW` is headroom above that rather than the thing doing the work, and the pipeline draws on the same pool for its own hundred-odd writes per run.
+SQLite takes neither option and raises if handed one, so it gets none - which matters because the test suite runs on it.
+`backend/tests/test_db_pool.py` pins the width covering the fan-out, a Postgres engine really being built that wide, the five it replaces being narrower than a page, SQLite being left alone, and the app's own engine coming out of the same rule
 - `db_models.py` — All ORM models: `Tenant`, `TenantMembership`, `User`, `Session`, `Project`, `JobRecord`, `ClipRecord`, `TranscriptRecord`, `Tag`, and more.
 It also owns the rule that every foreign-key column is indexed, as `index_foreign_keys`, applied to the metadata once at the bottom of the module.
 PostgreSQL indexes a primary key and a unique constraint and nothing else - a foreign key gets none - and this schema had exactly one index on it, on `jobs.source_key`.
@@ -161,6 +169,7 @@ Configured via `.env` file in `backend/` directory (see `.env.example` at projec
 - `DATA_DIR` (`./data`), `UPLOAD_MAX_SIZE_MB` (`2048`)
 - `HOST` (`0.0.0.0`), `PORT` (`8000`)
 - `SESSION_MAX_AGE_DAYS` (`7`)
+- `DB_POOL_SIZE` (`20`), `DB_MAX_OVERFLOW` (`10`) — connections kept open, and burst headroom above that; ignored on SQLite
 - `STORAGE_BACKEND` (`local` or `s3`), `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT_URL` (required for any non-AWS S3 backend, e.g., Garage or R2)
 - `TTS_PROVIDER` (`openai`)
 - `FFMPEG_HWACCEL` (`auto`) — `none` forces libx264, `cuda` forces h264_nvenc, `auto` detects NVENC at startup
