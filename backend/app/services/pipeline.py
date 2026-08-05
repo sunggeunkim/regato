@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from app.models import ClipSuggestion, StorySuggestion, Transcript
 from app.services import json_io
+from app.worker import run_remote_in_thread as _run_remote_in_thread
 from app.services.pipeline_runner import (
     JobCancelledError,
     ProgressReporter,
@@ -188,6 +189,13 @@ class PipelineDeps:
     # part of the identity.
     transcription_runtime: Callable[[], tuple[str, str]] = _configured_runtime
 
+    # The other thread pool, for the calls that spend their time waiting on
+    # somebody else's machine rather than on this one's cores: the download and
+    # the three analyses. Defaulted rather than required because a fake for it
+    # is a fake for a pool, not for a stage - a test that wants to see the
+    # download or the analysis fakes its downloader or its analyzer.
+    run_remote_in_thread: Callable[..., Awaitable[Any]] = _run_remote_in_thread
+
 
 def default_deps() -> PipelineDeps:
     from app.config import settings
@@ -205,7 +213,11 @@ def default_deps() -> PipelineDeps:
     from app.services import overlay as overlay_service
     from app.services import transcriber as transcriber_service
     from app.services.storage import get_storage_backend
-    from app.worker import run_in_thread, run_transcription_in_thread
+    from app.worker import (
+        run_in_thread,
+        run_remote_in_thread,
+        run_transcription_in_thread,
+    )
 
     return PipelineDeps(
         downloader=downloader,
@@ -218,6 +230,7 @@ def default_deps() -> PipelineDeps:
         exporter=exporter,
         merger=merger,
         run_in_thread=run_in_thread,
+        run_remote_in_thread=run_remote_in_thread,
         run_transcription_in_thread=run_transcription_in_thread,
         storage_backend_factory=get_storage_backend,
         session_maker=AsyncSessionLocal,
@@ -544,7 +557,7 @@ class DownloadStage:
                 await reporter.progress(
                     step="download", percent=0, message="Downloading video..."
                 )
-                _, video_title, file_size_bytes = await ctx.deps.run_in_thread(
+                _, video_title, file_size_bytes = await ctx.deps.run_remote_in_thread(
                     ctx.deps.downloader.download_video,
                     ctx.source,
                     ctx.video_path,
@@ -891,7 +904,7 @@ class AnalyzeStage:
             },
         )
         await reporter.set_status("analyzing")
-        suggestions = await ctx.deps.run_in_thread(
+        suggestions = await ctx.deps.run_remote_in_thread(
             ctx.deps.analyzer.analyze_scenes,
             scenes,
             ctx.transcript,
@@ -921,7 +934,7 @@ class AnalyzeStage:
             "progress",
             {"step": "analyze", "percent": 40, "message": "AI analyzing transcript for story arcs..."},
         )
-        stories = await ctx.deps.run_in_thread(
+        stories = await ctx.deps.run_remote_in_thread(
             ctx.deps.analyzer.analyze_story,
             ctx.transcript,
             ctx.custom_system_prompt,
@@ -943,7 +956,7 @@ class AnalyzeStage:
             "progress",
             {"step": "analyze", "percent": 40, "message": "AI analyzing transcript for best clips..."},
         )
-        suggestions = await ctx.deps.run_in_thread(
+        suggestions = await ctx.deps.run_remote_in_thread(
             ctx.deps.analyzer.analyze_transcript,
             ctx.transcript,
             ctx.custom_system_prompt,

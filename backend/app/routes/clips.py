@@ -1125,9 +1125,11 @@ async def suggest_caption(
     platform = body.get("platform", "instagram")
 
     from app.services.caption_generator import generate_social_caption
-    from app.worker import run_in_thread
+    from app.worker import run_remote_in_thread
 
-    caption = await run_in_thread(generate_social_caption, clip.title, clip.description, platform)
+    caption = await run_remote_in_thread(
+        generate_social_caption, clip.title, clip.description, platform
+    )
     return {"caption": caption, "platform": platform}
 
 

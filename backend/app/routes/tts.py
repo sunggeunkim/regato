@@ -27,7 +27,7 @@ async def generate_tts(
         raise HTTPException(status_code=400, detail="text must not be empty")
 
     from app.services.tts import AVAILABLE_VOICES, generate_speech
-    from app.worker import run_in_thread
+    from app.worker import run_remote_in_thread
 
     valid_ids = {v["id"] for v in AVAILABLE_VOICES}
     if body.voice_id not in valid_ids:
@@ -42,8 +42,9 @@ async def generate_tts(
     file_id = str(uuid.uuid4())
     output_path = output_dir / f"{file_id}.mp3"
 
-    # Run synchronous TTS in thread pool to avoid blocking event loop
-    result_path = await run_in_thread(
+    # Synthesis happens at OpenAI, so it waits rather than works: the remote
+    # pool, not the four slots ffmpeg and Whisper share.
+    result_path = await run_remote_in_thread(
         generate_speech, body.text, body.voice_id, output_path
     )
 

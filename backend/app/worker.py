@@ -43,6 +43,33 @@ async def run_in_thread(func, *args):
     return await loop.run_in_executor(_executor, func, *args)
 
 
+async def run_remote_in_thread(func, *args):
+    """Run a blocking call that spends its time waiting on somebody else's machine.
+
+    Two different things get handed to a thread here and they want different
+    pools. ``run_in_thread`` is for work this machine does - ffmpeg, scene
+    detection, Whisper - and its four slots are the machine's own capacity, so
+    a fifth piece of work queues on purpose. This one is for a call that does no
+    work at all while it runs: an OpenAI request, a yt-dlp download, a TTS
+    synthesis. Those finish when the far end answers, and how many are in flight
+    has nothing to do with how many cores are free.
+
+    Parked in the four-slot pool they read as busy anyway, and enough of them
+    stall every other job's encoding: with four calls in flight - a 20 s
+    stand-in for an analysis of an hour of transcript - an unrelated render
+    waited 19.80 s for a slot against 0.00 s here. Four is the size of the
+    pool, so a batch of four jobs analysing was the whole of it.
+    That is the same argument the GPU lock above makes for waiting as a
+    coroutine rather than on a thread, and the same argument
+    ``storage.upload_in_thread`` makes for keeping a network transfer out of
+    this pool.
+
+    ``asyncio.to_thread``'s pool grows to meet demand, which is what a wait
+    wants.
+    """
+    return await asyncio.to_thread(func, *args)
+
+
 async def run_transcription_in_thread(
     func, *args, check_cancelled=None, on_queued=None, on_started=None
 ):

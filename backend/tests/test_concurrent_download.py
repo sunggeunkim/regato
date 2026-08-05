@@ -56,9 +56,16 @@ class CountingDownloader:
         self.seconds = seconds
         self.fail_first = fail_first
         self.calls: list[str] = []
+        # Which job made each call, in order. Which of two runs started at the
+        # same instant reaches the download first is a race - both are waiting
+        # on their own database round trips to get there - so a test about what
+        # happens to the *second* one has to read the order rather than assume
+        # it.
+        self.jobs: list[str] = []
 
     def download_video(self, url: str, output_path: Path, job_id: str):
         self.calls.append(url)
+        self.jobs.append(job_id)
         nth = len(self.calls)
         time.sleep(self.seconds)
         if self.fail_first and nth == 1:
@@ -266,10 +273,11 @@ async def test_a_failed_download_releases_the_waiter_to_fetch_for_itself(
     )
 
     assert len(downloader.calls) == 2
-    assert (await _finished(runs_db, "job-a")).status == "failed"
-    rescued = await _finished(runs_db, "job-b")
+    first, second = downloader.jobs
+    assert (await _finished(runs_db, first)).status == "failed"
+    rescued = await _finished(runs_db, second)
     assert rescued.status == "complete", f"pipeline failed: {rescued.error}"
-    assert (tmp_path / "jobs" / "job-b" / "source.mp4").read_bytes() == b"video-bytes-2"
+    assert (tmp_path / "jobs" / second / "source.mp4").read_bytes() == b"video-bytes-2"
 
 
 @pytest.mark.asyncio

@@ -1134,9 +1134,9 @@ async def video_preview(
         raise HTTPException(status_code=400, detail=str(e))
 
     from app.services.downloader import get_video_metadata
-    from app.worker import run_in_thread
+    from app.worker import run_remote_in_thread
     try:
-        metadata = await run_in_thread(get_video_metadata, url)
+        metadata = await run_remote_in_thread(get_video_metadata, url)
         return metadata
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1161,12 +1161,14 @@ async def translate_job(
 
     from app.models import Transcript
     from app.services.translator import translate_transcript
-    from app.worker import run_in_thread
+    from app.worker import run_remote_in_thread
 
     transcript = await json_io.read_model(transcript_path, Transcript)
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not available")
-    translated = await run_in_thread(translate_transcript, transcript, target_language)
+    translated = await run_remote_in_thread(
+        translate_transcript, transcript, target_language
+    )
 
     # Save translated transcript
     translated_path = settings.data_dir / "jobs" / job_id / f"transcript_{target_language.lower()}.json"
