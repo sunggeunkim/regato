@@ -108,8 +108,9 @@ See `docs/adr/0005-a-source-key-names-the-video-behind-a-job.md` and
 **The clip's own renders** - the three files a render of a clip writes, under the clip's artifact name and nothing else.
 The **edit base** (`{name}_cropped.mp4`) is the whole clip with no captions and no decoration, and is what every later re-encode starts from.
 The **body** (`{name}_captioned.mp4`) is that with captions burned in and nothing else, and is what a compilation stitches.
-The **preview** (`{name}_preview.mp4`) is the finished clip - body plus music and intro/outro - and is what `preview_url` points at.
-A re-render replaces all three.
+The **preview** is the finished clip - body plus music and intro/outro - and is what `preview_url` points at.
+It is a file of its own (`{name}_preview.mp4`) only for a clip that has music or an intro or an outro, because only then is the finished clip a different video from the body; a clip with none of those - which is every clip unless somebody asked for one - *is* its body, and its `preview_url` names the body rather than a copy of it.
+A re-render replaces all of these.
 
 **A version** - a saved alternative rendering of the same clip, listed in `{name}_versions.json`.
 Everything a version writes carries that version's name, so a version's files are its own and go when it goes.

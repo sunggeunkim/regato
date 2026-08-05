@@ -50,6 +50,13 @@ class _FakeFfmpeg:
         self.calls.append(("mix", video_path, audio_track_path, output_path, volume))
         return self._touch(output_path)
 
+    def apply_overlays(
+        self, video_path, output_path, intro_path, intro_media, intro_dur,
+        outro_path, outro_media, outro_dur,
+    ):
+        self.calls.append(("overlay", video_path, output_path, intro_path, outro_path))
+        return self._touch(output_path)
+
 
 class _FakeStorage:
     def __init__(self):
@@ -316,11 +323,81 @@ async def test_the_preview_object_carries_the_mixed_video(tmp_path):
         "jobs/job1/clips/clip_001_preview.mp4",
     ) in storage.uploads
     assert (tmp_path / "clip_001_preview.mp4").read_bytes() == b"svc"
+    assert result.preview_url == "/api/clips/job1/clip_001_preview.mp4"
     # And the clip's body, which a compilation stitches, stays undecorated.
     assert (
         "clip_001_captioned.mp4",
         "jobs/job1/clips/clip_001_captioned.mp4",
     ) in storage.uploads
+
+
+@pytest.mark.asyncio
+async def test_an_intro_gives_the_clip_a_preview_of_its_own(tmp_path):
+    """The other decoration: a clip carrying an intro card is not its body, so
+    the preview is still a file the render writes and uploads."""
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+    intro = SimpleNamespace(
+        project_id="proj1", filename="intro.mp4", media_type="video", duration=2.0
+    )
+    intro_path = tmp_path / "projects" / "proj1" / "overlays" / "intro.mp4"
+    intro_path.parent.mkdir(parents=True, exist_ok=True)
+    intro_path.write_bytes(b"intro")
+
+    result = await render_clip(
+        _deps(svc, storage, session_maker=_FakeSessionMaker(intro), data_dir=tmp_path),
+        _request(tmp_path, overlay_config={"intro_overlay_id": "ov-1"}),
+    )
+
+    assert result.final_video.name == "clip_001_overlaid.mp4"
+    assert result.preview_url == "/api/clips/job1/clip_001_preview.mp4"
+    assert (
+        "clip_001_preview.mp4",
+        "jobs/job1/clips/clip_001_preview.mp4",
+    ) in storage.uploads
+
+
+@pytest.mark.asyncio
+async def test_a_clip_with_nothing_to_decorate_previews_its_body(tmp_path):
+    """No music and no intro means the finished clip is the body, so a preview
+    file would be the same video written to disk a second time and uploaded a
+    second time - per clip, for bytes nothing can tell apart from the ones
+    beside them. The record names the body instead."""
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+
+    result = await render_clip(_deps(svc, storage), _request(tmp_path))
+
+    assert result.preview_url == "/api/clips/job1/clip_001_captioned.mp4"
+    assert not (tmp_path / "clip_001_preview.mp4").exists()
+    assert not any("preview" in k for _, k in storage.uploads)
+    # The whole render: the edit base, the body and one export per platform.
+    assert [k for _, k in storage.uploads] == [
+        "jobs/job1/clips/clip_001_cropped.mp4",
+        "jobs/job1/clips/clip_001_captioned.mp4",
+        "jobs/job1/clips/clip_001_instagram.mp4",
+        "jobs/job1/clips/clip_001_tiktok.mp4",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_multi_segment_clip_with_nothing_to_decorate_previews_its_body(tmp_path):
+    """Same rule where the finished video is a stitch rather than one segment:
+    the body already holds it, so nothing is copied to a preview name."""
+    svc = _FakeFfmpeg("svc")
+    storage = _FakeStorage()
+
+    result = await render_clip(
+        _deps(svc, storage),
+        _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)], transition="crossfade"),
+    )
+
+    assert result.final_video.name == "clip_001_merged.mp4"
+    assert result.preview_url == "/api/clips/job1/clip_001_captioned.mp4"
+    assert not (tmp_path / "clip_001_preview.mp4").exists()
+    assert not any("preview" in k for _, k in storage.uploads)
+    # And the body is the stitched video, which is what that URL now serves.
+    assert (tmp_path / "clip_001_captioned.mp4").exists()
 
 
 @pytest.mark.asyncio

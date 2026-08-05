@@ -56,7 +56,7 @@ def _stop_patches(patchers):
         p.stop()
 
 
-async def _setup_clip(db, *, job_id, clip_id, segments=None):
+async def _setup_clip(db, *, job_id, clip_id, segments=None, preview_url=None):
     from app.config import settings
 
     db.add(Project(id=f"{job_id}-proj", user_id="user-1", name="Trim Test"))
@@ -71,7 +71,7 @@ async def _setup_clip(db, *, job_id, clip_id, segments=None):
         title="Test Clip", start_time=10.0, end_time=40.0, duration=30.0,
         virality_score=7,
         segments=json.dumps(segments) if segments else None,
-        preview_url=f"/api/clips/{job_id}/clip_001_captioned.mp4",
+        preview_url=preview_url or f"/api/clips/{job_id}/clip_001_captioned.mp4",
     ))
     await db.flush()
     await db.commit()
@@ -118,8 +118,17 @@ async def test_trimming_to_several_segments_keeps_only_those_ranges(user_client,
 async def test_a_trimmed_clip_previews_the_video_its_re_render_wrote(user_client, db):
     """A re-render writes the clip's preview under the render's own name, so the
     record has to be updated to it. Leaving the old name behind is the trap ADR
-    0004 describes: a record naming a file this render never wrote."""
-    await _setup_clip(db, job_id="ts-job-prev", clip_id="ts-clip-prev")
+    0004 describes: a record naming a file this render never wrote.
+
+    The clip starts out pointing at a `_preview.mp4`, the file a render with
+    music or an intro writes. A trim re-renders with neither, so the finished
+    clip is its own body and that is the file the record must name."""
+    await _setup_clip(
+        db,
+        job_id="ts-job-prev",
+        clip_id="ts-clip-prev",
+        preview_url="/api/clips/ts-job-prev/clip_001_preview.mp4",
+    )
 
     patchers = _apply_patches()
     try:
@@ -132,7 +141,7 @@ async def test_a_trimmed_clip_previews_the_video_its_re_render_wrote(user_client
         _stop_patches(patchers)
 
     clip = await _clip_json(user_client, "ts-job-prev")
-    assert clip["preview_url"] == "/api/clips/ts-job-prev/clip_001_preview.mp4"
+    assert clip["preview_url"] == "/api/clips/ts-job-prev/clip_001_captioned.mp4"
 
 
 @pytest.mark.asyncio

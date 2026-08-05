@@ -83,6 +83,9 @@ class RenderRequest:
 class RenderResult:
     final_video: Path
     exports: list[dict]
+    # What a viewer plays. It names the clip's own preview file when the render
+    # decorated the clip, and the clip's body when it did not - the two hold the
+    # same video in that case, and a second copy of it is worth nothing.
     preview_url: str
     # The clip's whole video, cropped and without captions - the file a later
     # edit (a captioned version) is burned from. Written for every segment shape,
@@ -310,6 +313,11 @@ async def render_clip(
         storage_keys.clip_captioned(request.job_id, request.name),
     )
 
+    # Whether anything below has changed the video since the body was written.
+    # A clip with no music and no intro/outro is finished the moment its body
+    # is, and then the preview below is that same video under a second name.
+    decorated = False
+
     # Step C: optional background-music mix
     if request.audio_config and request.audio_config.get("audio_track_id"):
         audio_track_path = await _resolve_audio_track(deps, request.audio_config["audio_track_id"])
@@ -326,6 +334,7 @@ async def render_clip(
                 request.audio_config.get("fade_out_seconds", 1.0),
             )
             final_video = mixed_path
+            decorated = True
 
     # Step D: optional intro/outro overlays
     if request.overlay_config:
@@ -354,6 +363,7 @@ async def render_clip(
                 outro_dur,
             )
             final_video = overlaid_path
+            decorated = True
 
     # The preview: the finished clip, taken here at the end because the music mix
     # and the intro/outro overlays each replace the final video. The preview is
@@ -361,19 +371,30 @@ async def render_clip(
     # will get - a preview missing the track someone just added reads as a failed
     # mix rather than as a preview that stops short.
     #
-    # It gets a name of its own rather than sharing the body's. The two were one
-    # file while they were the same video, and the moment the preview started
-    # meaning "finished clip" they stopped being: a compilation reading the body
-    # would have picked up a per-clip intro card. The object store gets the
-    # preview under its own key; local mode has no upload step, so the local file
+    # A decorated clip gets a file of its own for that, because the body must
+    # stay undecorated: a compilation stitches bodies, and stitching decorated
+    # ones would play the intro card once per clip. The object store gets that
+    # file under its own key; local mode has no upload step, so the local file
     # has to be sitting at that name too or the preview serves nothing at all.
-    preview_path = request.clips_dir / f"{request.name}_preview.mp4"
-    await copy_in_thread(final_video, preview_path)
-    await upload_in_thread(
-        deps.storage_backend_factory(),
-        preview_path,
-        storage_keys.clip_preview(request.job_id, request.name),
-    )
+    #
+    # A clip that neither mixes music nor carries an intro or outro - which is
+    # every clip a job renders unless somebody asked for one - is finished the
+    # moment its body is, and there the two files hold the same bytes. Writing
+    # the second is a whole-video copy on disk and a whole-video upload to the
+    # store, per clip, for a file nothing can tell apart from the one beside it,
+    # so the preview simply names the body instead. That is already the name the
+    # UI falls back to for a clip rendered before the preview had a file at all.
+    if decorated:
+        preview_path = request.clips_dir / f"{request.name}_preview.mp4"
+        await copy_in_thread(final_video, preview_path)
+        await upload_in_thread(
+            deps.storage_backend_factory(),
+            preview_path,
+            storage_keys.clip_preview(request.job_id, request.name),
+        )
+        preview_name = preview_path.name
+    else:
+        preview_name = body_path.name
 
     # Step E: export per platform (shared tail)
     exports = await export_video(
@@ -387,7 +408,7 @@ async def render_clip(
         on_step=step,
     )
 
-    preview_url = f"/api/clips/{request.job_id}/{request.name}_preview.mp4"
+    preview_url = f"/api/clips/{request.job_id}/{preview_name}"
     return RenderResult(
         final_video=final_video,
         exports=exports,
