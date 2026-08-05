@@ -10,7 +10,12 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import User, Watermark
 from app.services import storage_keys
-from app.services.storage import delete_in_thread, get_storage_backend, upload_in_thread
+from app.services.storage import (
+    delete_in_thread,
+    get_storage_backend,
+    stream_in_thread,
+    upload_in_thread,
+)
 from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
@@ -183,7 +188,9 @@ async def preview_watermark(
         raise HTTPException(status_code=404, detail="Watermark not found")
 
     watermark_key = storage_keys.project_watermark(watermark.project_id, watermark.filename)
-    streamed = get_storage_backend().stream(watermark_key, request.headers.get("range"))
+    streamed = await stream_in_thread(
+        get_storage_backend(), watermark_key, request.headers.get("range")
+    )
     if streamed is not None:
         return streamed
 

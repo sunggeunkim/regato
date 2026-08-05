@@ -39,6 +39,7 @@ from app.services.storage import (
     download_in_thread,
     get_storage_backend,
     rmtree_in_thread,
+    stream_in_thread,
     upload_in_thread,
 )
 from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
@@ -1029,8 +1030,10 @@ async def get_scene_thumbnail(
     if index < 0:
         raise HTTPException(status_code=400, detail="index must be non-negative")
 
-    streamed = get_storage_backend().stream(
-        storage_keys.job_scene_thumb(job_id, index), request.headers.get("range")
+    streamed = await stream_in_thread(
+        get_storage_backend(),
+        storage_keys.job_scene_thumb(job_id, index),
+        request.headers.get("range"),
     )
     if streamed is not None:
         return streamed

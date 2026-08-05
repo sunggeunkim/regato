@@ -44,6 +44,7 @@ from app.services.storage import (
     delete_prefixes_in_thread,
     download_in_thread,
     get_storage_backend,
+    stream_in_thread,
     unlink_prefixed_in_thread,
     upload_in_thread,
 )
@@ -1361,7 +1362,9 @@ async def get_source_video(
         raise HTTPException(status_code=404, detail="Job not found")
 
     source_key = storage_keys.job_source(job_id)
-    streamed = get_storage_backend().stream(source_key, request.headers.get("range"))
+    streamed = await stream_in_thread(
+        get_storage_backend(), source_key, request.headers.get("range")
+    )
     if streamed is not None:
         return streamed
 
@@ -2116,7 +2119,9 @@ async def download_clip(
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     clip_key = storage_keys.clip_export(job_id, filename)
-    streamed = get_storage_backend().stream(clip_key, request.headers.get("range"))
+    streamed = await stream_in_thread(
+        get_storage_backend(), clip_key, request.headers.get("range")
+    )
     if streamed is not None:
         return streamed
 

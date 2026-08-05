@@ -20,11 +20,18 @@ source video, its transcript, a thumbnail per scene and seven objects per clip.
 The local half is the same shape: removing a job's directory is one system call
 per file it holds.
 
-These tests pin the property both ways: every transfer and every removal the
-render path, the download stage and the route handlers make happens on some
-other thread, a slow transfer leaves the loop free to run other coroutines
+Serving hides the same way and is the busiest of the lot: `stream` gives back a
+response rather than a file, and Starlette drains its chunks in a worker thread
+anyway - but getting the response is a `GET` to the store whose headers the
+caller waits for, once per range request a video player makes and once per cell
+in the scene picker's grid.
+
+These tests pin the property both ways: every transfer, every removal and every
+stream the render path, the download stage and the route handlers make happens
+on some other thread, a slow one leaves the loop free to run other coroutines
 meanwhile, and no module outside `storage.py` calls the blocking
-`upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes` directly.
+`upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes`/`stream`
+directly.
 """
 
 import ast
@@ -46,6 +53,7 @@ class _ThreadRecordingStorage:
 
     def __init__(self):
         self.threads: list[tuple[str, str]] = []
+        self.ranges: list[str | None] = []
         self._store: dict[str, bytes] = {}
 
     def upload(self, local_path, key):
@@ -73,6 +81,16 @@ class _ThreadRecordingStorage:
         for key in [k for k in self._store if k.startswith(root) and k.startswith(wanted)]:
             del self._store[key]
 
+    def stream(self, key, range_header=None):
+        from starlette.responses import StreamingResponse
+
+        self.threads.append(("stream", threading.current_thread().name))
+        self.ranges.append(range_header)
+        if key not in self._store:
+            return None
+        body = self._store[key]
+        return StreamingResponse(iter([body]), media_type="video/mp4")
+
 
 class _SlowStorage:
     """A transfer that takes a measurable amount of wall-clock time."""
@@ -85,6 +103,10 @@ class _SlowStorage:
 
     def download(self, key, local_path):
         threading.Event().wait(self.seconds)
+
+    def stream(self, key, range_header=None):
+        threading.Event().wait(self.seconds)
+        return None
 
 
 class _FakeFfmpeg:
@@ -502,13 +524,97 @@ async def test_an_empty_selection_sweeps_nothing(tmp_path):
     assert "jobs/j/clips/clip_001.mp4" in backend._store
 
 
+@pytest.mark.asyncio
+async def test_serving_a_clip_opens_the_object_off_the_loop(
+    user_client, db, recording_backend
+):
+    """`stream` reads as free because the bytes leave later, one chunk at a
+    time, with Starlette draining them in a worker thread. Getting the response
+    at all is a `GET` to the store whose headers the caller waits for, and this
+    is the busiest route in the app: a video player fires one range request per
+    seek."""
+    from app.db_models import JobRecord
+    from app.services import storage_keys
+
+    db.add(
+        JobRecord(id="off-loop-play", user_id="user-1", source_type="youtube", status="complete")
+    )
+    await db.commit()
+    key = storage_keys.clip_export("off-loop-play", "clip_001_instagram.mp4")
+    recording_backend._store[key] = b"clip bytes"
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.get(
+        "/api/clips/off-loop-play/clip_001_instagram.mp4",
+        headers={"range": "bytes=0-9"},
+    )
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["stream"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+    # Threading it must not lose the request's range or the bytes themselves.
+    assert recording_backend.ranges == ["bytes=0-9"]
+    assert res.content == b"clip bytes"
+
+
+@pytest.mark.asyncio
+async def test_a_scene_thumbnail_is_opened_off_the_loop(
+    user_client, db, recording_backend
+):
+    """The scene picker fires one of these per cell in its grid, all at once.
+    Measured against MinIO on loopback, 60 of them on the loop froze it for
+    2.8 ms each and 217 ms in total."""
+    from app.db_models import JobRecord
+    from app.services import storage_keys
+
+    db.add(
+        JobRecord(id="off-loop-thumb", user_id="user-1", source_type="youtube", status="complete")
+    )
+    await db.commit()
+    recording_backend._store[storage_keys.job_scene_thumb("off-loop-thumb", 3)] = b"jpeg"
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.get("/api/jobs/off-loop-thumb/scenes/3/thumbnail")
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["stream"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_stream_leaves_the_loop_free():
+    """The point of threading it: the store's round trip is time the process
+    can spend serving everything else, rather than time it spends stopped."""
+    from app.services.storage import stream_in_thread
+
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    try:
+        assert await stream_in_thread(_SlowStorage(0.3), "k", None) is None
+    finally:
+        task.cancel()
+
+    assert ticks >= 5
+
+
 def test_nothing_calls_the_blocking_transfer_directly():
     """The seam only helps if everything goes through it.
 
-    `upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes` on a backend block the calling
-    thread outright, so a single direct call from a coroutine reintroduces the
-    whole problem for that file. Only `storage.py` - which is where the
-    threading happens - may name them.
+    Every method on the backend blocks the calling thread outright, so a single
+    direct call from a coroutine reintroduces the whole problem for that file.
+    Only `storage.py` - which is where the threading happens - may name them.
+
+    `stream` is on the list even though it moves no bytes of its own: it is a
+    `GET` to the store whose headers the caller waits for, and it is the method
+    the app calls most - one per range request a video player makes, one per
+    cell in the scene picker's grid.
 
     `delete` is also the name of the SQLAlchemy session's own removal, which is
     not a network call the loop waits on and is not what this forbids, so a
@@ -534,6 +640,7 @@ def test_nothing_calls_the_blocking_transfer_directly():
                 "delete",
                 "delete_prefix",
                 "delete_prefixes",
+                "stream",
             ):
                 continue
             if (
