@@ -279,6 +279,52 @@ async def test_both_clip_payloads_name_a_poster_for_a_clip_that_has_none(
 
 
 @pytest.mark.asyncio
+async def test_both_clip_payloads_name_the_clip_s_own_clean_render(
+    user_client, db, recording_store, cutter
+):
+    """A card decides whether the poster stands in for what it is about to play
+    by comparing that video against this name, so it has to reach the browser
+    both ways too. It is also the name the card used to guess from the clip's
+    index, which is wrong for a clip that was split."""
+    job_id, clip_id = await _clip_without_a_poster(
+        db, "cleanname", edit_base="clip_002_a_cropped.mp4"
+    )
+    _seed_render(recording_store, job_id)
+
+    page = await user_client.get(f"/api/jobs/{job_id}")
+    assert page.status_code == 200, page.text
+    assert page.json()["clips"][0]["clean_url"] == (
+        f"/api/clips/{job_id}/clip_002_a_cropped.mp4"
+    )
+
+    library = await user_client.get("/api/clip-library")
+    assert library.status_code == 200, library.text
+    mine = [c for c in library.json()["clips"] if c["id"] == clip_id]
+    assert mine and mine[0]["clean_url"] == f"/api/clips/{job_id}/clip_002_a_cropped.mp4"
+
+
+@pytest.mark.asyncio
+async def test_a_clip_with_no_knowable_clean_render_names_none(
+    user_client, db, recording_store, cutter
+):
+    """The clip whose clean view cannot be named is the same clip whose poster
+    cannot be cut - a multi-segment clip from before the render recorded which
+    file holds its whole video. Naming a leftover would play a video of a
+    different shape."""
+    job_id, clip_id = await _clip_without_a_poster(
+        db,
+        "noclean",
+        edit_base=None,
+        segments=[{"start": 0.0, "end": 4.0}, {"start": 6.0, "end": 10.0}],
+    )
+    _seed_render(recording_store, job_id)
+
+    page = await user_client.get(f"/api/jobs/{job_id}")
+    assert page.status_code == 200, page.text
+    assert page.json()["clips"][0]["clean_url"] is None
+
+
+@pytest.mark.asyncio
 async def test_a_clip_that_already_has_a_poster_names_the_file(user_client, db):
     """A clip the render cut one for names that file, so its card never reaches
     the cutting endpoint at all."""

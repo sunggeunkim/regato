@@ -169,6 +169,12 @@ async def test_original_version_names_the_clips_own_files(user_client, db, recor
 
     The captioned half always did; the clean half is now consistent with it
     rather than a duplicate of the file it would otherwise name.
+
+    The active version being "Original" is what a card has to cope with: this
+    listing runs for every clip on the page a moment after it mounts, so
+    "Original is active" is the ordinary state of a clip nobody has versioned,
+    not a special case. Its clean half naming the clip's own render is what lets
+    the card keep showing the clip's poster - see `clipPreview.js`.
     """
     await _job_with_rendered_clip(db, "names")
     _seed_store(recording_store, "names-job")

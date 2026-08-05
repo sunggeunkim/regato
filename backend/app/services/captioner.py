@@ -6,7 +6,24 @@ from app.models import Word
 from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
 
 
-def _pick_font() -> str:
+# What the fonts installed on this machine answered, once. The answer cannot
+# change while the process runs - fonts are installed into the image - and the
+# asking is a process spawn plus a walk of the fontconfig cache. Every caption
+# burn used to pay it: once per clip a job renders, once per segment of a story
+# clip, and again on every re-caption and every captioned edit a user asks for.
+# ``ffmpeg_utils`` caches its NVENC probe the same way and for the same reason.
+_font: str | None = None
+
+
+def pick_font() -> str:
+    """The font the captions are set in, asked of this machine once."""
+    global _font
+    if _font is None:
+        _font = _probe_font()
+    return _font
+
+
+def _probe_font() -> str:
     """Pick a font that supports CJK characters, falling back to Arial."""
     # Priority list of Korean fonts (most common/reliable first)
     korean_fonts = [
@@ -110,7 +127,7 @@ def build_ass(
 
     # Font
     font_family = style.get("font_family", "auto")
-    font = _pick_font() if font_family == "auto" else font_family
+    font = pick_font() if font_family == "auto" else font_family
     font = re.sub(r'[,\n\r\\{}]', '', font)
 
     # Size

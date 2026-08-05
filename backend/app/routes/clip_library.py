@@ -5,7 +5,7 @@ from app import clip_repository
 from app.auth import require_approved
 from app.database import get_db
 from app.db_models import User
-from app.models import poster_url_for
+from app.models import clean_url_for, poster_url_for
 
 router = APIRouter()
 
@@ -58,6 +58,7 @@ async def search_clips(
                 "virality_score": c.virality_score,
                 "preview_url": c.preview_url,
                 "poster_url": poster_url_for(c),
+                "clean_url": clean_url_for(c),
                 "created_at": c.created_at.isoformat(),
                 "job": {
                     "id": c.job.id,

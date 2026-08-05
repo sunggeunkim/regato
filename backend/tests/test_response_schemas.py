@@ -90,6 +90,6 @@ async def test_clipout_shape(job_world):
     assert set(data) == {
         "id", "index", "title", "description", "start_time", "end_time",
         "duration", "virality_score", "reasoning", "preview_url", "poster_url",
-        "segments", "exports",
+        "clean_url", "segments", "exports",
     }
     assert data["exports"][0]["download_url"] == "/a"

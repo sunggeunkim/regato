@@ -4,6 +4,7 @@ import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
 import { updateClip, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
 import { useClipVersions } from "../contexts/ClipVersionsContext";
+import { resolveClipViews } from "../clipPreview";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -160,56 +161,11 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
     if (onClipUpdated) onClipUpdated();
   };
 
-  // Determine preview video URL
-  const clipName = `clip_${String(clip.index + 1).padStart(3, '0')}`;
-
-  // A version has captions only when it carries a captioned render of its own.
-  // `video_filename` is the old field name for the same thing.
-  const versionCaptionedFilename = (version) =>
-    version.captioned_filename || version.video_filename || null;
-
-  // Get URLs based on active version or fallback to original
-  //
-  // The captioned view is the clip as it was finished: captions burned in, plus
-  // any background music and intro/outro the job asked for. That is what the
-  // render records as preview_url, and it is what the exports contain, so it is
-  // what someone checking their clip needs to see. The clean view stays the bare
-  // crop - "without captions" means without the decoration too, because no
-  // undecorated captioned file is kept for the clip.
-  let cleanVideoUrl = `/api/clips/${jobId}/${clipName}_cropped.mp4`; // Default fallback
-  // Clips rendered before the preview got a file of its own have no preview_url
-  // and no _preview.mp4, so they fall back to the captioned body they have
-  // always played.
-  let captionedVideoUrl =
-    clip.preview_url || `/api/clips/${jobId}/${clipName}_captioned.mp4`;
-
-  if (activeVersion) {
-    const version = versions.find(v => v.name === activeVersion);
-    if (version) {
-      // Use version-specific files
-      if (version.clean_filename) {
-        cleanVideoUrl = `/api/clips/${jobId}/${version.clean_filename}`;
-      }
-      // Never fall back to the original render here: it would play a different
-      // clip while claiming to be the version the user selected.
-      const captionedFilename = versionCaptionedFilename(version);
-      captionedVideoUrl = captionedFilename
-        ? `/api/clips/${jobId}/${captionedFilename}`
-        : null;
-    }
-  }
-
-  // Current preview URL based on toggle
-  const captionsShown = showCaptions && captionedVideoUrl !== null;
-  const previewUrl = captionsShown ? captionedVideoUrl : cleanVideoUrl;
-
-  // The poster is a still of the clip's own clean render, which is the view a
-  // card opens on. It stands in for that video and for nothing else: a saved
-  // version is a different video, and the captioned view carries captions the
-  // still does not. Those keep loading their own first frame, which is a
-  // deliberate click rather than the cost of opening the page.
-  const posterUrl =
-    !activeVersion && !captionsShown ? clip.poster_url || undefined : undefined;
+  // Which of the clip's videos this card plays, and whether its poster stands
+  // in for that video. The rules live in clipPreview.js so they can be tested
+  // without a DOM - see the comments there.
+  const { captionedVideoUrl, captionsShown, previewUrl, posterUrl } =
+    resolveClipViews({ clip, jobId, versions, activeVersion, showCaptions });
 
   return (
     <div className="bg-white border border-gray-200 rounded-lg">

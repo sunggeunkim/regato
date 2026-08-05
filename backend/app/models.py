@@ -230,6 +230,25 @@ def poster_url_for(clip) -> str:
     return clip.poster_url or f"/api/clips/{clip.id}/poster"
 
 
+def clean_url_for(clip) -> str | None:
+    """Where a card plays this clip's own clean render - its whole video,
+    cropped, with no captions and no decoration - or ``None`` when there is no
+    way to know which file that is.
+
+    Composed here for the same reason as the poster beside it: a clip reaches
+    the browser through two payloads, and a card that has to guess this name
+    from the clip's index guesses wrong for a clip that was split or renamed.
+
+    It is also the answer to whether the poster fits what the card is showing.
+    The poster is a still of this exact file, so a card can compare the video it
+    is about to play against this name: the same file means the still stands in
+    for it, and anything else - a saved version's own render, the captioned view
+    - means it does not.
+    """
+    name = clip.resolved_edit_base_filename
+    return f"/api/clips/{clip.job_id}/{name}" if name else None
+
+
 class ClipOut(BaseModel):
     id: str
     index: int
@@ -248,6 +267,11 @@ class ClipOut(BaseModel):
     # a clip with no video to cut from answers 404, and that clip's clean view
     # will not play either, so there is no first frame being given up.
     poster_url: str | None = None
+    # The clip's own clean render, which is both the video the card opens on and
+    # the file the poster above is a still of. ``None`` for a clip that does not
+    # record which file holds its whole video - the same clip whose poster
+    # cannot be cut either.
+    clean_url: str | None = None
     segments: list[ClipSegmentOut] = []
     exports: list[ClipExportOut] = []
 
@@ -268,6 +292,7 @@ class ClipOut(BaseModel):
             reasoning=clip.reasoning,
             preview_url=clip.preview_url,
             poster_url=poster_url_for(clip),
+            clean_url=clean_url_for(clip),
             exports=[ClipExportOut.from_record(e) for e in clip.exports],
         )
 

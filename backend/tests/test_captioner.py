@@ -89,38 +89,82 @@ def _mock_fc_list(monkeypatch, stdout: str):
     monkeypatch.setattr(captioner.subprocess, "run", fake_run)
 
 
-def test_pick_font_prefers_noto_sans_cjk_kr(monkeypatch):
+@pytest.fixture(autouse=True)
+def _forget_the_font():
+    """The picked font is remembered for the life of the process, so a test that
+    mocks ``fc-list`` has to start from nothing or it reads another test's answer.
+    """
+    captioner._font = None
+    yield
+    captioner._font = None
+
+
+def test_the_font_is_asked_of_this_machine_once(monkeypatch):
+    """A caption burn runs once per clip, per story segment, and again on every
+    re-caption - and this answer cannot change while the process runs, so paying
+    a process spawn and a fontconfig walk for each of them is pure cost.
+    """
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return _FcListResult("Noto Sans CJK KR\n")
+
+    monkeypatch.setattr(captioner.subprocess, "run", fake_run)
+
+    assert captioner.pick_font() == "Noto Sans CJK KR"
+    assert captioner.pick_font() == "Noto Sans CJK KR"
+    assert captioner.pick_font() == "Noto Sans CJK KR"
+    assert len(calls) == 1
+
+
+def test_the_arial_fallback_is_remembered_too(monkeypatch):
+    """A machine with no Korean font is still a machine that has been asked."""
+    calls = []
+
+    def raise_missing(cmd, **kwargs):
+        calls.append(cmd)
+        raise FileNotFoundError("fc-list not installed")
+
+    monkeypatch.setattr(captioner.subprocess, "run", raise_missing)
+
+    assert captioner.pick_font() == "Arial"
+    assert captioner.pick_font() == "Arial"
+    assert len(calls) == 1
+
+
+def test_probe_font_prefers_noto_sans_cjk_kr(monkeypatch):
     # Debian's fonts-noto-cjk (installed in the backend image) exposes the
     # family "Noto Sans CJK KR" — it must win over lower-priority entries.
     _mock_fc_list(monkeypatch, "NanumGothic\nNoto Sans CJK KR\nGulim\n")
-    assert captioner._pick_font() == "Noto Sans CJK KR"
+    assert captioner._probe_font() == "Noto Sans CJK KR"
 
 
-def test_pick_font_walks_priority_order(monkeypatch):
+def test_probe_font_walks_priority_order(monkeypatch):
     _mock_fc_list(monkeypatch, "Gulim\nNanumGothic\n")
-    assert captioner._pick_font() == "NanumGothic"
+    assert captioner._probe_font() == "NanumGothic"
 
 
-def test_pick_font_multi_family_line_uses_first_family(monkeypatch):
+def test_probe_font_multi_family_line_uses_first_family(monkeypatch):
     # fc-list emits comma-separated family aliases on one line.
     _mock_fc_list(monkeypatch, "Noto Sans CJK KR,Noto Sans CJK KR Regular\n")
-    assert captioner._pick_font() == "Noto Sans CJK KR"
+    assert captioner._probe_font() == "Noto Sans CJK KR"
 
 
-def test_pick_font_unknown_korean_font_still_used(monkeypatch):
+def test_probe_font_unknown_korean_font_still_used(monkeypatch):
     # Any lang=ko font beats the Arial fallback, even if not in the list.
     _mock_fc_list(monkeypatch, "Some Hangul Font\n")
-    assert captioner._pick_font() == "Some Hangul Font"
+    assert captioner._probe_font() == "Some Hangul Font"
 
 
-def test_pick_font_no_korean_fonts_falls_back_to_arial(monkeypatch):
+def test_probe_font_no_korean_fonts_falls_back_to_arial(monkeypatch):
     _mock_fc_list(monkeypatch, "")
-    assert captioner._pick_font() == "Arial"
+    assert captioner._probe_font() == "Arial"
 
 
-def test_pick_font_missing_fc_list_falls_back_to_arial(monkeypatch):
+def test_probe_font_missing_fc_list_falls_back_to_arial(monkeypatch):
     def raise_missing(cmd, **kwargs):
         raise FileNotFoundError("fc-list not installed")
 
     monkeypatch.setattr(captioner.subprocess, "run", raise_missing)
-    assert captioner._pick_font() == "Arial"
+    assert captioner._probe_font() == "Arial"
