@@ -49,12 +49,12 @@ class FakeTranscriber:
     def __init__(self):
         self.calls: list[tuple] = []
 
-    def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:
+    def transcribe(self, video_path: Path) -> Transcript:
         # Whisper cannot transcribe a file that is not there, so neither may
         # this. A stand-in that accepts a missing input lets a pipeline that
         # never produced one pass.
         assert Path(video_path).exists(), f"source video missing: {video_path}"
-        self.calls.append((video_path, job_dir))
+        self.calls.append(video_path)
         words = [
             Word(start=0.0, end=1.0, text="Hello"),
             Word(start=1.0, end=2.0, text="world"),

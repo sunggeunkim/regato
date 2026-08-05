@@ -46,7 +46,7 @@ class _FakeFfmpeg:
 
 
 class _FakeTranscriber:
-    def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:
+    def transcribe(self, video_path: Path) -> Transcript:
         return Transcript(
             segments=[TranscriptSegment(
                 start=0.0, end=200.0, text="w",

@@ -1,7 +1,8 @@
 import logging
 import os
-import subprocess
 from pathlib import Path
+
+import numpy as np
 
 # Suppress ONNX Runtime C++ native GPU discovery warning on systems without GPU (e.g. WSL2).
 # Must be set before importing onnxruntime (loaded by faster_whisper).
@@ -11,6 +12,7 @@ from faster_whisper import WhisperModel
 
 from app.config import settings
 from app.models import Transcript, TranscriptSegment, Word
+from app.services.ffmpeg_utils import run_ffmpeg
 
 logger = logging.getLogger(__name__)
 
@@ -64,28 +66,46 @@ def _get_model() -> WhisperModel:
     return _model
 
 
-def extract_audio(video_path: Path, audio_path: Path) -> Path:
-    """Extract 16kHz mono WAV audio from video for Whisper."""
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-i", str(video_path),
-            "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
-            str(audio_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return audio_path
+# What Whisper listens to: one channel at 16 kHz. Decoding to anything else
+# would only be converted to this again before the model saw it.
+SAMPLE_RATE = 16000
 
 
-def transcribe(video_path: Path, job_dir: Path) -> Transcript:
+def build_audio_command(video_path: Path) -> list[str]:
+    """Build the ffmpeg argv that decodes a video's audio onto standard output.
+
+    Pure; this is the unit-test surface for the decode. The waveform goes down a
+    pipe rather than into a file because it is read once, by the model, seconds
+    after it is produced - and a file meant it was also *kept*: raw 16-bit mono
+    at 16 kHz is 115 MB for an hour of video, written next to the source and
+    then left there for the life of the job.
+    """
+    return [
+        "ffmpeg", "-v", "error", "-i", str(video_path),
+        "-vn",
+        "-f", "s16le", "-acodec", "pcm_s16le",
+        "-ar", str(SAMPLE_RATE), "-ac", "1",
+        "-",
+    ]
+
+
+def load_audio(video_path: Path) -> np.ndarray:
+    """Decode a video's audio to the mono 16 kHz waveform Whisper wants.
+
+    Same samples as handing the model a path and letting it decode for itself,
+    and the same ffmpeg the rest of this app uses - so a container this machine
+    can play is a container this can read. Signed 16-bit samples scale to the
+    -1..1 floats the model's front end expects by their own full-scale value.
+    """
+    raw = run_ffmpeg(build_audio_command(video_path)).stdout
+    return np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+
+
+def transcribe(video_path: Path) -> Transcript:
     """Transcribe video audio using faster-whisper with word-level timestamps."""
-    audio_path = job_dir / "audio.wav"
-    extract_audio(video_path, audio_path)
-
     model = _get_model()
     segments_gen, info = model.transcribe(
-        str(audio_path),
+        load_audio(video_path),
         word_timestamps=True,
         beam_size=5,
         language=None,

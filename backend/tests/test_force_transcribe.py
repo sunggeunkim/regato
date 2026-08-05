@@ -80,8 +80,8 @@ async def test_a_forced_job_transcribes_though_a_transcript_is_stored(world, tmp
 class FullerTranscriber(CountingTranscriber):
     """Stands in for a second pass that heard what the first one missed."""
 
-    def transcribe(self, video_path, job_dir):
-        first_pass = super().transcribe(video_path, job_dir)
+    def transcribe(self, video_path):
+        first_pass = super().transcribe(video_path)
         missed = TranscriptSegment(
             start=2.0, end=4.0, text="The line the first pass missed",
             words=[Word(start=2.0, end=4.0, text="missed")],

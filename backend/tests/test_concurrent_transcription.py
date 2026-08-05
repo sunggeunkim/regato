@@ -55,11 +55,11 @@ class SlowTranscriber(CountingTranscriber):
         super().__init__(text)
         self.seconds = seconds
 
-    def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:
+    def transcribe(self, video_path: Path) -> Transcript:
         import time
 
         time.sleep(self.seconds)
-        return super().transcribe(video_path, job_dir)
+        return super().transcribe(video_path)
 
 
 def _real_gpu_deps(tmp_path, maker, transcriber):

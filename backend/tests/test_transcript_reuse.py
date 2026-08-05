@@ -52,9 +52,9 @@ class CountingTranscriber:
         self.calls: list[tuple] = []
         self.text = text
 
-    def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:
+    def transcribe(self, video_path: Path) -> Transcript:
         assert Path(video_path).exists(), f"source video missing: {video_path}"
-        self.calls.append((video_path, job_dir))
+        self.calls.append(video_path)
         words = [
             Word(start=0.0, end=1.0, text=self.text.split()[0]),
             Word(start=1.0, end=2.0, text=self.text.split()[-1]),
@@ -405,8 +405,8 @@ async def test_cancelling_after_transcription_keeps_the_expensive_part(world, tm
     await _job(world, "job-b", source_key=YOUTUBE_KEY)
 
     class CancellingTranscriber(CountingTranscriber):
-        def transcribe(self, video_path, job_dir):
-            result = super().transcribe(video_path, job_dir)
+        def transcribe(self, video_path):
+            result = super().transcribe(video_path)
             request_cancel("job-a")
             return result
 

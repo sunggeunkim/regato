@@ -338,7 +338,7 @@ async def test_a_story_clip_is_captioned_from_the_video_its_pipeline_run_made(
         downloader=SimpleNamespace(
             download_video=lambda url, out, jid: (_write(out, b"src"), "Title", 3)
         ),
-        transcriber=SimpleNamespace(transcribe=lambda video_path, job_dir: transcript),
+        transcriber=SimpleNamespace(transcribe=lambda video_path: transcript),
         analyzer=SimpleNamespace(analyze_story=lambda *a, **k: [story]),
         cropper=svc, captioner=svc, merger=svc, exporter=svc, thumbnailer=svc,
         audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(),

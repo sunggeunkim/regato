@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -144,6 +145,12 @@ async def lifespan(app: FastAPI):
                 "Marked %d job(s) as failed after a restart interrupted them",
                 stranded,
             )
+    reclaimed = await asyncio.to_thread(sweep_extracted_audio)
+    if reclaimed:
+        logger.info(
+            "Removed %d leftover extracted-audio file(s) from earlier runs",
+            reclaimed,
+        )
     yield
 
 
@@ -216,3 +223,36 @@ async def fail_stranded_jobs(db) -> int:
         job.progress_message = ""
     await db.flush()
     return len(stranded)
+
+
+# What transcription used to leave in a job's directory. It extracted the
+# video's audio to a file, handed the file to Whisper, and never removed it:
+# raw 16-bit mono at 16 kHz, so 115 MB for an hour of video, kept for the life
+# of the job to be read once. Nothing writes or reads one any more - the
+# waveform goes to the model down a pipe - but every job transcribed before
+# that is still sitting next to its copy, so they are swept at startup.
+#
+# This is the one place left that knows the name, which is why it is spelled
+# here rather than imported: importing the transcriber would load faster-whisper
+# and onnxruntime into every process that starts this app.
+STRANDED_AUDIO_GLOB = "jobs/*/audio.wav"
+
+
+def sweep_extracted_audio() -> int:
+    """Remove the extracted-audio files earlier runs left in job directories.
+
+    Blocking - a walk and an unlink per job - so the caller hands it to a
+    thread. Best-effort per file: one that cannot be removed is left, because
+    reclaiming disk is not worth refusing to start over.
+    """
+    removed = 0
+    for path in settings.data_dir.glob(STRANDED_AUDIO_GLOB):
+        if not path.is_file():
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            logger.warning("Could not remove leftover audio %s: %s", path, exc)
+            continue
+        removed += 1
+    return removed

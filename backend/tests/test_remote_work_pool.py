@@ -169,7 +169,7 @@ class _FakeDownloader:
 
 
 class _FakeTranscriber:
-    def transcribe(self, video_path, job_dir):
+    def transcribe(self, video_path):
         assert Path(video_path).exists(), f"source video missing: {video_path}"
         words = [Word(start=0.0, end=1.0, text="Hello")]
         seg = TranscriptSegment(start=0.0, end=1.0, text="Hello", words=words)

@@ -38,7 +38,7 @@ def _mock_export_for_platform(input_path, platform, output_path, max_duration=No
     return output_path
 
 
-def _mock_transcribe(video_path, job_dir):
+def _mock_transcribe(video_path):
     assert video_path.exists(), f"source video missing: {video_path}"
     return Transcript(
         segments=[TranscriptSegment(
