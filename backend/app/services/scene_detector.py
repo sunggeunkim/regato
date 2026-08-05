@@ -7,12 +7,11 @@ Provides two detection methods:
 
 import asyncio
 import logging
-import subprocess
 from pathlib import Path
 
 from scenedetect import detect, AdaptiveDetector, ContentDetector
 
-from app.services import storage_keys
+from app.services import ffmpeg_utils, storage_keys
 from app.services.storage import upload_in_thread
 
 logger = logging.getLogger(__name__)
@@ -77,16 +76,11 @@ def detect_scenes(
 # cell is around 160-320 px across. Written at the source's own resolution it
 # was a full 1920x1080 JPEG - about half a megabyte each, and a detected hour of
 # video runs to hundreds of scenes, so the picker pulled well over a hundred
-# megabytes down to draw postage stamps. The width cap is `min(480,iw)` so a
-# source narrower than the cap is left alone rather than blown up, and the
-# height is `-2` so it follows the aspect ratio and stays even, which the JPEG
-# encoder needs for 4:2:0 chroma.
-THUMB_WIDTH = 480
-
-# The quality scale is 2-31, lower being better. 2 is near-lossless and pointless
-# on an image about to be drawn a quarter of its size; 4 is visually the same
-# here and materially smaller.
-THUMB_QUALITY = "4"
+# megabytes down to draw postage stamps. The cap and the quality live in
+# ffmpeg_utils, because a clip's poster is the same picture cut for the same
+# reason and two homes for that answer is how the two end up disagreeing.
+THUMB_WIDTH = ffmpeg_utils.THUMB_WIDTH
+THUMB_QUALITY = ffmpeg_utils.THUMB_QUALITY
 
 # How many thumbnails are cut at once. The extraction is one short ffmpeg run
 # per scene - a seek and a single frame decode - and running them one after the
@@ -99,21 +93,10 @@ THUMB_CONCURRENCY = 4
 def build_thumbnail_command(
     video_path: Path, timestamp: float, output_path: Path
 ) -> list[str]:
-    """Build the ffmpeg argv that cuts one scene thumbnail.
-
-    Pure. ``-ss`` sits before ``-i`` so ffmpeg seeks to the nearest keyframe
-    rather than decoding up to the timestamp.
-    """
-    return [
-        "ffmpeg", "-y",
-        "-ss", str(timestamp),
-        "-i", str(video_path),
-        "-frames:v", "1",
-        "-an",
-        "-vf", f"scale='min({THUMB_WIDTH},iw)':-2",
-        "-q:v", THUMB_QUALITY,
-        str(output_path),
-    ]
+    """Build the ffmpeg argv that cuts one scene thumbnail."""
+    return ffmpeg_utils.build_frame_thumbnail_command(
+        video_path, timestamp, output_path, THUMB_WIDTH
+    )
 
 
 def extract_scene_thumbnail(
@@ -126,12 +109,7 @@ def extract_scene_thumbnail(
         timestamp: Time in seconds to extract the frame.
         output_path: Where to save the thumbnail JPEG.
     """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        build_thumbnail_command(video_path, timestamp, output_path),
-        check=True,
-        capture_output=True,
-    )
+    ffmpeg_utils.write_frame_thumbnail(video_path, timestamp, output_path, THUMB_WIDTH)
 
 
 async def write_scene_thumbnails(

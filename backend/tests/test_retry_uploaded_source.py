@@ -63,6 +63,15 @@ def _mock_analyze(transcript, system_prompt, min_dur, max_dur, user_prompt):
     return [_Suggestion()]
 
 
+def _mock_write_frame_thumbnail(video_path, timestamp, output_path, width=480):
+    """Stands in for ffmpeg's still cut, and demands a real input the way it does."""
+    from pathlib import Path as _Path
+    assert _Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+    _Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    _Path(output_path).write_bytes(b"jpeg")
+    return _Path(output_path)
+
+
 def _patches():
     return [
         patch(
@@ -74,6 +83,10 @@ def _patches():
         # Never load a real model or run a real transcription.
         patch("app.services.transcriber.transcribe", side_effect=_mock_transcribe),
         patch("app.services.analyzer.analyze_transcript", side_effect=_mock_analyze),
+        patch(
+            "app.services.ffmpeg_utils.write_frame_thumbnail",
+            side_effect=_mock_write_frame_thumbnail,
+        ),
     ]
 
 

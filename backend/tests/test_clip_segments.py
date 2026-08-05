@@ -29,6 +29,11 @@ class _FakeFfmpeg:
     def crop_range_to_vertical(self, source, start, end, output):
         return self._touch(output)
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        # ffmpeg cannot cut a still out of a file that is not there.
+        assert Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+        return self._touch(Path(output_path))
+
     def burn_captions(self, video_path, words, output_path, caption_style):
         return self._touch(output_path)
 
@@ -96,6 +101,7 @@ def _story_deps(tmp_path, session_maker):
         overlay=SimpleNamespace(),
         exporter=svc,
         merger=svc,
+        thumbnailer=svc,
         run_in_thread=_run_in_thread,
         run_transcription_in_thread=_run_in_thread,
         storage_backend_factory=get_storage_backend,
@@ -208,6 +214,15 @@ def _mock_merge_clips(paths, output, transition="cut"):
     return output
 
 
+def _mock_write_frame_thumbnail(video_path, timestamp, output_path, width=480):
+    """Stands in for ffmpeg's still cut, and demands a real input the way it does."""
+    from pathlib import Path as _Path
+    assert _Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+    _Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    _Path(output_path).write_bytes(b"jpeg")
+    return _Path(output_path)
+
+
 def _render_patches():
     from unittest.mock import patch
 
@@ -223,6 +238,10 @@ def _render_patches():
         # Splitting a multi-segment clip renders each half from several ranges,
         # so the halves are stitched - without this the real merger runs.
         patch("app.services.merger.merge_clips", side_effect=_mock_merge_clips),
+        patch(
+            "app.services.ffmpeg_utils.write_frame_thumbnail",
+            side_effect=_mock_write_frame_thumbnail,
+        ),
     ]
 
 

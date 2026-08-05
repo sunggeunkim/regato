@@ -94,6 +94,10 @@ class FakeFfmpegService:
         self._require(source)
         return self._touch(output)
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        self._require(video_path)
+        return self._touch(Path(output_path))
+
     def burn_captions(self, video_path, words, output_path, caption_style):
         self._require(video_path)
         return self._touch(output_path)
@@ -122,6 +126,7 @@ def _deps(tmp_path: Path, transcriber=None, **overrides) -> PipelineDeps:
         overlay=SimpleNamespace(),
         exporter=FakeFfmpegService("exporter"),
         merger=SimpleNamespace(),
+        thumbnailer=FakeFfmpegService("thumbnailer"),
         run_in_thread=_run_in_thread,
         run_transcription_in_thread=_run_in_thread,
         storage_backend_factory=get_storage_backend,

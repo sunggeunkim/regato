@@ -56,6 +56,7 @@ async def search_clips(
                 ],
                 "virality_score": c.virality_score,
                 "preview_url": c.preview_url,
+                "poster_url": c.poster_url,
                 "created_at": c.created_at.isoformat(),
                 "job": {
                     "id": c.job.id,

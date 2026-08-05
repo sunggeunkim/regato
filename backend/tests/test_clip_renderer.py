@@ -57,6 +57,14 @@ class _FakeFfmpeg:
         self.calls.append(("overlay", video_path, output_path, intro_path, outro_path))
         return self._touch(output_path)
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        # ffmpeg cannot cut a still out of a file that is not there, so neither
+        # can this - a stub that is easier to satisfy than the tool it stands in
+        # for passes code the tool would reject.
+        assert Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+        self.calls.append(("thumbnail", video_path, timestamp, output_path))
+        return self._touch(output_path)
+
 
 class _FakeStorage:
     def __init__(self):
@@ -101,6 +109,7 @@ def _deps(svc, storage, *, session_maker=None, data_dir=Path("/tmp")):
         storage_backend_factory=lambda: storage,
         session_maker=session_maker,
         data_dir=data_dir,
+        thumbnailer=svc,
     )
 
 
@@ -374,6 +383,7 @@ async def test_a_clip_with_nothing_to_decorate_previews_its_body(tmp_path):
     # The whole render: the edit base, the body and one export per platform.
     assert [k for _, k in storage.uploads] == [
         "jobs/job1/clips/clip_001_cropped.mp4",
+        "jobs/job1/clips/clip_001_poster.jpg",
         "jobs/job1/clips/clip_001_captioned.mp4",
         "jobs/job1/clips/clip_001_instagram.mp4",
         "jobs/job1/clips/clip_001_tiktok.mp4",

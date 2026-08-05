@@ -314,6 +314,12 @@ class ClipRecord(Base):
     # uncaptioned video. The column is here to tell a recorded render from a
     # guess, not because the name varies - there is no case where it differs.
     edit_base_filename: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Where the still this clip's card shows before anybody presses play lives.
+    # NULL for a clip rendered before posters existed, and for one whose poster
+    # could not be cut - a card without one has to load the video to show
+    # anything, which is what the poster exists to avoid, so the two cases have
+    # to stay distinguishable rather than being guessed from a convention.
+    poster_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     job: Mapped["JobRecord"] = relationship(back_populates="clips")

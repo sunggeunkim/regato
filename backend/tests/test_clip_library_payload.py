@@ -166,6 +166,15 @@ async def test_a_page_of_library_clips_is_a_fixed_number_of_queries(user_client,
     assert len(seen) <= 9, seen
 
 
+def _mock_write_frame_thumbnail(video_path, timestamp, output_path, width=480):
+    """Stands in for ffmpeg's still cut, and demands a real input the way it does."""
+    from pathlib import Path as _Path
+    assert _Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+    _Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    _Path(output_path).write_bytes(b"jpeg")
+    return _Path(output_path)
+
+
 def _stub_render():
     """The three ffmpeg stages a split runs, replaced with file writes."""
 
@@ -188,6 +197,7 @@ def _stub_render():
         "app.services.cropper.crop_range_to_vertical": crop,
         "app.services.merger.merge_clips": merge,
         "app.services.exporter.export_for_platform": export,
+        "app.services.ffmpeg_utils.write_frame_thumbnail": _mock_write_frame_thumbnail,
     }
     started = []
     for target, replacement in targets.items():

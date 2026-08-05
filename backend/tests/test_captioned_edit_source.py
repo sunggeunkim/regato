@@ -9,6 +9,7 @@ whose captions do not match its audio.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -238,6 +239,12 @@ class _RecordingService:
     and carries its input's bytes forward so the finished file says which source
     ranges went into it."""
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        assert Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"jpeg")
+        return Path(output_path)
+
     def crop_range_to_vertical(self, source, start, end, output):
         assert source.exists(), f"cut-and-crop got a missing source: {source}"
         return _write(output, f"[{start}-{end}]".encode())
@@ -333,7 +340,7 @@ async def test_a_story_clip_is_captioned_from_the_video_its_pipeline_run_made(
         ),
         transcriber=SimpleNamespace(transcribe=lambda video_path, job_dir: transcript),
         analyzer=SimpleNamespace(analyze_story=lambda *a, **k: [story]),
-        cropper=svc, captioner=svc, merger=svc, exporter=svc,
+        cropper=svc, captioner=svc, merger=svc, exporter=svc, thumbnailer=svc,
         audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(),
         run_in_thread=_inline,
         run_transcription_in_thread=_inline,

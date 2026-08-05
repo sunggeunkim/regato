@@ -93,7 +93,7 @@ def test_detect_scenes_rounds_timestamps(mock_detect, tmp_path):
     assert result[0]["duration"] == 3.753
 
 
-@patch("app.services.scene_detector.subprocess.run")
+@patch("app.services.ffmpeg_utils.subprocess.run")
 def test_extract_scene_thumbnail(mock_run, tmp_path):
     video = tmp_path / "video.mp4"
     output = tmp_path / "thumbs" / "scene_000.jpg"
@@ -107,7 +107,7 @@ def test_extract_scene_thumbnail(mock_run, tmp_path):
     assert str(output) in args
 
 
-@patch("app.services.scene_detector.subprocess.run")
+@patch("app.services.ffmpeg_utils.subprocess.run")
 def test_extract_scene_thumbnail_creates_parent_dir(mock_run, tmp_path):
     video = tmp_path / "video.mp4"
     output = tmp_path / "deep" / "nested" / "dir" / "thumb.jpg"

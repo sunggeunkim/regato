@@ -231,6 +231,10 @@ class ClipOut(BaseModel):
     virality_score: int
     reasoning: str
     preview_url: str
+    # None for a clip with no poster - the card then has to load the video to
+    # show anything, so the absence has to reach the browser rather than being
+    # papered over with a URL that answers 404.
+    poster_url: str | None = None
     segments: list[ClipSegmentOut] = []
     exports: list[ClipExportOut] = []
 
@@ -250,6 +254,7 @@ class ClipOut(BaseModel):
             virality_score=clip.virality_score,
             reasoning=clip.reasoning,
             preview_url=clip.preview_url,
+            poster_url=clip.poster_url,
             exports=[ClipExportOut.from_record(e) for e in clip.exports],
         )
 

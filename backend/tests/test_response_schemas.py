@@ -89,7 +89,7 @@ async def test_clipout_shape(job_world):
     data = ClipOut.from_record(clip).model_dump()
     assert set(data) == {
         "id", "index", "title", "description", "start_time", "end_time",
-        "duration", "virality_score", "reasoning", "preview_url", "segments",
-        "exports",
+        "duration", "virality_score", "reasoning", "preview_url", "poster_url",
+        "segments", "exports",
     }
     assert data["exports"][0]["download_url"] == "/a"

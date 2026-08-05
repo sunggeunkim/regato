@@ -204,6 +204,11 @@ class _FakeFfmpeg:
         assert Path(source).exists()
         return self._touch(output)
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        # ffmpeg cannot cut a still out of a file that is not there.
+        assert Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+        return self._touch(Path(output_path))
+
     def burn_captions(self, video_path, words, output_path, caption_style):
         assert Path(video_path).exists()
         return self._touch(output_path)
@@ -255,6 +260,7 @@ async def test_a_run_sends_its_waiting_one_way_and_its_encoding_the_other(
         overlay=SimpleNamespace(),
         exporter=_FakeFfmpeg("exporter"),
         merger=SimpleNamespace(),
+        thumbnailer=_FakeFfmpeg("thumbnailer"),
         run_in_thread=pools.run_in_thread,
         run_remote_in_thread=pools.run_remote_in_thread,
         run_transcription_in_thread=pools.run_transcription_in_thread,

@@ -203,6 +203,14 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const captionsShown = showCaptions && captionedVideoUrl !== null;
   const previewUrl = captionsShown ? captionedVideoUrl : cleanVideoUrl;
 
+  // The poster is a still of the clip's own clean render, which is the view a
+  // card opens on. It stands in for that video and for nothing else: a saved
+  // version is a different video, and the captioned view carries captions the
+  // still does not. Those keep loading their own first frame, which is a
+  // deliberate click rather than the cost of opening the page.
+  const posterUrl =
+    !activeVersion && !captionsShown ? clip.poster_url || undefined : undefined;
+
   return (
     <div className="bg-white border border-gray-200 rounded-lg">
       <div className="flex flex-col md:flex-row">
@@ -220,7 +228,7 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
 
         {/* Video Preview with caption toggle */}
         <div className="md:w-64 flex-shrink-0">
-          <VideoPreview src={previewUrl} />
+          <VideoPreview src={previewUrl} poster={posterUrl} />
 
           {/* Caption toggle */}
           {captionedVideoUrl !== null && (

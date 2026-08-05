@@ -36,8 +36,18 @@ def _mock_export_for_platform(input_path, platform, output_path, max_duration=No
     return output_path
 
 
+def _mock_write_frame_thumbnail(video_path, timestamp, output_path, width=480):
+    """Stands in for ffmpeg's still cut, and demands a real input the way it does."""
+    from pathlib import Path as _Path
+    assert _Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+    _Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    _Path(output_path).write_bytes(b"jpeg")
+    return _Path(output_path)
+
+
 _patches = {
     "app.services.cropper.crop_range_to_vertical": _mock_crop_range_to_vertical,
+    "app.services.ffmpeg_utils.write_frame_thumbnail": _mock_write_frame_thumbnail,
     "app.services.merger.merge_clips": _mock_merge_clips,
     "app.services.exporter.export_for_platform": _mock_export_for_platform,
 }

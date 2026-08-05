@@ -252,6 +252,62 @@ def probe_duration(media_path: Path) -> float | None:
         return None
 
 
+# How wide a still cut out of a video is allowed to be. Every one of these is
+# drawn small - a cell in the scene picker's grid, a poster behind a clip card -
+# so a still at the source's own resolution is bytes nobody looks at.
+THUMB_WIDTH = 480
+
+# The quality scale is 2-31, lower being better. 2 is near-lossless and pointless
+# on an image about to be drawn a quarter of its size; 4 is visually the same
+# here and materially smaller.
+THUMB_QUALITY = "4"
+
+
+def build_frame_thumbnail_command(
+    video_path: Path,
+    timestamp: float,
+    output_path: Path,
+    width: int = THUMB_WIDTH,
+) -> list[str]:
+    """Build the ffmpeg argv that cuts one still out of a video.
+
+    Pure. ``-ss`` sits before ``-i`` so ffmpeg seeks to the nearest keyframe
+    rather than decoding up to the timestamp. The ``min`` in the scale leaves a
+    source narrower than the cap alone rather than blowing it up, and the ``-2``
+    height follows the aspect ratio and stays even, which 4:2:0 chroma needs.
+
+    Two callers want the same picture for different reasons - a scene's
+    thumbnail in the picker's grid, and a clip's poster behind its card - so the
+    command lives here rather than in either of them.
+    """
+    return [
+        "ffmpeg", "-y",
+        "-ss", str(timestamp),
+        "-i", str(video_path),
+        "-frames:v", "1",
+        "-an",
+        "-vf", f"scale='min({width},iw)':-2",
+        "-q:v", THUMB_QUALITY,
+        str(output_path),
+    ]
+
+
+def write_frame_thumbnail(
+    video_path: Path,
+    timestamp: float,
+    output_path: Path,
+    width: int = THUMB_WIDTH,
+) -> Path:
+    """Cut one still out of a video and write it as a JPEG.
+
+    Blocking, like every other ffmpeg call here: an async caller hands it to a
+    thread rather than running it on the event loop.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg(build_frame_thumbnail_command(video_path, timestamp, output_path, width))
+    return output_path
+
+
 def write_concat_list(paths: list[Path], list_path: Path) -> Path:
     """Write the file list the concat demuxer reads."""
     list_path.write_text(

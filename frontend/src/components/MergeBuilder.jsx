@@ -146,9 +146,23 @@ export default function MergeBuilder({ initialClips = [], projectId, onClose }) 
               }`}
             >
               <span className="text-xs text-gray-400 w-5 text-center">{idx + 1}</span>
-              {clip.preview_url && (
+              {(clip.poster_url || clip.preview_url) && (
                 <div className="w-12 h-8 bg-black rounded overflow-hidden flex-shrink-0">
-                  <video src={clip.preview_url} preload="metadata" className="w-full h-full object-cover" />
+                  {/* A row in the running order is a picture of a clip, not a
+                      player - nobody presses play here. A clip with a poster
+                      shows it; one without falls back to the video's first
+                      frame, which is what `metadata` costs a whole clip to get. */}
+                  {clip.poster_url ? (
+                    <img
+                      src={clip.poster_url}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <video src={clip.preview_url} preload="metadata" className="w-full h-full object-cover" />
+                  )}
                 </div>
               )}
               <div className="flex-1 min-w-0">

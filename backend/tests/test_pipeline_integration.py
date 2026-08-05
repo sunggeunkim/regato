@@ -120,6 +120,11 @@ class FakeFfmpegService:
         self.calls.append(("crop", source, start, end, output))
         return self._touch(output)
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        self._require(video_path)
+        self.calls.append(("thumbnail", video_path, timestamp, output_path))
+        return self._touch(Path(output_path))
+
     def burn_captions(self, video_path, words, output_path, caption_style):
         self._require(video_path)
         self.calls.append(("caption", video_path, len(words), output_path))
@@ -198,6 +203,7 @@ def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]
         "exporter": FakeFfmpegService("exporter"),
         "audio_mixer": FakeFfmpegService("audio_mixer"),
         "overlay": FakeFfmpegService("overlay"),
+        "thumbnailer": FakeFfmpegService("thumbnailer"),
     }
     deps = PipelineDeps(
         downloader=fakes["downloader"],
@@ -208,6 +214,7 @@ def _build_fake_deps(tmp_path: Path, session_maker) -> tuple[PipelineDeps, dict]
         audio_mixer=fakes["audio_mixer"],
         overlay=fakes["overlay"],
         exporter=fakes["exporter"],
+        thumbnailer=fakes["thumbnailer"],
         merger=SimpleNamespace(),
         run_in_thread=_run_in_thread,
         run_transcription_in_thread=_run_in_thread,

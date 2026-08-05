@@ -44,6 +44,7 @@ from app.services.storage import (
     download_in_thread,
     get_storage_backend,
     have_object_in_thread,
+    media_type_for,
     stream_in_thread,
     unlink_prefixed_in_thread,
     upload_in_thread,
@@ -770,6 +771,7 @@ async def trim_clip_endpoint(
         segments=json.dumps([{"start": s, "end": e} for s, e in segments]),
         edit_base_filename=result.edit_base.name,
         preview_url=result.preview_url,
+        poster_url=result.poster_url,
     )
     await db.commit()
 
@@ -1326,6 +1328,7 @@ async def split_clip_endpoint(
                 segments=json.dumps([{"start": st, "end": en} for st, en in h_segments]),
                 edit_base_filename=render_result.edit_base.name,
                 preview_url=render_result.preview_url,
+                poster_url=render_result.poster_url,
             )
             # Update export records
             for exp_data in exports_data:
@@ -1360,6 +1363,7 @@ async def split_clip_endpoint(
                 "virality_score": clip.virality_score,
                 "reasoning": clip.reasoning,
                 "preview_url": render_result.preview_url,
+                "poster_url": render_result.poster_url,
                 "exports": exports_data,
             })
             result_clips.append({
@@ -2222,9 +2226,13 @@ async def download_clip(
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail="Clip not found")
 
+    # Everything a render writes under a job's clips directory comes back
+    # through here, and not all of it is video - a clip's poster is a JPEG. The
+    # type comes from the name, the same answer the object store was given when
+    # the file was uploaded, so the two modes serve the file as the same thing.
     response = FileResponse(
         path=clip_path,
-        media_type="video/mp4",
+        media_type=media_type_for(filename) or "application/octet-stream",
         filename=filename,
     )
     # Prevent caching to ensure edited videos are always fresh

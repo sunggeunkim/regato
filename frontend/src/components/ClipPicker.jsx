@@ -101,9 +101,23 @@ export default function ClipPicker({ onAdd, onClose, excludeIds = new Set() }) {
                   onChange={() => {}}
                   className="rounded border-gray-300 text-purple-600 focus:ring-purple-500"
                 />
-                {clip.preview_url && (
+                {(clip.poster_url || clip.preview_url) && (
                   <div className="w-16 h-10 bg-black rounded overflow-hidden flex-shrink-0">
-                    <video src={clip.preview_url} preload="metadata" className="w-full h-full object-cover" />
+                    {/* A row in the picker is a picture of a clip, not a player.
+                        A clip with a poster shows it; one without falls back to
+                        the video's first frame, which is what `metadata` costs a
+                        whole clip to get. */}
+                    {clip.poster_url ? (
+                      <img
+                        src={clip.poster_url}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <video src={clip.preview_url} preload="metadata" className="w-full h-full object-cover" />
+                    )}
                   </div>
                 )}
                 <div className="flex-1 min-w-0">

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import mimetypes
 import os
 import shutil
 from collections.abc import Sequence
@@ -16,6 +17,23 @@ logger = logging.getLogger(__name__)
 # downstream writes. That per-chunk overhead, not bandwidth, is what throttles
 # playback: measured 22 MB/s at 1 KiB versus ~980 MB/s at 64 KiB over loopback.
 STREAM_CHUNK_SIZE = 1024 * 1024
+
+
+def media_type_for(name: str) -> str | None:
+    """What an object of this name holds, or None when the name does not say.
+
+    An object store keeps whatever content type it was handed at upload, and
+    hands it straight back on every later read - so a stored file's type is
+    settled once, here, rather than guessed again by each route that serves it.
+    Everything this app stores is a video, a picture or a JSON document, and all
+    three are named by their suffix.
+    """
+    return mimetypes.guess_type(name)[0]
+
+
+def _content_type_args(key: str) -> dict:
+    media_type = media_type_for(key)
+    return {"ContentType": media_type} if media_type else {}
 
 
 class StorageBackend(Protocol):
@@ -103,7 +121,9 @@ class S3StorageBackend:
 
     def upload(self, local_path: Path, key: str) -> None:
         try:
-            self.client.upload_file(str(local_path), settings.s3_bucket, key)
+            self.client.upload_file(
+                str(local_path), settings.s3_bucket, key, ExtraArgs=_content_type_args(key)
+            )
             logger.debug("Uploaded %s to S3 key %s", local_path, key)
         except Exception:
             logger.exception("Failed to upload %s to S3 key %s", local_path, key)

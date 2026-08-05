@@ -43,6 +43,26 @@ describe("ClipCard", () => {
     expect(html).toContain("A clip");
   });
 
+  it("opens on the clip's poster rather than loading the video", () => {
+    // The card opens on the clip's clean view, which is the video the poster is
+    // a still of. Without it the browser pulls about 6 MB of the clip to draw
+    // one picture.
+    const html = renderToStaticMarkup(
+      <ClipCard
+        clip={{ ...clip, poster_url: "/api/clips/job-1/clip_001_poster.jpg" }}
+        jobId="job-1"
+      />
+    );
+    expect(html).toContain('poster="/api/clips/job-1/clip_001_poster.jpg"');
+    expect(html).toContain('preload="none"');
+  });
+
+  it("loads metadata for a clip that has no poster", () => {
+    const html = renderToStaticMarkup(<ClipCard clip={clip} jobId="job-1" />);
+    expect(html).toContain('preload="metadata"');
+    expect(html).not.toContain("poster=");
+  });
+
   it("shows no version dropdown until versions are known", () => {
     const html = renderToStaticMarkup(
       <ClipVersionsProvider clipIds={[clip.id]}>

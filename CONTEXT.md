@@ -105,11 +105,14 @@ See `docs/adr/0005-a-source-key-names-the-video-behind-a-job.md` and
 
 ## A clip's files
 
-**The clip's own renders** - the three files a render of a clip writes, under the clip's artifact name and nothing else.
+**The clip's own renders** - the files a render of a clip writes, under the clip's artifact name and nothing else.
 The **edit base** (`{name}_cropped.mp4`) is the whole clip with no captions and no decoration, and is what every later re-encode starts from.
 The **body** (`{name}_captioned.mp4`) is that with captions burned in and nothing else, and is what a compilation stitches.
 The **preview** is the finished clip - body plus music and intro/outro - and is what `preview_url` points at.
 It is a file of its own (`{name}_preview.mp4`) only for a clip that has music or an intro or an outro, because only then is the finished clip a different video from the body; a clip with none of those - which is every clip unless somebody asked for one - *is* its body, and its `preview_url` names the body rather than a copy of it.
+The **poster** (`{name}_poster.jpg`) is one still cut out of the edit base - the picture a clip card shows before anybody presses play.
+It comes off the edit base rather than off the finished clip because a card opens on the clip's clean view, and a still carrying captions or an intro card over a video that plays neither is a picture of a different clip.
+It is the one render that is allowed to be missing: a clip whose poster would not cut is still a clip, and a clip rendered before posters existed has none, so `poster_url` is null in both cases and the card falls back to loading the video for its first frame.
 A re-render replaces all of these.
 
 **A version** - a saved alternative rendering of the same clip, listed in `{name}_versions.json`.

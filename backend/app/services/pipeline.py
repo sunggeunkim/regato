@@ -29,7 +29,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select
 
 from app.models import ClipSuggestion, StorySuggestion, Transcript
-from app.services import json_io
+from app.services import ffmpeg_utils, json_io
 from app.worker import run_remote_in_thread as _run_remote_in_thread
 from app.services.pipeline_runner import (
     JobCancelledError,
@@ -195,6 +195,11 @@ class PipelineDeps:
     # is a fake for a pool, not for a stage - a test that wants to see the
     # download or the analysis fakes its downloader or its analyzer.
     run_remote_in_thread: Callable[..., Awaitable[Any]] = _run_remote_in_thread
+
+    # Who cuts a clip's poster still. Part of ``RenderDeps``, which this is
+    # structurally a superset of, and defaulted here for the same reason it is
+    # there: a clip with no poster still plays.
+    thumbnailer: Any = ffmpeg_utils
 
 
 def default_deps() -> PipelineDeps:
@@ -1104,6 +1109,7 @@ class ProcessClipsStage:
             "virality_score": source.virality_score,
             "reasoning": source.reasoning,
             "preview_url": result.preview_url,
+            "poster_url": result.poster_url,
             "edit_base_filename": result.edit_base.name,
             "exports": result.exports,
         }

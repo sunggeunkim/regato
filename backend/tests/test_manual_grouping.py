@@ -30,6 +30,11 @@ class _FakeFfmpeg:
     def crop_range_to_vertical(self, source, start, end, output):
         return self._touch(output)
 
+    def write_frame_thumbnail(self, video_path, timestamp, output_path, width=480):
+        # ffmpeg cannot cut a still out of a file that is not there.
+        assert Path(video_path).exists(), f"no video to cut a still from: {video_path}"
+        return self._touch(Path(output_path))
+
     def burn_captions(self, video_path, words, output_path, caption_style):
         return self._touch(output_path)
 
@@ -68,6 +73,7 @@ def _deps(tmp_path, session_maker):
         audio_mixer=SimpleNamespace(), overlay=SimpleNamespace(), exporter=svc,
         merger=svc, run_in_thread=_run_in_thread,
         run_transcription_in_thread=_run_in_thread,
+        thumbnailer=svc,
         storage_backend_factory=get_storage_backend, session_maker=session_maker,
         publish=event_bus.publish, data_dir=tmp_path,
     )

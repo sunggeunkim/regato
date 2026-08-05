@@ -126,7 +126,7 @@ def test_a_source_narrower_than_the_cap_is_not_blown_up(tmp_path):
 def test_extract_creates_the_parent_directory(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(
-        "app.services.scene_detector.subprocess.run",
+        "app.services.ffmpeg_utils.subprocess.run",
         lambda args, **kw: calls.append(args),
     )
     out = tmp_path / "deep" / "nested" / "thumb.jpg"
