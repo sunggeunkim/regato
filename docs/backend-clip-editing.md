@@ -2,7 +2,7 @@
 
 ## Overview
 
-Clip editing adds enhanced video re-processing capabilities to existing clips. Users can trim clips with full pipeline re-processing, split clips into two parts, access source videos for editor preview, and extract individual frames.
+Clip editing adds enhanced video re-processing capabilities to existing clips. Users can trim clips with full pipeline re-processing, split clips into two parts, and access source videos for editor preview.
 
 Editing a clip also keeps a history: a user can save the current edits as a named version, list what has been saved, read one back, choose which one the editor previews, and delete one. That is described under [Clip versions](#clip-versions).
 
@@ -186,17 +186,6 @@ Serves the original source video for editor preview.
 The response carries no filename, deliberately.
 A filename makes it an attachment, and a browser saves an attachment instead of playing it, so the editor's player gets a download and reports no duration.
 The editor needs that duration: it is what a new segment is clamped against, and without it adding one is refused rather than guessed at.
-
-### Frame Extraction - `GET /api/jobs/{job_id}/frame?t={seconds}`
-
-Extracts a single JPEG frame at the given timestamp from the source video.
-
-**Query parameters:**
-- `t` (float): Timestamp in seconds (must be non-negative, defaults to 0)
-
-**Response:** JPEG image file
-
-Extracted frames are cached in `data/jobs/{job_id}/frames/`.
 
 ## Clip versions
 
@@ -423,7 +412,7 @@ When the deleted version was the active one, the most recently saved of the rema
 
 ## Files Modified
 
-- `backend/app/routes/clips.py` - Enhanced trim, added split, source-video, and frame endpoints
+- `backend/app/routes/clips.py` - Enhanced trim, added split and source-video endpoints
 - `backend/tests/test_clip_editing.py` - 29 comprehensive tests
 
 ## Tests

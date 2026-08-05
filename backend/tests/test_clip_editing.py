@@ -135,11 +135,6 @@ def _mock_export_for_platform(input_path, platform, output_path):
     return output_path
 
 
-def _mock_extract_frame(source_path, t, output_path):
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(b"frame-jpeg-data")
-
-
 # Patches for all pipeline services. Storage operations are no-ops in test
 # mode (storage_backend=local), so the storage layer doesn't need patching.
 def _mock_write_frame_thumbnail(video_path, timestamp, output_path, width=480):
@@ -518,47 +513,6 @@ async def test_source_video_streamed_from_r2(user_client, db):
         assert res.content == b"streamed-mp4-bytes"
 
 
-# ==================== FRAME EXTRACTION TESTS ====================
-
-@pytest.mark.asyncio
-async def test_get_frame_success(user_client, db):
-    await _setup_job_with_clip(db, project_id="fr-proj-1", job_id="fr-job-1", clip_id="fr-clip-1")
-    _make_source_video("fr-job-1")
-    with patch("app.routes.clips._extract_frame", side_effect=_mock_extract_frame):
-        res = await user_client.get("/api/jobs/fr-job-1/frame?t=5.0")
-        assert res.status_code == 200
-        assert res.headers["content-type"] == "image/jpeg"
-
-
-@pytest.mark.asyncio
-async def test_get_frame_negative_time(user_client, db):
-    await _setup_job_with_clip(db, project_id="fr-proj-2", job_id="fr-job-2", clip_id="fr-clip-2")
-    _make_source_video("fr-job-2")
-    res = await user_client.get("/api/jobs/fr-job-2/frame?t=-1")
-    assert res.status_code == 400
-    assert "non-negative" in res.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_get_frame_no_source(user_client, db):
-    await _setup_job_with_clip(db, project_id="fr-proj-3", job_id="fr-job-3", clip_id="fr-clip-3")
-    res = await user_client.get("/api/jobs/fr-job-3/frame?t=5.0")
-    assert res.status_code == 404
-    assert "Source video" in res.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_get_frame_requires_auth(anon_client):
-    res = await anon_client.get("/api/jobs/any-job/frame?t=5")
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_get_frame_job_not_found(user_client):
-    res = await user_client.get("/api/jobs/nonexistent/frame?t=5")
-    assert res.status_code == 404
-
-
 # ==================== ACCESS CONTROL TESTS ====================
 
 @pytest.mark.asyncio
@@ -630,21 +584,6 @@ async def test_source_video_other_user(user_client, db):
     await db.commit()
 
     res = await user_client.get("/api/jobs/ac-job-4/source-video")
-    assert res.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_frame_other_user(user_client, db):
-    """User cannot extract frames from another user's job."""
-    project = Project(id="ac-proj-5", user_id="other-user", name="Other")
-    db.add(project)
-    await db.flush()
-    job = JobRecord(id="ac-job-5", user_id="other-user", project_id="ac-proj-5",
-                    source_type="youtube", status="complete")
-    db.add(job)
-    await db.commit()
-
-    res = await user_client.get("/api/jobs/ac-job-5/frame?t=5")
     assert res.status_code == 404
 
 

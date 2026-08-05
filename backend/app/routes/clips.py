@@ -4,14 +4,13 @@ import json
 import logging
 import math
 import re
-import subprocess
 import uuid
 import weakref
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1488,60 +1487,6 @@ async def get_source_video(
     if response is None:
         raise HTTPException(status_code=404, detail="Source video not found")
     return response
-
-
-@router.get("/jobs/{job_id}/frame")
-async def get_frame(
-    job_id: str,
-    t: float = 0,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_approved),
-):
-    job = await get_job_access(db, job_id)
-    if not job or not await can_access_job(db, job, user):
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    source_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    await download_in_thread(get_storage_backend(), storage_keys.job_source(job_id), source_path)
-    if not source_path.exists():
-        raise HTTPException(status_code=404, detail="Source video not found")
-
-    if t < 0:
-        raise HTTPException(status_code=400, detail="t must be non-negative")
-
-    # Extract a single frame as JPEG using ffmpeg
-    frame_dir = settings.data_dir / "jobs" / job_id / "frames"
-    frame_dir.mkdir(parents=True, exist_ok=True)
-    frame_path = frame_dir / f"frame_{t:.3f}.jpg"
-
-    await run_in_thread(
-        _extract_frame, source_path, t, frame_path
-    )
-
-    if not frame_path.exists():
-        raise HTTPException(status_code=400, detail="Could not extract frame")
-
-    return FileResponse(
-        path=frame_path,
-        media_type="image/jpeg",
-        filename=f"frame_{t:.3f}.jpg",
-    )
-
-
-def _extract_frame(source_path, t, output_path):
-    """Extract a single frame at time t from the source video."""
-    subprocess.run(
-        [
-            "ffmpeg", "-y",
-            "-ss", str(t),
-            "-i", str(source_path),
-            "-frames:v", "1",
-            "-q:v", "2",
-            str(output_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
 
 
 @router.get("/clips/{clip_id}/caption-style")

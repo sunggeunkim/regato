@@ -65,6 +65,15 @@ It found `GET /api/jobs/{id}/thumbnail-strip`, which the clip editor's filmstrip
 The filmstrip is gone; the guard is what stops the next one.
 It matches on the path alone, because the method lives in the `fetch` options rather than in the URL.
 
+The same seam has an other side, and the mistake there is quieter still: a route nobody asks for.
+A URL with no route is at least a 404 in a network log; a route with no caller reports nothing at all, and keeps its handler, its imports and its tests for ever.
+`backend/tests/test_backend_api_reach.py` walks it the other way - every `/api` route the app answers has to be a route somebody names, either because the frontend builds the URL (the sibling guard's scan) or because this app composes it into a payload it sends, which is how a clip's `poster_url`, a scene's thumbnail and an export's `download_url` reach the browser without the frontend ever spelling them out.
+It reads those from the AST rather than as text, and leaves docstrings out, because a route named in prose is not a caller.
+What is left over is named in one of two lists with a reason: `REACHED_OUTSIDE_THE_APP` for the two the browser or the deployment does reach by other means (the OAuth login navigation, the liveness probe), and `NO_BROWSER_CALLER` for the six that nothing calls at all - each a capability the API offers that no page uses yet, recorded rather than removed because none of them costs anything until somebody calls it.
+The default answer for a route nobody asks for is still to delete it.
+It found `GET /api/jobs/{id}/frame`, which no page, no component and no payload has ever named, and which was the one route here that could not be left alone: it fetched the job's whole source video (up to two gigabytes) to answer one request, shelled out to ffmpeg through a bare `subprocess.run` with no timeout - the only ffmpeg call in the app outside the `run_ffmpeg` seam - while holding one of the four CPU-pool slots that belong to the pipeline's encoding, and wrote a full-resolution near-lossless JPEG per distinct timestamp into a `frames/` directory nothing has ever swept.
+That endpoint is gone.
+
 ## Architecture
 
 ### Backend (`backend/app/`)
