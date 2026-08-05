@@ -1,10 +1,18 @@
 import { useState, useEffect, useRef } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
-import UnifiedClipEditor from "./UnifiedClipEditor";
 import { updateClip, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
 import { useClipVersions } from "../contexts/ClipVersionsContext";
 import { resolveClipViews } from "../clipPreview";
+import { pageChunk } from "../pageChunk";
+
+// The editor is the largest thing in the app - the timeline, the word track,
+// the caption style editor and the segment panel, 36 KB of the bundle - and it
+// is opened for one clip at a time, on the cards somebody chooses to edit.
+// Loading it with the page meant every visitor downloaded it to look at a list
+// of clips. One chunk for all the cards, fetched the first time any of them
+// opens the editor.
+const editorChunk = pageChunk(() => import("./UnifiedClipEditor"));
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -37,6 +45,16 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [editDesc, setEditDesc] = useState(clip.description);
   const [showCaption, setShowCaption] = useState(false);
   const [showUnifiedEditor, setShowUnifiedEditor] = useState(false);
+  const [UnifiedClipEditor, setUnifiedClipEditor] = useState(() => editorChunk.component);
+
+  useEffect(() => {
+    if (!showUnifiedEditor || UnifiedClipEditor) return;
+    let alive = true;
+    editorChunk.load().then((loaded) => alive && setUnifiedClipEditor(() => loaded));
+    return () => {
+      alive = false;
+    };
+  }, [showUnifiedEditor, UnifiedClipEditor]);
 
   // Version management state. The versions themselves come from the page's
   // shared fetch rather than a request per card - see ClipVersionsContext.
@@ -379,11 +397,15 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
       {/* Unified Clip Editor (expanded below card) */}
       {showUnifiedEditor && (
         <div className="px-4 pb-4">
-          <UnifiedClipEditor
-            clip={{ ...clip, job_id: jobId }}
-            onSave={handleEditorSave}
-            onClose={() => setShowUnifiedEditor(false)}
-          />
+          {UnifiedClipEditor ? (
+            <UnifiedClipEditor
+              clip={{ ...clip, job_id: jobId }}
+              onSave={handleEditorSave}
+              onClose={() => setShowUnifiedEditor(false)}
+            />
+          ) : (
+            <div className="py-6 text-center text-sm text-gray-500">Loading editor...</div>
+          )}
         </div>
       )}
     </div>
