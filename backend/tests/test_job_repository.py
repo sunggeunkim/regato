@@ -135,7 +135,7 @@ async def test_list_user_jobs_filter_status(db, repo_user):
 
     jobs, total = await list_user_jobs(db, repo_user.id, status="complete")
     assert total == 1
-    assert jobs[0].id == "status-1"
+    assert jobs[0].job.id == "status-1"
 
 
 @pytest.mark.asyncio

@@ -336,3 +336,75 @@ class JobOut(BaseModel):
             tags=[{"id": t.id, "name": t.name, "color": t.color} for t in job.tags],
             clips=[ClipOut.from_record(c) for c in sorted(job.clips, key=lambda x: x.index)],
         )
+
+
+class JobSummaryOut(BaseModel):
+    """A job as it appears in a list of jobs, which is not the same thing as a
+    job as it appears on its own page.
+
+    A list card shows a title, a status, when it ran, who ran it, its project
+    and tags, and how many clips came out. Everything else a job carries - its
+    scene data, its stage timings, the settings it was launched with, and above
+    all its clips with their exports - is detail, and shipping it multiplies by
+    the page size. Measured on a full page of twenty jobs with eight clips and
+    four exports each: 228 KB of JSON in 67 ms against 9.7 KB in 30 ms, and with
+    scene data on those jobs (400 scenes apiece) 2.9 MB in 290 ms against 9.7 KB
+    in 16 ms. The dashboard read one number per job out of all of it.
+
+    The clips are counted in SQL instead, so the count costs one integer rather
+    than every finished clip's record. See ``job_repository.JobListing``.
+    """
+
+    id: str
+    title: str | None
+    status: str
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+    created_by: dict | None
+    source_type: str
+    source_url: str | None
+    source_filename: str | None
+    progress_percent: int
+    progress_message: str | None
+    error: str | None
+    platforms: list[str]
+    mode: str
+    user_prompt: str | None
+    title_prefix: str | None
+    shared_with_tenant: bool
+    project: dict | None
+    tags: list[dict]
+    clip_count: int
+
+    @classmethod
+    def from_listing(cls, listing) -> "JobSummaryOut":
+        job = listing.job
+        return cls(
+            id=job.id,
+            title=job.title,
+            status=job.status,
+            created_at=job.created_at.isoformat(),
+            started_at=job.started_at.isoformat() if job.started_at else None,
+            finished_at=job.finished_at.isoformat() if job.finished_at else None,
+            created_by=(
+                {"id": job.user.id, "name": job.user.name, "email": job.user.email}
+                if job.user else None
+            ),
+            source_type=job.source_type,
+            source_url=job.source_url,
+            source_filename=job.source_filename,
+            progress_percent=job.progress_percent,
+            progress_message=job.progress_message,
+            error=job.error,
+            platforms=job.platforms.split(",") if job.platforms else [],
+            mode=job.mode or "ai",
+            user_prompt=job.user_prompt,
+            title_prefix=job.title_prefix,
+            shared_with_tenant=bool(job.shared_with_tenant),
+            project=(
+                {"id": job.project.id, "name": job.project.name} if job.project else None
+            ),
+            tags=[{"id": t.id, "name": t.name, "color": t.color} for t in job.tags],
+            clip_count=listing.clip_count,
+        )

@@ -1,6 +1,8 @@
+from dataclasses import dataclass
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app import tenant_scope
 from app.db_models import ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
@@ -69,6 +71,51 @@ async def get_job(db: AsyncSession, job_id: str) -> JobRecord | None:
     return result.scalar_one_or_none()
 
 
+@dataclass(frozen=True)
+class JobListing:
+    """One row of a job list: the job, and how many clips it has.
+
+    The count comes as a number rather than as the clips themselves because a
+    list of jobs only ever shows how many there are. Loading the clips - and
+    every export of every clip - to call ``len`` on them is the whole page's
+    worth of finished-video metadata fetched and serialised so that one card
+    can print "8 clips".
+    """
+
+    job: JobRecord
+    clip_count: int
+
+
+# The columns a job listing reads. Everything else on the row is left in the
+# database: a job's scene data, its stage timings, its manual segments and its
+# caption/audio/overlay/story settings are all JSON blobs that no list shows,
+# and scene data in particular runs to hundreds of kilobytes on a long video -
+# twenty of those is the bulk of a dashboard's payload, fetched and thrown away.
+# Reading a deferred column later needs a second query, so nothing but
+# ``JobSummaryOut`` may be built from these rows.
+_LISTING_COLUMNS = (
+    JobRecord.id,
+    JobRecord.user_id,
+    JobRecord.project_id,
+    JobRecord.status,
+    JobRecord.source_type,
+    JobRecord.source_url,
+    JobRecord.source_filename,
+    JobRecord.title,
+    JobRecord.platforms,
+    JobRecord.mode,
+    JobRecord.user_prompt,
+    JobRecord.progress_percent,
+    JobRecord.progress_message,
+    JobRecord.error,
+    JobRecord.title_prefix,
+    JobRecord.shared_with_tenant,
+    JobRecord.started_at,
+    JobRecord.finished_at,
+    JobRecord.created_at,
+)
+
+
 async def list_user_jobs(
     db: AsyncSession,
     user_id: str,
@@ -78,19 +125,25 @@ async def list_user_jobs(
     page: int = 1,
     per_page: int = 20,
     active_tenant_id: str | None = None,
-) -> tuple[list[JobRecord], int]:
+) -> tuple[list[JobListing], int]:
     eager = [
-        selectinload(JobRecord.clips).selectinload(ClipRecord.exports),
+        load_only(*_LISTING_COLUMNS),
         selectinload(JobRecord.tags),
         selectinload(JobRecord.project),
-        selectinload(JobRecord.prompt_version),
         selectinload(JobRecord.user),  # Load creator info
     ]
+
+    clip_count = (
+        select(func.count(ClipRecord.id))
+        .where(ClipRecord.job_id == JobRecord.id)
+        .correlate(JobRecord)
+        .scalar_subquery()
+    )
 
     # Scope jobs to the active tenant context via the shared tenant-scope seam
     base_filter = tenant_scope.visible_jobs(user_id, active_tenant_id)
 
-    query = select(JobRecord).options(*eager).where(base_filter)
+    query = select(JobRecord, clip_count).options(*eager).where(base_filter)
     count_query = select(func.count(JobRecord.id)).where(base_filter)
 
     if project_id:
@@ -110,8 +163,8 @@ async def list_user_jobs(
     query = query.offset((page - 1) * per_page).limit(per_page)
 
     result = await db.execute(query)
-    jobs = list(result.scalars().all())
-    return jobs, total
+    listings = [JobListing(job=job, clip_count=count or 0) for job, count in result.all()]
+    return listings, total
 
 
 async def update_job(db: AsyncSession, job_id: str, **kwargs) -> None:

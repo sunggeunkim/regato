@@ -17,7 +17,7 @@ from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import create_job, get_job, list_user_jobs, update_job
-from app.models import JobOut
+from app.models import JobOut, JobSummaryOut
 from app.services.pipeline import (
     claim_pipeline,
     is_cancel_pending,
@@ -1276,7 +1276,7 @@ async def list_jobs(
         active_tenant_id=user.active_tenant_id,
     )
     return {
-        "jobs": [JobOut.from_record(j) for j in jobs],
+        "jobs": [JobSummaryOut.from_listing(j) for j in jobs],
         "total": total,
         "page": page,
         "per_page": per_page,

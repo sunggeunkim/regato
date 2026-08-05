@@ -57,7 +57,7 @@ export default function JobCard({ job }) {
             )}
             {job.status === "complete" && (
               <span className="text-xs text-gray-400">
-                {job.clips.length} clip{job.clips.length !== 1 ? "s" : ""}
+                {job.clip_count} clip{job.clip_count !== 1 ? "s" : ""}
               </span>
             )}
           </div>
