@@ -32,7 +32,7 @@ from app.services.pipeline import (
     request_cancel,
 )
 from app.services.source_cache import SourceDigest, source_key_for_url
-from app.services import json_io, storage_keys
+from app.services import http_cache, json_io, storage_keys
 from app.services.storage import (
     copy_in_thread,
     delete_prefix_in_thread,
@@ -889,6 +889,7 @@ async def job_events(
 @router.get("/jobs/{job_id}/transcript")
 async def get_transcript(
     job_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
@@ -902,6 +903,21 @@ async def get_transcript(
         storage_keys.job_transcript(job_id),
         transcript_path,
     )
+    # This is the biggest document the app serves that is not video, and it is
+    # asked for once by the job page's transcript viewer and again in full every
+    # time anybody opens a clip editor - twenty-one asks over a twenty-clip
+    # review, of which twenty were for a document that had not moved. The stat
+    # comes before the read so a browser that already has this version is
+    # answered without the file being opened at all, and it doubles as the
+    # existence check.
+    try:
+        stat_result = os.stat(transcript_path)
+    except OSError:
+        raise HTTPException(status_code=404, detail="Transcript not available") from None
+    etag = http_cache.etag_for_stat(stat_result)
+    if http_cache.is_unchanged(request.headers.get("if-none-match"), etag):
+        return http_cache.not_modified(etag)
+
     # The file is already the response. Parsing it into Python only to have
     # FastAPI walk the result and encode it again is the same document built
     # twice, and on an hour of speech that is 118 ms with the event loop held
@@ -911,7 +927,11 @@ async def get_transcript(
     if raw is None:
         raise HTTPException(status_code=404, detail="Transcript not available")
 
-    return Response(content=raw, media_type="application/json")
+    return Response(
+        content=raw,
+        media_type="application/json",
+        headers={"ETag": etag, "Cache-Control": http_cache.CACHE_CONTROL},
+    )
 
 
 @router.patch("/jobs/{job_id}/transcript")

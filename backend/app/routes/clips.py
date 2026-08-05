@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import uuid
@@ -31,7 +32,7 @@ from app.db_models import ClipRecord, User
 from app.job_repository import create_job, get_job, get_job_access, update_job
 from app.models import ClipOut, Word
 from app.services import captioner, exporter, merger, subtitle_generator
-from app.services import json_io, storage_keys, zip_stream
+from app.services import http_cache, json_io, storage_keys, zip_stream
 from app.services.clip_renderer import (
     RenderRequest,
     default_render_deps,
@@ -2398,8 +2399,23 @@ async def download_clip(
     clip_path = (clip_dir / filename).resolve()
     if not str(clip_path).startswith(str(clip_dir) + "/"):
         raise HTTPException(status_code=400, detail="Invalid filename")
-    if not clip_path.exists():
-        raise HTTPException(status_code=404, detail="Clip not found")
+    try:
+        stat_result = os.stat(clip_path)
+    except OSError:
+        raise HTTPException(status_code=404, detail="Clip not found") from None
+
+    # The point of the old "no-store" here was that a clip's files are rewritten
+    # in place - re-caption a clip and {name}_captioned.mp4 is different video
+    # under the same name - so a browser holding yesterday's copy must not show
+    # it. Forbidding the copy is one way to get that and the expensive one: a
+    # card's poster and a clip's whole video came down again on every page view.
+    # Revalidating gets the same guarantee for a round trip with no body, and
+    # the validator moves the moment a render rewrites the file, because it is
+    # this file's own size and modification time - the very string the response
+    # below carries, so the two answers name the same version.
+    etag = http_cache.etag_for_stat(stat_result)
+    if http_cache.is_unchanged(request.headers.get("if-none-match"), etag):
+        return http_cache.not_modified(etag)
 
     # Everything a render writes under a job's clips directory comes back
     # through here, and not all of it is video - a clip's poster is a JPEG. The
@@ -2409,9 +2425,7 @@ async def download_clip(
         path=clip_path,
         media_type=media_type_for(filename) or "application/octet-stream",
         filename=filename,
+        stat_result=stat_result,
     )
-    # Prevent caching to ensure edited videos are always fresh
-    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-    response.headers["Pragma"] = "no-cache"
-    response.headers["Expires"] = "0"
+    response.headers["Cache-Control"] = http_cache.CACHE_CONTROL
     return response
