@@ -220,3 +220,34 @@ def can_read_job(job, user, tenant_role: str | None) -> bool:
     if job.project_id and tenant_role is not None:
         return True
     return False
+
+
+# --------------------------------------------------------------------------
+# Is the role worth fetching?
+# --------------------------------------------------------------------------
+#
+# Each grant above takes a role the caller had to go and get, and getting it is
+# two queries: the resource's project, and the caller's membership of that
+# project's tenant. For most requests those two queries change nothing - a
+# person looking at their own work is admitted by the first rule, whatever
+# their role - and this is the hottest decision in the app, made before every
+# clip download, every range request a video player makes and every cell in the
+# scene picker's grid.
+#
+# So each grant has a companion saying whether its answer can still move. The
+# companions are written in terms of the grant itself rather than by repeating
+# its first rules, because a second copy of a visibility rule is exactly how the
+# two end up disagreeing: asking the grant with no role gives precisely the
+# answer ownership and admin decide, and a caller refused on that basis can only
+# be admitted by the last rule, which needs a tenant to hang a role on.
+
+
+def job_needs_tenant_role(job, user) -> bool:
+    """Whether fetching ``user``'s tenant role can change ``can_read_job``."""
+    return bool(job.project_id) and not can_read_job(job, user, None)
+
+
+def project_needs_tenant_role(project, user, *, write: bool) -> bool:
+    """Whether fetching ``user``'s tenant role can change the project grant."""
+    grant = can_write_project if write else can_read_project
+    return bool(project.tenant_id) and not grant(project, user, None)

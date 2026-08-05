@@ -8,12 +8,15 @@ the creator, and the job's own scene data, which runs to hundreds of kilobytes
 on a long video. Six queries and a page of JSON, thrown away before the
 response is written, on endpoints that serve a video or a thumbnail.
 
-Two shapes fix it, and these tests pin both:
+Three shapes fix it, and these tests pin all of them:
 
 * a handler holding a job id asks for an *access row* (``get_job_access``) -
   the columns the decision reads and no relationships;
 * a handler holding a clip already has the clip's job, because ``get_clip``
-  loads it - so it reads ``clip.job`` rather than fetching the job again.
+  loads it - so it reads ``clip.job`` rather than fetching the job again;
+* the decision itself asks for the caller's tenant role only where that role
+  can still change its answer, which for somebody looking at their own work is
+  never - and that is most requests.
 
 The tests count queries and look at what those queries select, because the
 query shape is the reason for the cost.
@@ -24,7 +27,7 @@ import json
 import pytest
 from sqlalchemy import event
 
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord
+from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project
 from app.config import settings
 
 
@@ -265,6 +268,174 @@ async def test_tagging_a_job_does_not_read_the_job_itself(user_client, db):
         res = await user_client.delete("/api/jobs/tagged-job/tags/a-tag")
     assert res.status_code == 200
     assert not q.reads_scene_data(), q.job_reads
+
+
+async def _seed_tenant_job(db, job_id: str, *, owner: str, member: str | None = "user-1"):
+    """A job filed in a tenant's project - the shape a real deployment has."""
+    from app.db_models import Tenant, TenantMembership, User
+
+    existing = await db.get(Tenant, "ten-1")
+    if existing is None:
+        db.add(Tenant(id="ten-1", name="A workspace"))
+        db.add(Project(id="proj-1", user_id="user-1", name="A project", tenant_id="ten-1"))
+        if member:
+            db.add(
+                TenantMembership(
+                    id="mem-1", tenant_id="ten-1", user_id=member, role="member"
+                )
+            )
+    if owner != "user-1" and await db.get(User, owner) is None:
+        db.add(
+            User(
+                id=owner,
+                email=f"{owner}@test.com",
+                name=owner,
+                google_id=f"google-{owner}",
+                role="approved",
+            )
+        )
+    db.add(
+        JobRecord(
+            id=job_id,
+            user_id=owner,
+            project_id="proj-1",
+            source_type="youtube",
+            status="complete",
+        )
+    )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_serving_your_own_clip_asks_for_no_project_and_no_role(user_client, db):
+    """The role cannot change the answer for a job the caller owns.
+
+    A real job lives in a project, and a real project belongs to a workspace, so
+    the decision used to fetch that project and then the caller's membership of
+    that workspace - two queries, on every card's poster and every range request
+    a video player makes, to re-derive an answer the job's own ``user_id`` had
+    already given.
+    """
+    await _seed_tenant_job(db, "own-tenant-job", owner="user-1")
+    _write_clip_file("own-tenant-job", "clip_0_instagram.mp4")
+
+    with _Queries() as q:
+        res = await user_client.get("/api/clips/own-tenant-job/clip_0_instagram.mp4")
+
+    assert res.status_code == 200
+    assert not any("FROM projects" in s for s in q.statements), q.statements
+    assert not any("FROM tenant_memberships" in s for s in q.statements), q.statements
+    # Who is asking, and who owns this job. Nothing else.
+    assert len(q.statements) == 2, q.statements
+
+
+@pytest.mark.asyncio
+async def test_a_batch_of_your_own_clips_asks_for_no_role_either(user_client, db):
+    """One membership query for a whole batch was still one too many."""
+    await _seed_tenant_job(db, "own-batch-job", owner="user-1")
+    for index in range(4):
+        db.add(
+            ClipRecord(
+                id=f"own-batch-job-clip-{index}",
+                job_id="own-batch-job",
+                index=index,
+                title=f"Clip {index}",
+                start_time=0.0,
+                end_time=5.0,
+                duration=5.0,
+                virality_score=5,
+            )
+        )
+    await db.commit()
+
+    with _Queries() as q:
+        res = await user_client.post(
+            "/api/clips/delete",
+            json={"clip_ids": [f"own-batch-job-clip-{i}" for i in range(4)]},
+        )
+
+    assert res.status_code == 200
+    assert not any("FROM tenant_memberships" in s for s in q.statements), q.statements
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_member_is_still_admitted_to_a_colleagues_job(user_client, db):
+    """The saving is the query, not the grant: where the role decides, it is asked for."""
+    await _seed_tenant_job(db, "shared-job", owner="colleague-1")
+    _write_clip_file("shared-job", "clip_0_instagram.mp4")
+
+    with _Queries() as q:
+        res = await user_client.get("/api/clips/shared-job/clip_0_instagram.mp4")
+
+    assert res.status_code == 200
+    assert any("FROM tenant_memberships" in s for s in q.statements), q.statements
+
+
+@pytest.mark.asyncio
+async def test_a_non_member_is_still_refused_a_workspace_job(user_client, db):
+    """And where the role refuses, it still refuses."""
+    await _seed_tenant_job(db, "closed-job", owner="colleague-2", member=None)
+    _write_clip_file("closed-job", "clip_0_instagram.mp4")
+
+    res = await user_client.get("/api/clips/closed-job/clip_0_instagram.mp4")
+    assert res.status_code == 404
+
+
+def test_the_role_is_skipped_only_where_it_cannot_change_the_answer():
+    """The companion agrees with the grant it is written from, in every case.
+
+    This is the whole safety argument for not fetching the role: wherever
+    ``job_needs_tenant_role`` says no, the grant must give the same answer for
+    every role there is, including the ones that would have admitted the caller.
+    """
+    from types import SimpleNamespace
+
+    from app import tenant_scope
+
+    users = [
+        SimpleNamespace(id="u1", role="approved"),
+        SimpleNamespace(id="u1", role="admin"),
+    ]
+    jobs = [
+        SimpleNamespace(user_id=owner, project_id=project)
+        for owner in ("u1", "u2")
+        for project in (None, "p1")
+    ]
+    roles = (None, "viewer", "member", "admin", "owner")
+
+    for user in users:
+        for job in jobs:
+            answers = {tenant_scope.can_read_job(job, user, role) for role in roles}
+            if tenant_scope.job_needs_tenant_role(job, user):
+                assert len(answers) > 1, (job, user)
+            else:
+                assert len(answers) == 1, (job, user)
+
+
+def test_a_project_grant_skips_the_role_only_where_it_cannot_decide():
+    """The same argument for the two project grants."""
+    from types import SimpleNamespace
+
+    from app import tenant_scope
+
+    users = [
+        SimpleNamespace(id="u1", role="approved"),
+        SimpleNamespace(id="u1", role="admin"),
+    ]
+    projects = [
+        SimpleNamespace(user_id=owner, tenant_id=tenant)
+        for owner in ("u1", "u2")
+        for tenant in (None, "t1")
+    ]
+    roles = (None, "viewer", "member", "admin", "owner")
+
+    for write in (False, True):
+        grant = tenant_scope.can_write_project if write else tenant_scope.can_read_project
+        for user in users:
+            for project in projects:
+                answers = {grant(project, user, role) for role in roles}
+                needed = tenant_scope.project_needs_tenant_role(project, user, write=write)
+                assert needed == (len(answers) > 1), (project, user, write)
 
 
 @pytest.mark.asyncio

@@ -116,7 +116,11 @@ async def can_access_project(db: AsyncSession, project_id: str, user: User) -> P
     project = result.scalar_one_or_none()
     if not project:
         return None
-    role = await get_tenant_role(db, project.tenant_id, user.id) if project.tenant_id else None
+    role = (
+        await get_tenant_role(db, project.tenant_id, user.id)
+        if tenant_scope.project_needs_tenant_role(project, user, write=False)
+        else None
+    )
     return project if tenant_scope.can_read_project(project, user, role) else None
 
 
@@ -125,7 +129,11 @@ async def can_write_project(db: AsyncSession, project_id: str, user: User) -> Pr
     project = result.scalar_one_or_none()
     if not project:
         return None
-    role = await get_tenant_role(db, project.tenant_id, user.id) if project.tenant_id else None
+    role = (
+        await get_tenant_role(db, project.tenant_id, user.id)
+        if tenant_scope.project_needs_tenant_role(project, user, write=True)
+        else None
+    )
     return project if tenant_scope.can_write_project(project, user, role) else None
 
 
@@ -142,10 +150,30 @@ async def can_access_jobs(db: AsyncSession, jobs: list[JobRecord], user: User) -
     The project lookup stays a ``db.get`` so a caller that already holds the
     project - anything that fetched its job with ``job_repository.get_job``,
     which eager-loads it - pays nothing for it.
+
+    Most requests resolve nothing at all, because most requests are somebody
+    looking at their own work: a job the caller owns, and any job at all for an
+    admin, is admitted whatever their role in the tenant, so the project and the
+    membership are two queries spent on an answer already given.
+    ``tenant_scope.job_needs_tenant_role`` is what says so, and it says it in
+    terms of the grant rather than by repeating it. Measured on the app's
+    hottest endpoint - serving a clip's own file, one per card on a job page and
+    one per range request a video player makes - that is 4 statements against 2
+    for a job in a tenant's project.
     """
-    projects: dict[str, Project | None] = {}
+    allowed: set[str] = set()
+    undecided: list[JobRecord] = []
     for job in jobs:
-        if job.project_id and job.project_id not in projects:
+        if tenant_scope.job_needs_tenant_role(job, user):
+            undecided.append(job)
+        elif tenant_scope.can_read_job(job, user, None):
+            allowed.add(job.id)
+    if not undecided:
+        return allowed
+
+    projects: dict[str, Project | None] = {}
+    for job in undecided:
+        if job.project_id not in projects:
             projects[job.project_id] = await db.get(Project, job.project_id)
 
     tenant_ids = {p.tenant_id for p in projects.values() if p and p.tenant_id}
@@ -159,9 +187,8 @@ async def can_access_jobs(db: AsyncSession, jobs: list[JobRecord], user: User) -
         )
         roles = dict(result.all())
 
-    allowed: set[str] = set()
-    for job in jobs:
-        project = projects.get(job.project_id) if job.project_id else None
+    for job in undecided:
+        project = projects.get(job.project_id)
         role = roles.get(project.tenant_id) if project and project.tenant_id else None
         if tenant_scope.can_read_job(job, user, role):
             allowed.add(job.id)

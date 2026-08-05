@@ -21,15 +21,53 @@ were named.
 import pytest
 from sqlalchemy import func, select
 
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord, Project
+from app.db_models import (
+    ClipExportRecord,
+    ClipRecord,
+    JobRecord,
+    Project,
+    Tenant,
+    TenantMembership,
+    User,
+)
 from tests.test_job_access_row import _Queries, _seed_job
 
 
-async def _seed_project_job(db, job_id: str, *, clips: int, user_id: str = "user-1"):
-    """A job in a project, which is what makes the access check ask the
-    database anything at all - a project-less job is decided from the job row."""
+async def _seed_project_job(
+    db,
+    job_id: str,
+    *,
+    clips: int,
+    user_id: str = "user-1",
+    tenant_id: str | None = None,
+):
+    """A job in a project, optionally inside a workspace the caller belongs to.
+
+    A job the caller owns is decided from the job row alone, so a batch of those
+    asks the database for neither the project nor the role. Passing a
+    ``tenant_id`` with a ``user_id`` other than the caller's is what makes the
+    decision need both, which is the case worth counting.
+    """
     project_id = f"{job_id}-project"
-    db.add(Project(id=project_id, user_id=user_id, name="A project"))
+    if tenant_id:
+        db.add(Tenant(id=tenant_id, name="A workspace"))
+        db.add(
+            TenantMembership(
+                id=f"{tenant_id}-member", tenant_id=tenant_id, user_id="user-1", role="member"
+            )
+        )
+        if user_id != "user-1":
+            db.add(
+                User(
+                    id=user_id,
+                    email=f"{user_id}@test.com",
+                    name=user_id,
+                    google_id=f"google-{user_id}",
+                    role="approved",
+                )
+            )
+        await db.flush()
+    db.add(Project(id=project_id, user_id=user_id, name="A project", tenant_id=tenant_id))
     await db.flush()
     job = JobRecord(
         id=job_id,
@@ -124,8 +162,15 @@ async def test_merging_a_batch_costs_the_same_whatever_its_size(
 
 @pytest.mark.asyncio
 async def test_a_batch_asks_for_the_tenant_role_once(user_client, db):
-    """Resolving the caller's role is per distinct project, not per clip."""
-    await _seed_project_job(db, "role-job", clips=10)
+    """Resolving the caller's role is per distinct project, not per clip.
+
+    A colleague's clips in a shared workspace, because that is the only shape
+    where the role is asked for at all - a batch of the caller's own clips is
+    decided from the job rows and asks for neither.
+    """
+    await _seed_project_job(
+        db, "role-job", clips=10, user_id="colleague-1", tenant_id="ten-role"
+    )
 
     with _Queries() as q:
         res = await user_client.post(
@@ -136,7 +181,7 @@ async def test_a_batch_asks_for_the_tenant_role_once(user_client, db):
 
     role_reads = [s for s in q.statements if "FROM tenant_memberships" in s]
     project_reads = [s for s in q.statements if "FROM projects" in s]
-    assert len(role_reads) <= 1, role_reads
+    assert len(role_reads) == 1, role_reads
     assert len(project_reads) == 1, project_reads
 
 
