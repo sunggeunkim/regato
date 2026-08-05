@@ -43,6 +43,12 @@ from app.services.pipeline import run_pipeline
 
 async def _job(db, job_id, *, source_key, force_transcribe=False, project_id="p_t1",
                user_id="alice", source_type="youtube"):
+    """A job about one video, optionally one that transcribes from scratch.
+
+    The reuse tests have the same helper without the flag; it is repeated here
+    rather than widened there so that a test about forcing says on its own face
+    which of its jobs forces and which does not.
+    """
     await create_job(
         db,
         job_id=job_id,
