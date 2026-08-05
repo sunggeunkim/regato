@@ -12,17 +12,28 @@ handler is a coroutine on the same loop, so an endpoint that stores an uploaded
 video or pulls a clip back down stops the process exactly the same way - and
 those endpoints move the same files.
 
-These tests pin the property both ways: every transfer the render path, the
-download stage and the route handlers make happens on some other thread, a slow
-transfer leaves the loop free to run other coroutines meanwhile, and no module
-outside `storage.py` calls the blocking `upload`/`download` directly.
+Removing is the same rule, and it is the one that hides: a delete moves no
+bytes, so it reads as free. It is still a round trip the caller waits out, and
+`delete_prefix` is a paged listing plus a batched delete per page - the cost
+grows with how much is filed under the prefix, which for a finished job is its
+source video, its transcript, a thumbnail per scene and seven objects per clip.
+The local half is the same shape: removing a job's directory is one system call
+per file it holds.
+
+These tests pin the property both ways: every transfer and every removal the
+render path, the download stage and the route handlers make happens on some
+other thread, a slow transfer leaves the loop free to run other coroutines
+meanwhile, and no module outside `storage.py` calls the blocking
+`upload`/`download`/`delete`/`delete_prefix` directly.
 """
 
 import ast
 import asyncio
+import shutil
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -46,6 +57,15 @@ class _ThreadRecordingStorage:
         if key in self._store and not Path(local_path).exists():
             Path(local_path).parent.mkdir(parents=True, exist_ok=True)
             Path(local_path).write_bytes(self._store[key])
+
+    def delete(self, key):
+        self.threads.append(("delete", threading.current_thread().name))
+        self._store.pop(key, None)
+
+    def delete_prefix(self, prefix):
+        self.threads.append(("delete_prefix", threading.current_thread().name))
+        for key in [k for k in self._store if k.startswith(prefix)]:
+            del self._store[key]
 
 
 class _SlowStorage:
@@ -327,11 +347,22 @@ async def test_reading_and_writing_a_transcript_stays_off_the_loop(
     assert all(name != loop_thread for _, name in recording_backend.threads)
 
 
-BLOCKING_TRANSFERS = ("upload", "download")
+BLOCKING_STORE_CALLS = ("upload", "download", "delete", "delete_prefix")
+
+#: `delete` is not only a storage method, so two receivers are let through by
+#: name: `db.delete(...)` is the SQLAlchemy session's own removal, and
+#: `@router.delete(...)` is FastAPI's decorator for the HTTP verb. Neither is a
+#: network call the loop waits on.
+#:
+#: This allowlist is the guard's weak point, and worth knowing about rather than
+#: waving through: it keys on what a variable is *called*, so renaming the
+#: session parameter would turn the test red for no reason. It is the price of
+#: matching on a method name at all.
+ALLOWED_DELETE_RECEIVERS = {"db", "router"}
 
 
-def _blocking_transfer_offenders(tree: ast.AST, label: str) -> list[str]:
-    """Every mention of a blocking transfer method in one parsed module.
+def _blocking_store_offenders(tree: ast.AST, label: str) -> list[str]:
+    """Every mention of a blocking store method in one parsed module.
 
     It matches the *name* wherever it appears, rather than only in the function
     position of a call. Handing the method somewhere else to be called later
@@ -348,18 +379,21 @@ def _blocking_transfer_offenders(tree: ast.AST, label: str) -> list[str]:
     can answer, and a guard is worth having for the honest mistakes rather than
     against someone determined to get round it.
     """
-    return [
-        f"{label}:{node.lineno} {ast.unparse(node)}"
-        for node, name in _methods_named(tree)
-        if name in BLOCKING_TRANSFERS
-    ]
+    offenders = []
+    for node, name, receiver in _methods_named(tree):
+        if name not in BLOCKING_STORE_CALLS:
+            continue
+        if name == "delete" and ast.unparse(receiver) in ALLOWED_DELETE_RECEIVERS:
+            continue
+        offenders.append(f"{label}:{node.lineno} {ast.unparse(node)}")
+    return offenders
 
 
 def _methods_named(tree: ast.AST):
-    """Yield ``(node, method_name)`` for every place a method is named."""
+    """Yield ``(node, method_name, receiver)`` for every place a method is named."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
-            yield node, node.attr
+            yield node, node.attr, node.value
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -368,16 +402,129 @@ def _methods_named(tree: ast.AST):
             and isinstance(node.args[1], ast.Constant)
             and isinstance(node.args[1].value, str)
         ):
-            yield node, node.args[1].value
+            yield node, node.args[1].value, node.args[0]
 
 
-def test_nothing_names_the_blocking_transfer_directly():
+@pytest.mark.asyncio
+async def test_deleting_a_job_clears_its_objects_off_the_loop(
+    user_client, db, recording_backend
+):
+    """Deleting a job is the most expensive store operation in the app.
+
+    `delete_prefix` is not one request: it pages a listing of everything filed
+    under the job - the source video, the transcript, a thumbnail per scene and
+    seven objects per clip - and sends a batched delete per page. Measured
+    against MinIO on loopback that is 78 ms for a 200-object job with nothing
+    else served meanwhile, and a store on another machine is worse.
+    """
+    from app.db_models import JobRecord
+
+    db.add(
+        JobRecord(id="off-loop-del", user_id="user-1", source_type="youtube", status="complete")
+    )
+    await db.commit()
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.delete("/api/jobs/off-loop-del")
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["delete_prefix"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_clip_delete_clears_every_clip_off_the_loop(
+    user_client, db, recording_backend
+):
+    """One request, one prefix sweep per clip, and they are serial - so the
+    stall is the per-clip cost times the size of the batch (168 ms for twenty
+    clips against MinIO on loopback)."""
+    from tests.test_batch_download import _create_job_with_clips
+
+    await _create_job_with_clips(db, job_id="off-loop-clip-del")
+    clip_ids = ["clip-off-loop-clip-del-0", "clip-off-loop-clip-del-1"]
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.post("/api/clips/delete", json={"clip_ids": clip_ids})
+    assert res.status_code == 200, res.text
+
+    kinds = [kind for kind, _ in recording_backend.threads]
+    assert kinds == ["delete_prefix"] * len(clip_ids)
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_project_asset_delete_stays_off_the_loop(
+    user_client, db, recording_backend
+):
+    """The overlay, audio and watermark endpoints each remove one object. A
+    single delete moves no bytes, which is why every one of them was written
+    inline - but it is still a round trip the whole process waits out."""
+    project = await user_client.post("/api/projects", json={"name": "Assets"})
+    project_id = project.json()["id"]
+
+    created = await user_client.post(
+        f"/api/projects/{project_id}/overlays",
+        files={"file": ("intro.png", b"image bytes", "image/png")},
+        data={"overlay_type": "intro"},
+    )
+    assert created.status_code == 200, created.text
+    recording_backend.threads.clear()
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.delete(f"/api/overlays/{created.json()['id']}")
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["delete"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_job_directory_is_removed_off_the_loop(tmp_path):
+    """The local half of the same rule. A job's directory holds its source
+    video and every file every render of every clip wrote, so removing it is
+    one system call per file and the time it takes is a property of the job."""
+    from app.services.storage import rmtree_in_thread
+
+    job_dir = tmp_path / "job"
+    (job_dir / "clips").mkdir(parents=True)
+    for i in range(5):
+        (job_dir / "clips" / f"clip_{i}.mp4").write_bytes(b"video")
+
+    seen: list[str] = []
+    real_rmtree = shutil.rmtree
+
+    def recording_rmtree(path, ignore_errors=False):
+        seen.append(threading.current_thread().name)
+        return real_rmtree(path, ignore_errors=ignore_errors)
+
+    with mock.patch.object(shutil, "rmtree", recording_rmtree):
+        await rmtree_in_thread(job_dir)
+
+    assert seen and all(name != threading.current_thread().name for name in seen)
+    assert not job_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_removing_a_directory_that_is_gone_is_not_an_error(tmp_path):
+    """Local mode deletes a job's files itself and a job can be deleted twice.
+    The caller wants the directory gone, and it is."""
+    from app.services.storage import rmtree_in_thread
+
+    await rmtree_in_thread(tmp_path / "never-existed")
+
+
+def test_nothing_names_a_blocking_store_call_directly():
     """The seam only helps if everything goes through it.
 
-    `upload`/`download` on a backend block the calling thread outright, so a
-    single direct call from a coroutine reintroduces the whole problem for that
-    file. Only `storage.py` - which is where the threading happens - may name
-    them.
+    `upload`/`download`/`delete`/`delete_prefix` on a backend block the calling
+    thread outright, so a single direct call from a coroutine reintroduces the
+    whole problem for that file. Only `storage.py` - which is where the
+    threading happens - may name them.
+
+    `delete` is also the name of two things that are not this at all, and both
+    are let through by their receiver: see `ALLOWED_DELETE_RECEIVERS`. Anything
+    else naming one of these gets flagged and has to justify itself here.
     """
     app_dir = Path(__file__).resolve().parent.parent / "app"
     offenders = []
@@ -385,7 +532,7 @@ def test_nothing_names_the_blocking_transfer_directly():
     for path in sorted(app_dir.rglob("*.py")):
         if path.name == "storage.py":
             continue
-        offenders += _blocking_transfer_offenders(ast.parse(path.read_text()), path.name)
+        offenders += _blocking_store_offenders(ast.parse(path.read_text()), path.name)
 
     assert offenders == []
 
@@ -402,9 +549,15 @@ def test_nothing_names_the_blocking_transfer_directly():
         pytest.param("await asyncio.to_thread(backend.upload, path, key)", id="threaded by hand"),
         pytest.param("callbacks = {'put': backend.upload}", id="stored in a structure"),
         pytest.param('getattr(backend, "download")(key, path)', id="reached by getattr"),
+        pytest.param("backend.delete(key)", id="a removal, called outright"),
+        pytest.param("backend.delete_prefix(prefix)", id="a prefix sweep"),
+        pytest.param(
+            "get_storage_backend().delete(key)",
+            id="a removal on a receiver that is not in the allowlist",
+        ),
     ],
 )
-def test_the_guard_catches_every_way_of_naming_a_blocking_transfer(source):
+def test_the_guard_catches_every_way_of_naming_a_blocking_store_call(source):
     """A guard that only reads the function position of a call is not a guard.
 
     Every one of these blocks the thread it eventually runs on, and all but the
@@ -414,7 +567,7 @@ def test_the_guard_catches_every_way_of_naming_a_blocking_transfer(source):
     """
     tree = ast.parse(f"async def f():\n    {source}\n")
 
-    assert _blocking_transfer_offenders(tree, "sample.py") != []
+    assert _blocking_store_offenders(tree, "sample.py") != []
 
 
 @pytest.mark.parametrize(
@@ -424,12 +577,37 @@ def test_the_guard_catches_every_way_of_naming_a_blocking_transfer(source):
         pytest.param("downloads = []", id="a bare name, not an attribute"),
         pytest.param("form.upload_field.clear()", id="a name that merely contains it"),
         pytest.param('getattr(backend, "stream")(key)', id="getattr for a method not on the list"),
+        pytest.param("db.delete(job)", id="the session's own removal"),
+        pytest.param(
+            "@router.delete('/jobs/{job_id}')\nasync def f():\n    pass\n",
+            id="the route decorator for the HTTP verb",
+        ),
     ],
 )
 def test_the_guard_leaves_unrelated_names_alone(source):
     """The other half: matching on a method name is blunt, so it has to be
     blunt in only one direction. A guard that fires on anything shaped a bit
-    like a transfer gets switched off by the first person it inconveniences."""
+    like a transfer gets switched off by the first person it inconveniences.
+
+    The last two are the exemptions `ALLOWED_DELETE_RECEIVERS` exists for.
+    Neither is a call to a store, and both are everywhere in this app.
+    """
     tree = ast.parse(source)
 
-    assert _blocking_transfer_offenders(tree, "sample.py") == []
+    assert _blocking_store_offenders(tree, "sample.py") == []
+
+
+def test_the_delete_exemption_is_the_receiver_rather_than_the_method():
+    """The narrowness of the carve-out, stated as a test.
+
+    `db.delete(...)` is allowed and `backend.delete(...)` is not, and the only
+    thing separating them is what the receiver is called. That is the guard's
+    weak point rather than a feature, so it is worth being explicit that it is
+    the receiver doing the work - if this ever stops being true, the carve-out
+    has widened into a hole.
+    """
+    allowed = ast.parse("db.delete(job)")
+    flagged = ast.parse("backend.delete(job)")
+
+    assert _blocking_store_offenders(allowed, "sample.py") == []
+    assert _blocking_store_offenders(flagged, "sample.py") != []

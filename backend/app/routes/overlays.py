@@ -11,7 +11,7 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import Overlay, User
 from app.services import storage_keys
-from app.services.storage import get_storage_backend, upload_in_thread
+from app.services.storage import delete_in_thread, get_storage_backend, upload_in_thread
 
 router = APIRouter()
 
@@ -158,7 +158,10 @@ async def delete_overlay(
     file_path = settings.data_dir / "projects" / overlay.project_id / "overlays" / overlay.filename
     if file_path.exists():
         file_path.unlink()
-    get_storage_backend().delete(storage_keys.project_overlay(overlay.project_id, overlay.filename))
+    await delete_in_thread(
+        get_storage_backend(),
+        storage_keys.project_overlay(overlay.project_id, overlay.filename),
+    )
 
     await db.delete(overlay)
     await db.commit()

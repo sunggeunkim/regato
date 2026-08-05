@@ -290,6 +290,33 @@ async def download_in_thread(backend: "StorageBackend", key: str, local_path: Pa
     await asyncio.to_thread(backend.download, key, local_path)
 
 
+async def delete_in_thread(backend: "StorageBackend", key: str) -> None:
+    """Remove one object from the store without stopping the event loop.
+
+    Deleting moves no bytes, which is why it reads as cheap and why every call
+    site made it inline. It is still a request over the network and the caller
+    waits for the answer: against the object store this app is deployed with -
+    Garage on another machine on the LAN - that is a round trip the whole
+    process sits out.
+    """
+    await asyncio.to_thread(backend.delete, key)
+
+
+async def delete_prefix_in_thread(backend: "StorageBackend", prefix: str) -> None:
+    """Remove everything filed under a prefix, off the event loop.
+
+    This is the expensive one. It is not a single request: it pages through a
+    listing of the prefix and then sends a batched delete per page, so the cost
+    grows with how much is stored under it - a finished job is its source
+    video, a transcript, a scene thumbnail per scene and seven objects per clip,
+    which runs to hundreds. Measured against MinIO on loopback, deleting a
+    200-object job froze the loop for 78 ms and a batch delete of 20 clips for
+    168 ms; a store reached over a network is worse, and neither number is one
+    a request should be spending with everything else stopped.
+    """
+    await asyncio.to_thread(backend.delete_prefix, prefix)
+
+
 async def copy_in_thread(src: Path, dst: Path) -> None:
     """Duplicate a local file off the event loop.
 
@@ -299,6 +326,20 @@ async def copy_in_thread(src: Path, dst: Path) -> None:
     the last byte lands.
     """
     await asyncio.to_thread(shutil.copyfile, src, dst)
+
+
+async def rmtree_in_thread(path: Path) -> None:
+    """Remove a directory and everything in it, off the event loop.
+
+    The local half of :func:`delete_prefix_in_thread`, and unbounded for the
+    same reason: a job's directory holds its source video and every file every
+    render of every clip wrote. Removing it is one system call per file, so the
+    time it takes is a property of the job rather than a constant, and a
+    directory nobody thought would be large is exactly the one that is.
+
+    A path that is not there is not an error - the caller wants it gone.
+    """
+    await asyncio.to_thread(shutil.rmtree, path, True)
 
 
 # Singleton for the StorageBackend protocol. Lazy-initialised on first call

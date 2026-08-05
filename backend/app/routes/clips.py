@@ -38,6 +38,8 @@ from app.services.clip_renderer import (
 )
 from app.services.storage import (
     copy_in_thread,
+    delete_in_thread,
+    delete_prefix_in_thread,
     download_in_thread,
     get_storage_backend,
     upload_in_thread,
@@ -256,7 +258,9 @@ async def delete_clips_endpoint(
                 f.unlink(missing_ok=True)
 
         # Delete all R2 objects matching the clip prefix
-        get_storage_backend().delete_prefix(storage_keys.clip_prefix(job_id, clip_name))
+        await delete_prefix_in_thread(
+            get_storage_backend(), storage_keys.clip_prefix(job_id, clip_name)
+        )
 
     return {"ok": True, "deleted": len(clip_records)}
 
@@ -2002,7 +2006,9 @@ async def delete_clip_version(
         if filename:
             local_path = clips_dir / filename
             local_path.unlink(missing_ok=True)
-            get_storage_backend().delete(storage_keys.clip_export(job_id, filename))
+            await delete_in_thread(
+                get_storage_backend(), storage_keys.clip_export(job_id, filename)
+            )
 
     # Remove version from list
     metadata["versions"] = [v for v in metadata["versions"] if v["name"] != version_name]
