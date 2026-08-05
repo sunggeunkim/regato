@@ -294,6 +294,41 @@ async def test_s3_backend_stream_forwards_content_type(s3_backend):
     assert response.media_type == "video/mp4"
 
 
+def test_s3_backend_upload_records_the_content_type(s3_backend, tmp_path):
+    """boto3 sends no ContentType unless asked, so an upload that stays quiet
+    leaves every video in the bucket labelled as an anonymous pile of bytes and
+    a browser is handed that label when it asks for the file back."""
+    backend, _seed, _read, _exists = s3_backend
+    src = tmp_path / "video.mp4"
+    src.write_bytes(b"video bytes here")
+
+    backend.upload(src, "jobs/abc/clips/c1_preview.mp4")
+
+    head = boto3.client("s3", region_name="us-east-1").head_object(
+        Bucket=TEST_BUCKET, Key="jobs/abc/clips/c1_preview.mp4"
+    )
+    assert head["ContentType"] == "video/mp4"
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_names_the_type_for_untyped_objects(s3_backend):
+    """Objects stored before uploads recorded a type are still in the bucket
+    under S3's anonymous default. Re-uploading them is not worth it, so a type
+    that generic is treated as no answer and the key is asked instead."""
+    backend, _seed, _read, _exists = s3_backend
+    boto3.client("s3", region_name="us-east-1").put_object(
+        Bucket=TEST_BUCKET,
+        Key="clips/legacy_preview.mp4",
+        Body=b"fake mp4",
+        ContentType="binary/octet-stream",
+    )
+
+    response = backend.stream("clips/legacy_preview.mp4")
+
+    assert response is not None
+    assert response.media_type == "video/mp4"
+
+
 def test_s3_backend_stream_swallows_unexpected_errors(s3_backend, monkeypatch):
     """On any S3 client error other than NoSuchKey/InvalidRange, stream()
     returns None so routes degrade gracefully rather than 500."""

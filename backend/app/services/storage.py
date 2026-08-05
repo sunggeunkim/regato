@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import mimetypes
 import shutil
 from pathlib import Path
 from typing import Protocol
@@ -14,6 +15,22 @@ logger = logging.getLogger(__name__)
 # downstream writes. That per-chunk overhead, not bandwidth, is what throttles
 # playback: measured 22 MB/s at 1 KiB versus ~980 MB/s at 64 KiB over loopback.
 STREAM_CHUNK_SIZE = 1024 * 1024
+
+# What S3 falls back to when an upload does not name a type. boto3 sends no
+# ContentType unless asked, so without this every stored video came back out
+# labelled as an anonymous pile of bytes rather than as a video.
+_S3_DEFAULT_TYPE = "binary/octet-stream"
+
+
+def content_type_for(key: str) -> str:
+    """The MIME type an object should be served as, read from its key.
+
+    The key is the only thing available on both sides: on upload, where the
+    type has to be recorded, and on read, where an object stored before this
+    existed still has to be served as something a browser will play.
+    """
+    guessed, _ = mimetypes.guess_type(key)
+    return guessed or _S3_DEFAULT_TYPE
 
 
 class StorageBackend(Protocol):
@@ -91,7 +108,12 @@ class S3StorageBackend:
 
     def upload(self, local_path: Path, key: str) -> None:
         try:
-            self.client.upload_file(str(local_path), settings.s3_bucket, key)
+            self.client.upload_file(
+                str(local_path),
+                settings.s3_bucket,
+                key,
+                ExtraArgs={"ContentType": content_type_for(key)},
+            )
             logger.debug("Uploaded %s to S3 key %s", local_path, key)
         except Exception:
             logger.exception("Failed to upload %s to S3 key %s", local_path, key)
@@ -169,10 +191,18 @@ class S3StorageBackend:
             status = 206
         else:
             status = 200
+        # Every object stored before uploads recorded a type is sitting in the
+        # bucket labelled binary/octet-stream, and re-uploading them is not
+        # worth it, so a stored type that generic is treated as no answer and
+        # the key is asked instead.
+        stored_type = resp.get("ContentType")
+        if not stored_type or stored_type == _S3_DEFAULT_TYPE:
+            stored_type = content_type_for(key)
+
         return StreamingResponse(
             resp["Body"].iter_chunks(STREAM_CHUNK_SIZE),
             status_code=status,
-            media_type=resp.get("ContentType"),
+            media_type=stored_type,
             headers=headers,
         )
 

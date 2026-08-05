@@ -45,6 +45,13 @@ def _mock_export_for_platform(input_path, platform, output_path, max_duration=No
     return output_path
 
 
+def _mock_render_preview(input_path, output_path):
+    assert input_path.exists(), f"input missing: {input_path}"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(b"preview")
+    return output_path
+
+
 def _mock_transcribe(video_path, job_dir):
     assert video_path.exists(), f"source video missing: {video_path}"
     return Transcript(
@@ -76,6 +83,7 @@ def _patches():
         patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical),
         patch("app.services.captioner.burn_captions", side_effect=_mock_burn_captions),
         patch("app.services.exporter.export_for_platform", side_effect=_mock_export_for_platform),
+        patch("app.services.exporter.render_preview", side_effect=_mock_render_preview),
         # Never load a real model or run a real transcription.
         patch("app.services.transcriber.transcribe", side_effect=_mock_transcribe),
         patch("app.services.analyzer.analyze_transcript", side_effect=_mock_analyze),

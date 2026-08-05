@@ -118,6 +118,12 @@ def _mock_export_for_platform(input_path, platform, output_path, max_duration=No
     return output_path
 
 
+def _mock_render_preview(input_path, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(input_path.read_bytes())
+    return output_path
+
+
 @pytest.mark.asyncio
 async def test_a_trimmed_multi_segment_clip_is_captioned_from_its_own_video(
     user_client, db, monkeypatch
@@ -143,6 +149,7 @@ async def test_a_trimmed_multi_segment_clip_is_captioned_from_its_own_video(
     monkeypatch.setattr("app.services.cropper.crop_to_vertical", _mock_crop_to_vertical)
     monkeypatch.setattr("app.services.merger.merge_clips", _mock_merge_clips)
     monkeypatch.setattr("app.services.exporter.export_for_platform", _mock_export_for_platform)
+    monkeypatch.setattr("app.services.exporter.render_preview", _mock_render_preview)
     monkeypatch.setattr("app.services.captioner.burn_captions", _spy)
 
     trim = await user_client.post(
@@ -178,6 +185,7 @@ async def test_a_multi_segment_half_of_a_split_is_captioned_from_its_own_video(
     monkeypatch.setattr("app.services.cropper.crop_to_vertical", _mock_crop_to_vertical)
     monkeypatch.setattr("app.services.merger.merge_clips", _mock_merge_clips)
     monkeypatch.setattr("app.services.exporter.export_for_platform", _mock_export_for_platform)
+    monkeypatch.setattr("app.services.exporter.render_preview", _mock_render_preview)
 
     # Split takes a position on the rendered clip, not a source time. This clip
     # plays 10s-20s then 50s-60s then 80s-90s, so ten seconds in is the moment
@@ -257,6 +265,9 @@ class _RecordingService:
         return _write(output, b"".join(_read(p) for p in paths))
 
     def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        return _write(output_path, _read(input_path))
+
+    def render_preview(self, input_path, output_path):
         return _write(output_path, _read(input_path))
 
 

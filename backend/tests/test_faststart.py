@@ -16,7 +16,7 @@ import struct
 
 import pytest
 
-from app.services import audio_mixer, captioner, cropper, ffmpeg_utils, overlay
+from app.services import audio_mixer, captioner, cropper, exporter, ffmpeg_utils, overlay
 from app.models import Word
 
 
@@ -147,4 +147,13 @@ def test_overlay_without_overlays_is_faststart(source_video, tmp_path):
     re-encoded main video is renamed to the output and previewed as-is."""
     out = tmp_path / "overlaid.mp4"
     overlay.apply_overlays(source_video, out)
+    assert_faststart(out)
+
+
+def test_preview_rendition_is_faststart(source_video, tmp_path):
+    """The preview is no longer a copy of a stage's output but an encode of its
+    own, so it needs the property proven on itself rather than inherited from
+    whichever stage happened to run last."""
+    out = tmp_path / "clip_preview.mp4"
+    exporter.render_preview(source_video, out)
     assert_faststart(out)

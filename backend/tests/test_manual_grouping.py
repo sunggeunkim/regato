@@ -42,6 +42,9 @@ class _FakeFfmpeg:
     def export_for_platform(self, input_path, platform, output_path, max_duration=None):
         return self._touch(output_path)
 
+    def render_preview(self, input_path, output_path):
+        return self._touch(output_path)
+
 
 class _FakeTranscriber:
     def transcribe(self, video_path: Path, job_dir: Path) -> Transcript:

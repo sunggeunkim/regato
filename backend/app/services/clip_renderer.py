@@ -366,8 +366,17 @@ async def render_clip(
     # would have picked up a per-clip intro card. The object store gets the
     # preview under its own key; local mode has no upload step, so the local file
     # has to be sitting at that name too or the preview serves nothing at all.
+    #
+    # It is encoded rather than copied. Every other video here is a master, held
+    # at a quality target with no bitrate ceiling because something downstream
+    # re-encodes it; the preview is the one nothing re-encodes, so it is also the
+    # one whose bits per second a browser has to keep up with in real time.
+    # Copying the master handed the player a ~31 Mbit/s file to stream where the
+    # platform exports of the same footage fit in ~4, and playback stuttered
+    # waiting on the download. See PREVIEW_PRESET in services/exporter.py.
     preview_path = request.clips_dir / f"{request.name}_preview.mp4"
-    await copy_in_thread(final_video, preview_path)
+    await step("preview", "Encoding preview...")
+    await deps.run_in_thread(deps.exporter.render_preview, final_video, preview_path)
     await upload_in_thread(
         deps.storage_backend_factory(),
         preview_path,

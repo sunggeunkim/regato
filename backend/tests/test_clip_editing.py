@@ -141,6 +141,12 @@ def _mock_export_for_platform(input_path, platform, output_path):
     return output_path
 
 
+def _mock_render_preview(input_path, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(input_path.read_bytes())
+    return output_path
+
+
 def _mock_extract_frame(source_path, t, output_path):
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_bytes(b"frame-jpeg-data")
@@ -152,6 +158,7 @@ _service_patches = {
     "app.services.extractor.extract_clip": _mock_extract_clip,
     "app.services.cropper.crop_to_vertical": _mock_crop_to_vertical,
     "app.services.exporter.export_for_platform": _mock_export_for_platform,
+    "app.services.exporter.render_preview": _mock_render_preview,
 }
 
 
@@ -775,7 +782,8 @@ async def test_trim_only_includes_words_in_range(user_client, db):
 
     with patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip), \
          patch("app.services.cropper.crop_to_vertical", side_effect=_mock_crop_to_vertical), \
-         patch("app.services.exporter.export_for_platform", side_effect=_mock_export_for_platform):
+         patch("app.services.exporter.export_for_platform", side_effect=_mock_export_for_platform), \
+         patch("app.services.exporter.render_preview", side_effect=_mock_render_preview):
 
         res = await user_client.post(
             "/api/clips/tw-clip-1/trim",
