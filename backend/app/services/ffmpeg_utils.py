@@ -1,5 +1,8 @@
+import json
 import logging
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 
 from app.config import settings
 
@@ -100,3 +103,152 @@ def video_encode_args_bitrate(
     if _get_use_nvenc():
         return ["-c:v", "h264_nvenc", "-preset", _NVENC_PRESET] + base
     return ["-c:v", "libx264"] + base
+
+
+# ---------- joining files without re-encoding them ----------
+#
+# ffmpeg's concat demuxer can staple several files into one with a stream copy,
+# which costs a read and a write rather than a decode and an encode. It only
+# does so honestly when every piece already carries the same codec parameters:
+# a copy-concat writes one set of H.264 sequence parameters - the first
+# segment's - and every later segment is then decoded against them. Pieces that
+# disagree produce a file that probes fine and falls apart on playback.
+#
+# So the parameters are read off each file first and compared. That reading is
+# shared: the overlay stage matches an intro card to the clip it sits beside,
+# and the merge stage checks that a run of clips already match each other.
+
+
+@dataclass(frozen=True)
+class MediaSpec:
+    """The codec parameters that decide whether files can be stream-copied together."""
+
+    width: int
+    height: int
+    fps: str
+    pix_fmt: str
+    video_codec: str
+    profile: str | None = None
+    level: int | None = None
+    audio_codec: str | None = None
+    sample_rate: int = 48000
+    channels: int = 2
+
+    @property
+    def concat_ready(self) -> bool:
+        """Whether this file can be a concat input without being re-encoded.
+
+        Both streams have to be there and be the codecs the segments are built
+        with, because a stream copy joins tracks rather than converting them: a
+        clip with no audio next to an intro with a silent track is two
+        different sets of streams, not one.
+        """
+        return self.video_codec == "h264" and self.audio_codec == "aac"
+
+    @property
+    def channel_layout(self) -> str:
+        return "mono" if self.channels == 1 else "stereo"
+
+    def encode_args(self) -> list[str]:
+        """Video codec args that reproduce this spec's bitstream shape.
+
+        Profile and level are pinned because they are written into the H.264
+        sequence header, and a copy-concat keeps only the first segment's
+        header for the whole track - a segment encoded at a different profile
+        would be decoded against the wrong one.
+        """
+        args = [*video_encode_args()]
+        if self.profile:
+            args += ["-profile:v", _profile_arg(self.profile)]
+        if self.level and self.level > 0:
+            args += ["-level:v", f"{self.level // 10}.{self.level % 10}"]
+        return args + ["-pix_fmt", self.pix_fmt, "-r", self.fps]
+
+    @property
+    def has_audio(self) -> bool:
+        return self.audio_codec is not None
+
+    def audio_args(self) -> list[str]:
+        """A silent track matching the clip's, or none at all when it has none.
+
+        A stream copy joins track for track, so a segment carrying audio next
+        to a clip that carries none is two different files as far as the concat
+        is concerned.
+        """
+        if not self.has_audio:
+            return ["-an"]
+        return ["-c:a", "aac", "-ar", str(self.sample_rate), "-ac", str(self.channels)]
+
+    def scale_filter(self) -> str:
+        return (
+            f"scale={self.width}:{self.height}:force_original_aspect_ratio=decrease,"
+            f"pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2"
+        )
+
+
+def _profile_arg(profile: str) -> str:
+    """Turn ffprobe's profile name into the one libx264/nvenc take on input."""
+    name = profile.lower()
+    if "baseline" in name:
+        return "baseline"
+    if name.startswith("high"):
+        return name.replace(" ", "")
+    return "main" if "main" in name else "high"
+
+
+def probe_spec(video_path: Path) -> MediaSpec | None:
+    """Read the codec parameters of a video, or None if they cannot be read."""
+    try:
+        result = run_ffmpeg([
+            "ffprobe", "-v", "error",
+            "-show_streams",
+            "-of", "json",
+            str(video_path),
+        ])
+        streams = json.loads(result.stdout)["streams"]
+    except (RuntimeError, ValueError, KeyError) as e:
+        logger.warning("Could not probe %s: %s", video_path, e)
+        return None
+
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not video:
+        return None
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    fps = video.get("r_frame_rate") or "30"
+    if fps.endswith("/1"):
+        fps = fps[:-2]
+    level = video.get("level")
+    return MediaSpec(
+        width=int(video["width"]),
+        height=int(video["height"]),
+        fps=fps if fps != "0/0" else "30",
+        pix_fmt=video.get("pix_fmt") or "yuv420p",
+        video_codec=video.get("codec_name") or "",
+        profile=video.get("profile"),
+        level=int(level) if isinstance(level, int) else None,
+        audio_codec=audio.get("codec_name") if audio else None,
+        sample_rate=int(audio.get("sample_rate", 48000)) if audio else 48000,
+        channels=int(audio.get("channels", 2)) if audio else 2,
+    )
+
+
+def write_concat_list(paths: list[Path], list_path: Path) -> Path:
+    """Write the file list the concat demuxer reads."""
+    list_path.write_text(
+        "\n".join(f"file '{p}'" for p in paths),
+        encoding="utf-8",
+    )
+    return list_path
+
+
+def build_concat_copy_command(list_path: Path, output: Path) -> list[str]:
+    """Build the ffmpeg argv that staples the listed files together bit for bit."""
+    return [
+        "ffmpeg", "-y",
+        "-f", "concat", "-safe", "0",
+        "-i", str(list_path),
+        "-c", "copy",
+        *FASTSTART_ARGS,
+        str(output),
+    ]

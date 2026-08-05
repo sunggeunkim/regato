@@ -18,81 +18,27 @@ parameters are then read back off *that* file, so the segments match whichever
 path produced the main piece.
 """
 
-import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 
-from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
+from app.services.ffmpeg_utils import (
+    FASTSTART_ARGS,
+    MediaSpec,
+    build_concat_copy_command,
+    probe_spec,
+    run_ffmpeg,
+    video_encode_args,
+    write_concat_list,
+)
 
 logger = logging.getLogger(__name__)
 
-
-@dataclass(frozen=True)
-class MediaSpec:
-    """The parameters an intro/outro has to reproduce to concat with a clip."""
-
-    width: int
-    height: int
-    fps: str
-    pix_fmt: str
-    video_codec: str
-    profile: str | None = None
-    level: int | None = None
-    audio_codec: str | None = None
-    sample_rate: int = 48000
-    channels: int = 2
-
-    @property
-    def concat_ready(self) -> bool:
-        """Whether this file can be a concat input without being re-encoded.
-
-        Both streams have to be there and be the codecs the segments are built
-        with, because a stream copy joins tracks rather than converting them: a
-        clip with no audio next to an intro with a silent track is two
-        different sets of streams, not one.
-        """
-        return self.video_codec == "h264" and self.audio_codec == "aac"
-
-    @property
-    def channel_layout(self) -> str:
-        return "mono" if self.channels == 1 else "stereo"
-
-    def encode_args(self) -> list[str]:
-        """Video codec args that reproduce this spec's bitstream shape.
-
-        Profile and level are pinned because they are written into the H.264
-        sequence header, and a copy-concat keeps only the first segment's
-        header for the whole track - a segment encoded at a different profile
-        would be decoded against the wrong one.
-        """
-        args = [*video_encode_args()]
-        if self.profile:
-            args += ["-profile:v", _profile_arg(self.profile)]
-        if self.level and self.level > 0:
-            args += ["-level:v", f"{self.level // 10}.{self.level % 10}"]
-        return args + ["-pix_fmt", self.pix_fmt, "-r", self.fps]
-
-    @property
-    def has_audio(self) -> bool:
-        return self.audio_codec is not None
-
-    def audio_args(self) -> list[str]:
-        """A silent track matching the clip's, or none at all when it has none.
-
-        A stream copy joins track for track, so a segment carrying audio next
-        to a clip that carries none is two different files as far as the concat
-        is concerned.
-        """
-        if not self.has_audio:
-            return ["-an"]
-        return ["-c:a", "aac", "-ar", str(self.sample_rate), "-ac", str(self.channels)]
-
-    def scale_filter(self) -> str:
-        return (
-            f"scale={self.width}:{self.height}:force_original_aspect_ratio=decrease,"
-            f"pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2"
-        )
+# `MediaSpec` and `probe_spec` used to live here. They moved to ffmpeg_utils
+# when the merge stage started asking the same question this one does - whether
+# a set of files can be stapled together without being re-encoded - because two
+# homes for that answer is how the two stages end up disagreeing about it. They
+# are re-exported so this module still reads as their point of use.
+__all__ = ["MediaSpec", "probe_spec", "apply_overlays", "DEFAULT_SPEC"]
 
 
 # What a clip out of this pipeline looks like. Only reached when ffprobe cannot
@@ -101,53 +47,6 @@ class MediaSpec:
 DEFAULT_SPEC = MediaSpec(
     width=1080, height=1920, fps="30", pix_fmt="yuv420p", video_codec="h264"
 )
-
-
-def _profile_arg(profile: str) -> str:
-    """Turn ffprobe's profile name into the one libx264/nvenc take on input."""
-    name = profile.lower()
-    if "baseline" in name:
-        return "baseline"
-    if name.startswith("high"):
-        return name.replace(" ", "")
-    return "main" if "main" in name else "high"
-
-
-def probe_spec(video_path: Path) -> MediaSpec | None:
-    """Read the codec parameters of a video, or None if they cannot be read."""
-    try:
-        result = run_ffmpeg([
-            "ffprobe", "-v", "error",
-            "-show_streams",
-            "-of", "json",
-            str(video_path),
-        ])
-        streams = json.loads(result.stdout)["streams"]
-    except (RuntimeError, ValueError, KeyError) as e:
-        logger.warning("Could not probe %s: %s", video_path, e)
-        return None
-
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
-    if not video:
-        return None
-    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-
-    fps = video.get("r_frame_rate") or "30"
-    if fps.endswith("/1"):
-        fps = fps[:-2]
-    level = video.get("level")
-    return MediaSpec(
-        width=int(video["width"]),
-        height=int(video["height"]),
-        fps=fps if fps != "0/0" else "30",
-        pix_fmt=video.get("pix_fmt") or "yuv420p",
-        video_codec=video.get("codec_name") or "",
-        profile=video.get("profile"),
-        level=int(level) if isinstance(level, int) else None,
-        audio_codec=audio.get("codec_name") if audio else None,
-        sample_rate=int(audio.get("sample_rate", 48000)) if audio else 48000,
-        channels=int(audio.get("channels", 2)) if audio else 2,
-    )
 
 
 def build_image_segment_command(
@@ -275,21 +174,10 @@ def apply_overlays(
             )
             segments.append(outro_prepared)
 
-        concat_file = output_path.with_suffix(".txt")
-        concat_file.write_text(
-            "\n".join(f"file '{seg}'" for seg in segments),
-            encoding="utf-8",
-        )
+        concat_file = write_concat_list(segments, output_path.with_suffix(".txt"))
         temp_files.append(concat_file)
 
-        run_ffmpeg([
-            "ffmpeg", "-y",
-            "-f", "concat", "-safe", "0",
-            "-i", str(concat_file),
-            "-c", "copy",
-            *FASTSTART_ARGS,
-            str(output_path),
-        ])
+        run_ffmpeg(build_concat_copy_command(concat_file, output_path))
     finally:
         for f in temp_files:
             if f.exists():

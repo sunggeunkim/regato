@@ -1,6 +1,41 @@
+import logging
 from pathlib import Path
 
-from app.services.ffmpeg_utils import FASTSTART_ARGS, run_ffmpeg, video_encode_args
+from app.services.ffmpeg_utils import (
+    FASTSTART_ARGS,
+    build_concat_copy_command,
+    probe_spec,
+    run_ffmpeg,
+    video_encode_args,
+    write_concat_list,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def concat_copyable(clip_paths: list[Path]) -> bool:
+    """Whether these clips can be stapled together without being re-encoded.
+
+    A plain cut adds nothing to the pictures - it only decides which one comes
+    after which - so re-encoding every frame to make it is a whole pass of work
+    for a result identical to the input. ffmpeg's concat demuxer can do the job
+    with a stream copy instead, at the cost of a read and a write.
+
+    The catch is that a copy-concat writes one set of H.264 sequence parameters
+    for the whole track, the first clip's, and every later clip is decoded
+    against them. Clips that disagree on resolution, pixel format, frame rate,
+    profile or level give a file that probes fine and falls apart on playback,
+    so anything short of exact agreement takes the re-encode. Clips out of this
+    pipeline's own crop and caption stages agree by construction, which is the
+    case worth being fast; a set assembled from elsewhere may not, and pays
+    what it pays today.
+    """
+    if len(clip_paths) < 2:
+        return False
+    specs = [probe_spec(p) for p in clip_paths]
+    if any(spec is None or not spec.concat_ready for spec in specs):
+        return False
+    return all(spec == specs[0] for spec in specs)
 
 
 def build_concat_command(clip_paths: list[Path], output: Path) -> list[str]:
@@ -119,8 +154,24 @@ def merge_clips(
 
 
 def _merge_concat(clip_paths: list[Path], output: Path) -> None:
-    """Merge clips using ffmpeg concat filter (re-encodes for consistent output)."""
-    run_ffmpeg(build_concat_command(clip_paths, output))
+    """Join clips end to end, copying the streams when the clips already agree.
+
+    See :func:`concat_copyable` for when that is allowed. When it is not, the
+    concat filter re-encodes everything into one consistent output, which is
+    what this stage always used to do.
+    """
+    if not concat_copyable(clip_paths):
+        logger.info("Re-encoding %d clips to join them: parameters differ", len(clip_paths))
+        run_ffmpeg(build_concat_command(clip_paths, output))
+        return
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    list_path = output.with_suffix(".concat.txt")
+    try:
+        write_concat_list(clip_paths, list_path)
+        run_ffmpeg(build_concat_copy_command(list_path, output))
+    finally:
+        list_path.unlink(missing_ok=True)
 
 
 def _merge_crossfade(clip_paths: list[Path], output: Path, fade_duration: float) -> None:
