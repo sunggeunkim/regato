@@ -131,6 +131,51 @@ async def db():
 
 
 @pytest_asyncio.fixture
+async def runs_db(tmp_path):
+    """A database that gives each concurrent run its own connection.
+
+    The suite's default is SQLite in memory, which SQLAlchemy can only serve
+    through a single connection shared by every session (``StaticPool`` - a
+    memory database belongs to the connection that opened it). Two runs at once
+    then share one transaction, and the first session to close rolls back
+    whatever the other had written and not yet committed. Nothing a test about
+    two concurrent runs reads back from the database can be trusted under that,
+    however correct the code is - it fails as a job stuck at whichever status
+    the lost write was replacing, intermittently and only when the timing lands.
+
+    A file has no such restriction, so each session opens its own connection and
+    the runs are as independent as they are in production. It costs about 0.15 s
+    a test, which is why it is a fixture a concurrency test asks for rather than
+    the suite's default.
+
+    Every test that starts more than one pipeline and then reads the database
+    back must take this rather than ``db``.
+    """
+    from sqlalchemy.pool import NullPool
+
+    from app.db_models import Project, Tenant
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'runs.db'}", poolclass=NullPool
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as session:
+        session.add_all([
+            User(id="alice", email="a@t.com", name="A", google_id="g-a", role="approved"),
+            Tenant(id="t1", name="One"),
+        ])
+        await session.flush()
+        session.add(Project(id="p_t1", user_id="alice", name="T1", tenant_id="t1"))
+        await session.commit()
+    try:
+        yield maker
+    finally:
+        await engine.dispose()
+
+
+@pytest_asyncio.fixture
 async def admin_user(db):
     user = User(
         id="admin-1",

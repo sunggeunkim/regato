@@ -11,30 +11,32 @@ The pipeline tests here drive the *real* GPU seam
 "the second job did not queue behind the first" is a claim about that seam and
 a stub that runs everything inline cannot make it. The transcriber is still a
 fake - it sleeps where Whisper would work, and counts.
+
+They also run against their own database file rather than the suite's shared
+in-memory one. See conftest's ``runs_db``: two runs at once need two
+connections, and the suite's default gives every session the same one, so one
+run's close rolls back what the other had committed and the job comes back at
+whatever status the lost write was replacing.
 """
 
 import asyncio
-import dataclasses
 from pathlib import Path
 
 import pytest
 
 from app import worker
 from app.event_bus import event_bus
+from app.job_repository import create_job, get_job
 from app.services import transcript_cache
 from app.services.pipeline import run_pipeline
 from app.models import Transcript, TranscriptSegment, Word
-from tests.conftest import TestSessionLocal
 from tests.test_transcript_reuse import (
     YOUTUBE_KEY,
     YOUTUBE_URL,
     CountingTranscriber,
-    _assert_completed,
     _deps,
     _entries,
-    _job,
     _transcribe_messages,
-    world,  # noqa: F401 - the fixture this module's pipeline tests run in
 )
 
 OTHER_URL = "https://www.youtube.com/watch?v=othervideoo"
@@ -60,13 +62,37 @@ class SlowTranscriber(CountingTranscriber):
         return super().transcribe(video_path, job_dir)
 
 
-def _real_gpu_deps(tmp_path, transcriber):
+def _real_gpu_deps(tmp_path, maker, transcriber):
     """Deps that claim the GPU the way production does."""
     return _deps(
         tmp_path,
         transcriber,
         run_transcription_in_thread=worker.run_transcription_in_thread,
+        session_maker=maker,
     )
+
+
+async def _job(maker, job_id, *, source_key=YOUTUBE_KEY, source_url=YOUTUBE_URL, **columns):
+    async with maker() as db:
+        await create_job(
+            db,
+            job_id=job_id,
+            user_id="alice",
+            project_id="p_t1",
+            source_type="youtube",
+            source_url=source_url,
+            source_key=source_key,
+            platforms="instagram",
+            **columns,
+        )
+        await db.commit()
+
+
+async def _finished(maker, job_id):
+    async with maker() as db:
+        job = await get_job(db, job_id)
+        assert job.status == "complete", f"pipeline failed: {job.error}"
+        return job
 
 
 def _transcript(text: str = "Hello world") -> Transcript:
@@ -261,40 +287,41 @@ async def test_a_waiter_that_is_cancelled_does_not_cancel_the_production():
 @pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_two_jobs_about_one_video_started_together_transcribe_once(
-    world, tmp_path  # noqa: F811
+    runs_db, tmp_path
 ):
-    await _job(world, "job-a", source_key=YOUTUBE_KEY)
-    await _job(world, "job-b", source_key=YOUTUBE_KEY)
+    await _job(runs_db, "job-a")
+    await _job(runs_db, "job-b")
     transcriber = SlowTranscriber()
 
     await asyncio.gather(
-        run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
-        run_pipeline("job-b", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
+        run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
+        run_pipeline("job-b", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
     )
 
     assert len(transcriber.calls) == 1, "the same audio was transcribed twice"
-    await _assert_completed(world, "job-a")
-    await _assert_completed(world, "job-b")
+    await _finished(runs_db, "job-a")
+    await _finished(runs_db, "job-b")
     # Both jobs own a copy: everything downstream reads the job's own file.
     for job_id in ("job-a", "job-b"):
         assert (tmp_path / "jobs" / job_id / "transcript.json").exists()
-    assert len(await _entries(world)) == 1
+    async with runs_db() as db:
+        assert len(await _entries(db)) == 1
 
 
 @pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_the_waiting_job_says_so_and_never_queues_for_the_gpu(
-    world, tmp_path  # noqa: F811
+    runs_db, tmp_path
 ):
-    await _job(world, "job-a", source_key=YOUTUBE_KEY)
-    await _job(world, "job-b", source_key=YOUTUBE_KEY)
+    await _job(runs_db, "job-a")
+    await _job(runs_db, "job-b")
     transcriber = SlowTranscriber()
     queues = {job_id: event_bus.subscribe(job_id) for job_id in ("job-a", "job-b")}
 
     try:
         await asyncio.gather(
-            run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
-            run_pipeline("job-b", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
+            run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
+            run_pipeline("job-b", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
         )
         messages = {job_id: _transcribe_messages(q) for job_id, q in queues.items()}
     finally:
@@ -313,38 +340,37 @@ async def test_the_waiting_job_says_so_and_never_queues_for_the_gpu(
 @pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_two_jobs_about_different_videos_still_both_transcribe(
-    world, tmp_path  # noqa: F811
+    runs_db, tmp_path
 ):
-    await _job(world, "job-a", source_key=YOUTUBE_KEY)
-    await _job(world, "job-c", source_key=OTHER_KEY, source_url=OTHER_URL)
+    await _job(runs_db, "job-a")
+    await _job(runs_db, "job-c", source_key=OTHER_KEY, source_url=OTHER_URL)
     transcriber = SlowTranscriber()
 
     await asyncio.gather(
-        run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
-        run_pipeline("job-c", OTHER_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
+        run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
+        run_pipeline("job-c", OTHER_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
     )
 
     assert len(transcriber.calls) == 2
-    assert len(await _entries(world)) == 2
+    async with runs_db() as db:
+        assert len(await _entries(db)) == 2
 
 
 @pytest.mark.real_pipeline
 @pytest.mark.asyncio
 async def test_a_forced_run_transcribes_even_beside_a_run_of_the_same_video(
-    world, tmp_path  # noqa: F811
+    runs_db, tmp_path
 ):
     """Being asked to ignore every transcript already about means every one."""
-    from app.job_repository import update_job
-
-    await _job(world, "job-a", source_key=YOUTUBE_KEY)
-    await _job(world, "job-forced", source_key=YOUTUBE_KEY)
-    await update_job(world, "job-forced", force_transcribe=True)
-    await world.commit()
+    await _job(runs_db, "job-a")
+    await _job(runs_db, "job-forced", force_transcribe=True)
     transcriber = SlowTranscriber()
 
     await asyncio.gather(
-        run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
-        run_pipeline("job-forced", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, transcriber)),
+        run_pipeline("job-a", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)),
+        run_pipeline(
+            "job-forced", YOUTUBE_URL, deps=_real_gpu_deps(tmp_path, runs_db, transcriber)
+        ),
     )
 
     assert len(transcriber.calls) == 2
@@ -354,7 +380,13 @@ async def test_a_forced_run_transcribes_even_beside_a_run_of_the_same_video(
 async def test_every_leg_of_an_ab_test_launched_at_once_transcribes_once(
     user_client, db, tmp_path
 ):
-    """The endpoint's own three jobs, run the way the endpoint runs them."""
+    """The endpoint's own three jobs, run the way the endpoint runs them.
+
+    This one stays on the suite's database, because the jobs are minted by the
+    route. It asserts only on what the transcriber was asked for, which is not
+    something any of the three runs wrote down - the one stored entry is pinned
+    by the two-job test above, on a database that can hold two runs at once.
+    """
     res = await user_client.post("/api/projects", json={"name": "AB"})
     assert res.status_code in (200, 201), res.text
     project_id = res.json()["id"]
@@ -377,8 +409,10 @@ async def test_every_leg_of_an_ab_test_launched_at_once_transcribes_once(
     job_ids = res.json()["job_ids"]
     assert len(job_ids) == 3
 
+    from tests.conftest import TestSessionLocal
+
     transcriber = SlowTranscriber()
-    deps = _real_gpu_deps(tmp_path, transcriber)
+    deps = _real_gpu_deps(tmp_path, TestSessionLocal, transcriber)
     await asyncio.gather(
         *(run_pipeline(job_id, source, deps=deps) for job_id in job_ids)
     )
@@ -386,5 +420,3 @@ async def test_every_leg_of_an_ab_test_launched_at_once_transcribes_once(
     assert len(transcriber.calls) == 1, (
         "an A/B test transcribed the same video once per leg"
     )
-    async with TestSessionLocal() as session:
-        assert len(await _entries(session)) == 1

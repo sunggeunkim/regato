@@ -13,8 +13,8 @@ fetched anything" is only a claim about overlapping runs if they really do
 overlap.
 
 They also run against their own database file rather than the suite's shared
-in-memory one. See ``runs_db``: two runs at once need two connections, and the
-suite's default gives every session the same one.
+in-memory one. See conftest's ``runs_db``: two runs at once need two
+connections, and the suite's default gives every session the same one.
 """
 
 import asyncio
@@ -22,13 +22,8 @@ import time
 from pathlib import Path
 
 import pytest
-import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from app import worker
-from app.database import Base
-from app.db_models import Project, Tenant, User
 from app.event_bus import event_bus
 from app.job_repository import create_job, get_job
 from app.services import source_download
@@ -74,41 +69,6 @@ class CountingDownloader:
         payload = f"video-bytes-{nth}".encode()
         output_path.write_bytes(payload)
         return output_path, f"Fake Title {nth}", len(payload)
-
-
-@pytest_asyncio.fixture
-async def runs_db(tmp_path):
-    """A database that gives each concurrent run its own connection.
-
-    The suite's default is SQLite in memory, which SQLAlchemy can only serve
-    through a single connection shared by every session (``StaticPool`` - a
-    memory database belongs to the connection that opened it). Two runs at once
-    then share one transaction, and the first session to close rolls back
-    whatever the other had written and not yet committed. Nothing a test about
-    two concurrent runs reads back from the database can be trusted under that,
-    however correct the code is.
-
-    A file has no such restriction, so each session opens its own connection
-    and the runs are as independent as they are in production.
-    """
-    engine = create_async_engine(
-        f"sqlite+aiosqlite:///{tmp_path / 'runs.db'}", poolclass=NullPool
-    )
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    async with maker() as db:
-        db.add_all([
-            User(id="alice", email="a@t.com", name="A", google_id="g-a", role="approved"),
-            Tenant(id="t1", name="One"),
-        ])
-        await db.flush()
-        db.add(Project(id="p_t1", user_id="alice", name="T1", tenant_id="t1"))
-        await db.commit()
-    try:
-        yield maker
-    finally:
-        await engine.dispose()
 
 
 async def _job(maker, job_id, *, source_key=YOUTUBE_KEY, source_url=YOUTUBE_URL):

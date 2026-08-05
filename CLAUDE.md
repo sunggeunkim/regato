@@ -43,12 +43,18 @@ Tests use **SQLite in-memory** (not PostgreSQL) via `aiosqlite`. The `conftest.p
 - `admin_user`, `approved_user`, `pending_user` — pre-seeded User ORM instances
 - `admin_client`, `user_client`, `pending_client`, `anon_client` — pre-authenticated `httpx.AsyncClient` instances using `ASGITransport(app=app)` with session cookies
 - `_no_stray_pipelines` (autouse) - replaces `pipeline.run_pipeline` with a no-op so a route test does not silently start a real download and transcription in the background. A test that genuinely wants a pipeline run marks itself `@pytest.mark.real_pipeline` (declared in `backend/pyproject.toml`) and stubs the stages it cares about itself
+- `runs_db` — a per-test SQLite *file*, seeded with alice / tenant t1 / project p_t1, yielded as a session factory.
+Any test that starts more than one pipeline and then reads the database back must take this rather than `db`.
+The suite's in-memory database is served through a single connection shared by every session (`StaticPool` - a memory database belongs to the connection that opened it), so two concurrent runs share one transaction and the first session to close rolls back whatever the other had committed.
+That surfaces as a job stuck at whichever status the lost write was replacing, intermittently and only when the timing lands - `test_concurrent_transcription.py` failed that way about one run in two before it moved across.
+A file gives each session its own connection, for about 0.15 s a test.
+`test_concurrent_download.py` and `test_concurrent_transcription.py` both use it; a test whose jobs are minted by a *route* has to stay on the suite's database, and then it may only assert on what the fakes were asked for, never on what a run wrote
 
 All async tests require `@pytest.mark.asyncio`.
 
 The same suite runs in CI, defined once in `.github/workflows/tests.yml`.
 It runs on every pull request, and `deploy.yml` calls it as a `test` job the build depends on, so a red suite stops the deploy before anything is built or shipped.
-The frontend job builds and then runs `npm test`, which is the Vitest suite in `frontend/src/*.test.js`.
+The frontend job builds and then runs `npm test`, which is the Vitest suite in `frontend/src/*.test.js` and `frontend/src/components/*.test.jsx`.
 
 A stub standing in for a real tool must demand what the real tool demands, or it passes on code the real tool would reject. Pipeline stage stubs assert that their input video exists, the way ffmpeg and Whisper do; see `tests/test_retry_uploaded_source.py`.
 
@@ -214,12 +220,20 @@ React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
 - `jobStatus.js` — `statusLabel()`, the one place a stored job status is turned into text for a person, so a multi-word status like `waiting_for_gpu` never leaks underscores into the UI
 - `api.js` — Fetch wrappers + `EventSource` subscription
 - `hooks/useSSE.js` — React hook managing SSE connection state
+- `components/SceneGrid.jsx` — The scene picker's grid of cells, split out of `SceneViewer.jsx`.
+A detected hour of video runs to hundreds of scenes, the grid renders a cell for every one of them, and about a dozen are on screen.
+Each thumbnail is an authenticated request that costs the server an auth check, an access check and a fetch from the object store, so a picker whose pictures all load at once spends hundreds of round trips on cells nobody has scrolled to.
+The cells carry `loading="lazy"`, which is what makes the browser wait until one is near the viewport before asking: measured in headless Chrome at 1280x800 over a 400-scene grid, 400 thumbnail requests against 40.
+They also carry their size as attributes rather than only in the class list, because a deferred image with no intrinsic size has nothing to reserve space for and the page would settle and then jump as each picture arrived.
+The grid takes its scenes as a prop and holds no state, so `SceneGrid.test.jsx` renders it to markup with `react-dom/server` and pins the deferral without a DOM, a fetch or a new dependency - which is also the pattern for any future component test here
 - `clipSegments.js` — The arithmetic of a clip made from several ranges of the source video, kept out of the editor component so it can be tested on its own. Two timelines meet here and confusing them is the recurring bug in this area: *source time* is a position in the original video, *clip time* is a position in the rendered clip with the gaps taken out. A clip's duration is the sum of its ranges while its hull spans the gaps too, so for a multi-segment clip the two differ. Adding, removing, reordering and validating ranges live here as well, with the validation mirroring what the backend enforces so a user is told at the point of editing rather than by a failed save
 
 **Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
 
 No lint or format scripts are configured for the frontend.
 `npm test` runs Vitest (`npm run test:watch` to watch); `frontend/src/clipSegments.test.js` holds the project's first frontend tests, and the `frontend` job in `.github/workflows/tests.yml` runs them on every pull request.
+There is no jsdom and no testing library, and a component does not need one to be tested: a component that takes what it shows as props and holds no state can be rendered to markup with `react-dom/server`'s `renderToStaticMarkup` and asserted on directly, which is what `components/SceneGrid.test.jsx` does.
+Splitting the presentational half of a component out is what buys that, so prefer it to adding a browser environment.
 
 ## Key Patterns
 
