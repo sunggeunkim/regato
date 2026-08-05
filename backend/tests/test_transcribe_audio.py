@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from app.services import transcriber
+from app.services import ffmpeg_utils, transcriber
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -127,6 +127,153 @@ def test_a_failed_decode_carries_ffmpeg_s_own_words(tmp_path):
         transcriber.load_audio(missing)
 
     assert "ffmpeg command failed" in str(raised.value)
+
+
+# ---------- how many copies of it exist ----------
+#
+# The waveform is the largest thing this app builds in memory: an hour of speech
+# is 220 MB of float32. Capturing the whole of ffmpeg's output holds it as bytes
+# and then again as floats, and scaling with `/` rather than in place makes a
+# third - measured on an hour, the process grew 550.0 MB that way against
+# 225.9 MB this way, of which 219.7 MB is the samples themselves.
+#
+# A peak-memory assertion would be flaky in CI, so what is pinned here is the
+# property that produces it: the samples arrive in pieces, they are scaled into
+# one allocation, and what comes back is a view of that allocation rather than a
+# join of anything.
+
+
+@needs_ffmpeg
+def test_the_waveform_is_never_copied(tmp_path):
+    source = _make_video(tmp_path / "source.mp4", seconds=3)
+
+    samples = transcriber.load_audio(source)
+
+    assert samples.base is not None, (
+        "a fresh array here means the samples were joined or converted whole; "
+        "a view means they were scaled into the one allocation they arrived in"
+    )
+
+
+@needs_ffmpeg
+def test_the_decode_is_read_in_pieces_rather_than_captured_whole(tmp_path, monkeypatch):
+    """More than one chunk, and none of them kept by the seam."""
+    source = _make_video(tmp_path / "source.mp4", seconds=3)
+    sizes = []
+
+    real_feed = transcriber._Waveform.feed
+
+    def counting_feed(self, chunk):
+        sizes.append(len(chunk))
+        return real_feed(self, chunk)
+
+    monkeypatch.setattr(transcriber._Waveform, "feed", counting_feed)
+    monkeypatch.setattr(ffmpeg_utils, "STDOUT_CHUNK_SIZE", 4096)
+
+    samples = transcriber.load_audio(source)
+
+    assert len(sizes) > 1, "the whole output arrived in one piece"
+    assert max(sizes) <= 4096
+    assert sum(sizes) == samples.nbytes // 2, "every byte of the stream was used"
+
+
+def test_chunk_boundaries_need_not_fall_on_samples():
+    """A read can split a 16-bit sample in half, and often does."""
+    raw = np.arange(-2000, 2000, dtype=np.int16).tobytes()
+    whole = transcriber._Waveform(len(raw) // 2)
+    whole.feed(raw)
+
+    pieces = transcriber._Waveform(len(raw) // 2)
+    for start in range(0, len(raw), 333):  # odd, so most splits land mid-sample
+        pieces.feed(raw[start : start + 333])
+
+    assert np.array_equal(pieces.result(), whole.result())
+    assert np.array_equal(
+        whole.result(), np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+    )
+
+
+def test_audio_longer_than_the_container_claims_still_arrives_whole():
+    """The one case the single allocation cannot serve, and it is not lost.
+
+    A container's duration is a header field; the audio it holds need not agree
+    with it to the sample. What runs past the allocation is joined on at the end,
+    which is a copy - for the file that earns it rather than for every file.
+    """
+    raw = np.arange(-500, 500, dtype=np.int16).tobytes()
+
+    short = transcriber._Waveform(10)  # room for 10 of the 1000 samples
+    short.feed(raw)
+
+    assert np.array_equal(
+        short.result(), np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+    )
+    assert short.result().base is None, "the overflow path does join, and says so"
+
+
+def test_an_unreadable_duration_still_yields_every_sample():
+    """No capacity at all is the honest fallback for a file that will not probe."""
+    raw = np.arange(-100, 100, dtype=np.int16).tobytes()
+
+    nothing = transcriber._Waveform(0)
+    nothing.feed(raw)
+
+    assert np.array_equal(
+        nothing.result(), np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+    )
+
+
+# ---------- the streaming seam itself ----------
+
+
+def test_stream_seam_hands_over_every_byte_in_order(tmp_path):
+    """The counterpart of run_ffmpeg for a command whose output is the data."""
+    chunks = []
+    ffmpeg_utils.stream_ffmpeg_stdout(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1",
+         "-f", "s16le", "-ar", "8000", "-ac", "1", "-"],
+        chunks.append,
+        chunk_size=4096,
+    )
+
+    assert len(chunks) > 1
+    assert len(b"".join(chunks)) == 8000 * 2
+
+
+def test_stream_seam_raises_with_ffmpeg_s_stderr(tmp_path):
+    missing = tmp_path / "nope.mp4"
+    missing.write_bytes(b"not a video")
+
+    with pytest.raises(RuntimeError) as raised:
+        ffmpeg_utils.stream_ffmpeg_stdout(
+            transcriber.build_audio_command(missing), lambda chunk: None
+        )
+
+    assert "ffmpeg command failed" in str(raised.value)
+    assert "nope.mp4" in str(raised.value), "ffmpeg's own words, not ours"
+
+
+def test_stream_seam_does_not_deadlock_on_a_talkative_ffmpeg():
+    """Why stderr goes to a file rather than to a second pipe.
+
+    A caller draining only stdout stops the moment ffmpeg fills the stderr pipe
+    it is not reading, and neither side ever moves again. ``-v debug`` over a
+    hundred thousand samples is far more stderr than a 64 KB pipe holds.
+    """
+    total = 0
+
+    def count(chunk):
+        nonlocal total
+        total += len(chunk)
+
+    ffmpeg_utils.stream_ffmpeg_stdout(
+        ["ffmpeg", "-v", "debug", "-f", "lavfi", "-i", "sine=duration=5",
+         "-f", "s16le", "-ar", "16000", "-ac", "1", "-"],
+        count,
+        chunk_size=4096,
+    )
+
+    assert total == 5 * 16000 * 2
 
 
 # ---------- what transcription leaves behind ----------

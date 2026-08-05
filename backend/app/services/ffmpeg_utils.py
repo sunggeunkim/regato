@@ -1,6 +1,8 @@
 import json
 import logging
 import subprocess
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,6 +11,11 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 _use_nvenc: bool | None = None
+
+# How much of a piped output is held at once. Big enough that the read is not
+# the cost and small enough that it never shows up beside what it is being
+# turned into.
+STDOUT_CHUNK_SIZE = 1 << 22  # 4 MiB
 
 
 def run_ffmpeg(
@@ -31,6 +38,50 @@ def run_ffmpeg(
         raise RuntimeError(
             f"ffmpeg command failed (exit {e.returncode}): {(stderr or '')[-2000:]}"
         ) from e
+
+
+def stream_ffmpeg_stdout(
+    args: list[str],
+    on_chunk: Callable[[bytes], None],
+    *,
+    chunk_size: int | None = None,
+) -> None:
+    """Run an ffmpeg argv whose output *is* the data, a chunk at a time.
+
+    ``run_ffmpeg`` captures the whole of standard output before the caller sees
+    any of it, which is right for the ffprobe answers and error messages every
+    other call here wants and wrong for a command whose output is a waveform:
+    ``subprocess`` accumulates the chunks and then joins them, so an hour of
+    audio is held twice before anything is done with it, and then a third time
+    as whatever it is converted into.
+
+    So this hands each chunk over as it arrives and keeps none of them. The
+    failure mode is deliberately the same as ``run_ffmpeg``'s - a non-zero exit
+    raises ``RuntimeError`` with ffmpeg's own stderr attached - which is the
+    reason this lives here rather than as a bare ``Popen`` at the one call site.
+
+    Standard error goes to a temporary file rather than to a second pipe,
+    because a caller draining only stdout would deadlock the moment ffmpeg
+    filled the stderr pipe it was not reading.
+    """
+    size = chunk_size or STDOUT_CHUNK_SIZE
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err)
+        try:
+            while True:
+                chunk = proc.stdout.read(size)
+                if not chunk:
+                    break
+                on_chunk(chunk)
+        finally:
+            proc.stdout.close()
+            returncode = proc.wait()
+        if returncode != 0:
+            err.seek(0)
+            message = err.read().decode("utf-8", "replace")
+            raise RuntimeError(
+                f"ffmpeg command failed (exit {returncode}): {message[-2000:]}"
+            )
 
 
 def detect_nvenc() -> bool:
