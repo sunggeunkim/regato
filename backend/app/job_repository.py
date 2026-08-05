@@ -5,7 +5,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, load_only, selectinload
 
 from app import tenant_scope
-from app.db_models import ClipRecord, JobRecord, Project, Tag, job_tags, PipelineMetric
+from app.db_models import (
+    ClipRecord,
+    JobRecord,
+    PipelineMetric,
+    Project,
+    PromptVersion,
+    Tag,
+    job_tags,
+)
 
 
 async def create_job(
@@ -147,6 +155,47 @@ async def get_job_status(db: AsyncSession, job_id: str) -> JobRecord | None:
     """
     result = await db.execute(
         select(JobRecord).options(load_only(*_STATUS_COLUMNS)).where(JobRecord.id == job_id)
+    )
+    return result.scalar_one_or_none()
+
+
+# The columns the prompt panel reads. A job's own page asks for this the
+# moment it opens - the panel that shows which prompt produced these clips and
+# lets somebody edit it - so it runs beside ``GET /api/jobs/{id}`` on every
+# view of an AI, scene or story job. What it wants is the prompt version and
+# five of its columns; what fetching the whole graph for it costs is the clips,
+# every export of every clip, the tags, the project, the creator and the job's
+# own ``scene_data``, all read a second time in the same page load.
+_PROMPT_VERSION_COLUMNS = (
+    PromptVersion.id,
+    PromptVersion.version,
+    PromptVersion.system_prompt,
+    PromptVersion.user_prompt,
+    PromptVersion.min_clip_duration,
+    PromptVersion.max_clip_duration,
+)
+
+
+async def get_job_prompt(db: AsyncSession, job_id: str) -> JobRecord | None:
+    """Load a job as a *prompt row*: the access columns, plus its prompt version.
+
+    An access row with one relationship on it, joined rather than fetched
+    separately and only for the columns the panel prints, so this is one
+    statement rather than six. The prompt version is left to an outer join
+    because most jobs have none - a job launched without a project, or in
+    manual mode, simply carries no version and the panel falls back to the
+    defaults.
+
+    The same rule as every other partial row holds: reading anything else off
+    the job costs a second query, and in an async session it raises.
+    """
+    result = await db.execute(
+        select(JobRecord)
+        .options(
+            load_only(*_ACCESS_COLUMNS),
+            joinedload(JobRecord.prompt_version).load_only(*_PROMPT_VERSION_COLUMNS),
+        )
+        .where(JobRecord.id == job_id)
     )
     return result.scalar_one_or_none()
 

@@ -21,6 +21,7 @@ from app.job_repository import (
     delete_job,
     get_job,
     get_job_access,
+    get_job_prompt,
     get_job_scenes,
     get_job_status,
     list_user_jobs,
@@ -555,7 +556,11 @@ async def get_job_prompt_details(
     user: User = Depends(require_approved),
 ):
     """Get full prompt details for editing."""
-    job = await get_job(db, job_id)
+    # A prompt row: the access columns and the prompt version, in one statement.
+    # This runs beside the job's own page load on every view of an AI, scene or
+    # story job, and the whole graph to print five prompt fields meant that page
+    # read every clip, every export and the job's scene data twice over.
+    job = await get_job_prompt(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -791,7 +796,10 @@ async def cancel_job_endpoint(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    # Whose job this is, and whether it is still running - the two questions a
+    # cancel asks. A status row answers both; the clips it used to fetch are
+    # not what is being stopped.
+    job = await get_job_status(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status in ("complete", "failed", "cancelled"):
@@ -811,7 +819,11 @@ async def update_job_endpoint(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    # The fetch that decides is an access row; the fetch that answers is the
+    # whole graph, and it happens once the write has landed. Reading the graph
+    # up front as well meant a rename read every clip, every export and the
+    # job's scene data twice.
+    job = await get_job_access(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -825,8 +837,8 @@ async def update_job_endpoint(
         await update_job(db, job_id, title=body["title"])
 
     await db.commit()
-    job = await get_job(db, job_id)
-    return JobOut.from_record(job)
+    updated = await get_job(db, job_id)
+    return JobOut.from_record(updated)
 
 
 @router.delete("/jobs/{job_id}")
@@ -1366,7 +1378,10 @@ async def share_job(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    # Sharing reads who owns the job and which project it is in - the access
+    # row's own two columns - and then writes one flag. None of the job's
+    # clips, exports, tags or scenes takes any part in that.
+    job = await get_job_access(db, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.user_id != user.id:
@@ -1378,7 +1393,7 @@ async def share_job(
     if not project or not project.tenant_id:
         raise HTTPException(status_code=400, detail="Project is not in a tenant")
 
-    job.shared_with_tenant = True
+    await update_job(db, job_id, shared_with_tenant=True)
     await db.commit()
     return {"shared_with_tenant": True}
 
@@ -1389,12 +1404,12 @@ async def unshare_job(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    job = await get_job_access(db, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.user_id != user.id:
         raise HTTPException(status_code=403, detail="Only the job owner can unshare")
 
-    job.shared_with_tenant = False
+    await update_job(db, job_id, shared_with_tenant=False)
     await db.commit()
     return {"shared_with_tenant": False}
