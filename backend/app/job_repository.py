@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only, selectinload
+from sqlalchemy.orm import joinedload, load_only, selectinload
 
 from app import tenant_scope
-from app.db_models import ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
+from app.db_models import ClipRecord, JobRecord, Project, Tag, job_tags, PipelineMetric
 
 
 async def create_job(
@@ -118,6 +118,50 @@ async def get_job_scenes(db: AsyncSession, job_id: str) -> JobRecord | None:
     return result.scalar_one_or_none()
 
 
+async def get_job_config(db: AsyncSession, job_id: str) -> JobRecord | None:
+    """Load a job as a *config row*: its own columns, and its project's tenant.
+
+    This is what a pipeline run reads before it starts: the platforms to export
+    to, the mode, the prompt, the caption/audio/overlay/story settings, and the
+    tenant anything filed on the job's behalf may be visible to - which is its
+    project's. Every one of those is a column of the job itself, so unlike the
+    access, scene and caption rows this one keeps all of them; what it drops is
+    the *graph*. ``get_job`` pulls the clips, every export of every clip, the
+    tags, the prompt version and the creator in five further queries, and a run
+    started by retry finds all of those already there and reads none of them.
+
+    The project is joined rather than fetched separately, and only for the one
+    column asked of it, so this is one statement rather than six.
+    """
+    result = await db.execute(
+        select(JobRecord)
+        .options(joinedload(JobRecord.project).load_only(Project.tenant_id))
+        .where(JobRecord.id == job_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def set_title_if_empty(db: AsyncSession, job_id: str, title: str) -> None:
+    """Give a job a title, unless it already has one.
+
+    The download stage auto-fills a job's title from the video it fetched, and
+    only when the person who launched it did not type one. Asking the database
+    to make that check - rather than fetching the job, reading ``title`` in
+    Python and writing back - is one statement instead of a read and a write,
+    and the read it replaces was ``get_job``: the whole graph, six queries, to
+    look at one column.
+    """
+    await db.execute(
+        update(JobRecord)
+        .where(
+            JobRecord.id == job_id,
+            (JobRecord.title.is_(None)) | (JobRecord.title == ""),
+        )
+        .values(title=title)
+        .execution_options(synchronize_session="evaluate")
+    )
+
+
 @dataclass(frozen=True)
 class JobListing:
     """One row of a job list: the job, and how many clips it has.
@@ -215,13 +259,32 @@ async def list_user_jobs(
 
 
 async def update_job(db: AsyncSession, job_id: str, **kwargs) -> None:
-    result = await db.execute(select(JobRecord).where(JobRecord.id == job_id))
-    job = result.scalar_one_or_none()
-    if not job:
+    """Write some columns of one job, without reading the job first.
+
+    This is the most-called write in the app by a wide margin: every progress
+    message, every status transition and every stage timing of every pipeline
+    run goes through it, which is well over a hundred calls on a single job.
+    Fetching the row to mutate it in Python cost a second round trip and read
+    every column of it - including ``scene_data``, which on a scene-mode job is
+    tens to hundreds of kilobytes - to set a percentage integer. So a job that
+    detected 400 scenes then re-read those scenes on every later progress
+    message, some megabytes in all, and none of it was ever looked at.
+
+    ``synchronize_session="evaluate"`` keeps a job already loaded in this
+    session in step with the write, in Python and without a query of its own.
+    That is what makes this safe for the request handlers, which fetch a job,
+    update it and then serialise it: the criteria is always a primary key and
+    the values are always plain literals, so the evaluation cannot fail into
+    the "fetch" strategy and quietly reinstate the second statement.
+    """
+    if not kwargs:
         return
-    for key, value in kwargs.items():
-        setattr(job, key, value)
-    await db.flush()
+    await db.execute(
+        update(JobRecord)
+        .where(JobRecord.id == job_id)
+        .values(**kwargs)
+        .execution_options(synchronize_session="evaluate")
+    )
 
 
 async def add_tag_to_job(db: AsyncSession, job_id: str, tag_id: str) -> None:

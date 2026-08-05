@@ -426,10 +426,10 @@ def _manual_clip_sources(segments_json: str) -> list[ClipSource]:
 async def _load_job_config(ctx: PipelineContext) -> None:
     """Read job_record and prompt version into the context."""
     from app.db_models import PromptVersion
-    from app.job_repository import get_job
+    from app.job_repository import get_job_config
 
     async with ctx.deps.session_maker() as db:
-        job_record = await get_job(db, ctx.job_id)
+        job_record = await get_job_config(db, ctx.job_id)
         if job_record is None:
             raise RuntimeError(f"Job not found: {ctx.job_id}")
         ctx.target_platforms = (
@@ -481,7 +481,7 @@ class DownloadStage:
 
     async def run(self, ctx: PipelineContext) -> None:
         reporter = ctx.reporter
-        from app.job_repository import get_job, update_job
+        from app.job_repository import set_title_if_empty
         from app.services import storage_keys
         from app.services.storage import download_in_thread, upload_in_thread
 
@@ -519,10 +519,8 @@ class DownloadStage:
         if video_title:
             title = f"{ctx.title_prefix} {video_title}" if ctx.title_prefix else video_title
             async with ctx.deps.session_maker() as db:
-                job_record = await get_job(db, ctx.job_id)
-                if job_record and not job_record.title:
-                    await update_job(db, ctx.job_id, title=title)
-                    await db.commit()
+                await set_title_if_empty(db, ctx.job_id, title)
+                await db.commit()
 
         await upload_in_thread(
             ctx.deps.storage_backend_factory(),
