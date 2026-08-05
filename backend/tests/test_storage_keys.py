@@ -74,6 +74,15 @@ def test_job_prefix_key():
     assert job_prefix("abc-123") == "jobs/abc-123/"
 
 
+def test_job_clips_prefix_key():
+    """Retry re-renders a job's clips and keeps the source video and the
+    transcript it already paid for, so it clears this prefix rather than the
+    job's whole one."""
+    from app.services.storage_keys import job_clips_prefix, job_prefix
+    assert job_clips_prefix("abc-123") == "jobs/abc-123/clips/"
+    assert job_clips_prefix("abc-123").startswith(job_prefix("abc-123"))
+
+
 def test_clip_extracted_key():
     from app.services.storage_keys import clip_extracted
     assert clip_extracted("abc-123", "clip_1") == "jobs/abc-123/clips/clip_1.mp4"

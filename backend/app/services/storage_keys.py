@@ -64,6 +64,16 @@ def job_prefix(job_id: str) -> str:
     return f"jobs/{job_id}/"
 
 
+def job_clips_prefix(job_id: str) -> str:
+    """Everything every render of every clip of a job wrote - and nothing else.
+
+    The retry path clears this rather than :func:`job_prefix`, because a retry
+    re-renders the clips and keeps the source video and the transcript it
+    already paid for.
+    """
+    return f"jobs/{job_id}/clips/"
+
+
 def clip_extracted(job_id: str, clip_name: str) -> str:
     return f"jobs/{job_id}/clips/{clip_name}.mp4"
 

@@ -1,7 +1,6 @@
 import asyncio
 import json
 import re
-import shutil
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, UploadFile, File, Form
@@ -28,8 +27,10 @@ from app.services.source_cache import SourceDigest, source_key_for_url
 from app.services import json_io, storage_keys
 from app.services.storage import (
     copy_in_thread,
+    delete_prefix_in_thread,
     download_in_thread,
     get_storage_backend,
+    rmtree_in_thread,
     upload_in_thread,
 )
 from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
@@ -507,9 +508,11 @@ async def retry_job_endpoint(
         # in exactly the state this change set out to make recoverable.
         clips_dir = settings.data_dir / "jobs" / job_id / "clips"
         if clips_dir.exists():
-            shutil.rmtree(clips_dir)
+            await rmtree_in_thread(clips_dir)
             clips_dir.mkdir()
-        get_storage_backend().delete_prefix(f"jobs/{job_id}/clips/")
+        await delete_prefix_in_thread(
+            get_storage_backend(), storage_keys.job_clips_prefix(job_id)
+        )
 
         # Reconstruct source
         if job.source_type == "youtube":
@@ -828,9 +831,8 @@ async def delete_job_endpoint(
 
     # Clean up files on disk and R2
     job_dir = settings.data_dir / "jobs" / job_id
-    if job_dir.exists():
-        shutil.rmtree(job_dir)
-    get_storage_backend().delete_prefix(storage_keys.job_prefix(job_id))
+    await rmtree_in_thread(job_dir)
+    await delete_prefix_in_thread(get_storage_backend(), storage_keys.job_prefix(job_id))
 
     return {"ok": True}
 

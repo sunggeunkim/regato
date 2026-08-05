@@ -10,7 +10,7 @@ from app.config import settings
 from app.database import get_db
 from app.db_models import User, Watermark
 from app.services import storage_keys
-from app.services.storage import get_storage_backend, upload_in_thread
+from app.services.storage import delete_in_thread, get_storage_backend, upload_in_thread
 from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
@@ -75,7 +75,10 @@ async def upload_watermark(
         old_path = settings.data_dir / "projects" / project_id / "watermarks" / existing.filename
         if old_path.exists():
             old_path.unlink()
-        get_storage_backend().delete(storage_keys.project_watermark(project_id, existing.filename))
+        await delete_in_thread(
+            get_storage_backend(),
+            storage_keys.project_watermark(project_id, existing.filename),
+        )
         await db.delete(existing)
         await db.flush()
 
@@ -152,7 +155,10 @@ async def delete_watermark(
     file_path = settings.data_dir / "projects" / watermark.project_id / "watermarks" / watermark.filename
     if file_path.exists():
         file_path.unlink()
-    get_storage_backend().delete(storage_keys.project_watermark(watermark.project_id, watermark.filename))
+    await delete_in_thread(
+        get_storage_backend(),
+        storage_keys.project_watermark(watermark.project_id, watermark.filename),
+    )
 
     await db.delete(watermark)
     await db.commit()

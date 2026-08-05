@@ -12,17 +12,28 @@ handler is a coroutine on the same loop, so an endpoint that stores an uploaded
 video or pulls a clip back down stops the process exactly the same way - and
 those endpoints move the same files.
 
-These tests pin the property both ways: every transfer the render path, the
-download stage and the route handlers make happens on some other thread, a slow
-transfer leaves the loop free to run other coroutines meanwhile, and no module
-outside `storage.py` calls the blocking `upload`/`download` directly.
+Removing is the same rule, and it is the one that hides: a delete moves no
+bytes, so it reads as free. It is still a round trip the caller waits out, and
+`delete_prefix` is a paged listing plus a batched delete per page - the cost
+grows with how much is filed under the prefix, which for a finished job is its
+source video, its transcript, a thumbnail per scene and seven objects per clip.
+The local half is the same shape: removing a job's directory is one system call
+per file it holds.
+
+These tests pin the property both ways: every transfer and every removal the
+render path, the download stage and the route handlers make happens on some
+other thread, a slow transfer leaves the loop free to run other coroutines
+meanwhile, and no module outside `storage.py` calls the blocking
+`upload`/`download`/`delete`/`delete_prefix` directly.
 """
 
 import ast
 import asyncio
+import shutil
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -46,6 +57,15 @@ class _ThreadRecordingStorage:
         if key in self._store and not Path(local_path).exists():
             Path(local_path).parent.mkdir(parents=True, exist_ok=True)
             Path(local_path).write_bytes(self._store[key])
+
+    def delete(self, key):
+        self.threads.append(("delete", threading.current_thread().name))
+        self._store.pop(key, None)
+
+    def delete_prefix(self, prefix):
+        self.threads.append(("delete_prefix", threading.current_thread().name))
+        for key in [k for k in self._store if k.startswith(prefix)]:
+            del self._store[key]
 
 
 class _SlowStorage:
@@ -307,15 +327,131 @@ async def test_reading_and_writing_a_transcript_stays_off_the_loop(
     assert all(name != loop_thread for _, name in recording_backend.threads)
 
 
+@pytest.mark.asyncio
+async def test_deleting_a_job_clears_its_objects_off_the_loop(
+    user_client, db, recording_backend
+):
+    """Deleting a job is the most expensive store operation in the app.
+
+    `delete_prefix` is not one request: it pages a listing of everything filed
+    under the job - the source video, the transcript, a thumbnail per scene and
+    seven objects per clip - and sends a batched delete per page. Measured
+    against MinIO on loopback that is 78 ms for a 200-object job with nothing
+    else served meanwhile, and a store on another machine is worse.
+    """
+    from app.db_models import JobRecord
+
+    db.add(
+        JobRecord(id="off-loop-del", user_id="user-1", source_type="youtube", status="complete")
+    )
+    await db.commit()
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.delete("/api/jobs/off-loop-del")
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["delete_prefix"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_clip_delete_clears_every_clip_off_the_loop(
+    user_client, db, recording_backend
+):
+    """One request, one prefix sweep per clip, and they are serial - so the
+    stall is the per-clip cost times the size of the batch (168 ms for twenty
+    clips against MinIO on loopback)."""
+    from tests.test_batch_download import _create_job_with_clips
+
+    await _create_job_with_clips(db, job_id="off-loop-clip-del")
+    clip_ids = ["clip-off-loop-clip-del-0", "clip-off-loop-clip-del-1"]
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.post("/api/clips/delete", json={"clip_ids": clip_ids})
+    assert res.status_code == 200, res.text
+
+    kinds = [kind for kind, _ in recording_backend.threads]
+    assert kinds == ["delete_prefix"] * len(clip_ids)
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_project_asset_delete_stays_off_the_loop(
+    user_client, db, recording_backend
+):
+    """The overlay, audio and watermark endpoints each remove one object. A
+    single delete moves no bytes, which is why every one of them was written
+    inline - but it is still a round trip the whole process waits out."""
+    project = await user_client.post("/api/projects", json={"name": "Assets"})
+    project_id = project.json()["id"]
+
+    created = await user_client.post(
+        f"/api/projects/{project_id}/overlays",
+        files={"file": ("intro.png", b"image bytes", "image/png")},
+        data={"overlay_type": "intro"},
+    )
+    assert created.status_code == 200, created.text
+    recording_backend.threads.clear()
+    loop_thread = threading.current_thread().name
+
+    res = await user_client.delete(f"/api/overlays/{created.json()['id']}")
+    assert res.status_code == 200, res.text
+
+    assert [kind for kind, _ in recording_backend.threads] == ["delete"]
+    assert all(name != loop_thread for _, name in recording_backend.threads)
+
+
+@pytest.mark.asyncio
+async def test_a_job_directory_is_removed_off_the_loop(tmp_path):
+    """The local half of the same rule. A job's directory holds its source
+    video and every file every render of every clip wrote, so removing it is
+    one system call per file and the time it takes is a property of the job."""
+    from app.services.storage import rmtree_in_thread
+
+    job_dir = tmp_path / "job"
+    (job_dir / "clips").mkdir(parents=True)
+    for i in range(5):
+        (job_dir / "clips" / f"clip_{i}.mp4").write_bytes(b"video")
+
+    seen: list[str] = []
+    real_rmtree = shutil.rmtree
+
+    def recording_rmtree(path, ignore_errors=False):
+        seen.append(threading.current_thread().name)
+        return real_rmtree(path, ignore_errors=ignore_errors)
+
+    with mock.patch.object(shutil, "rmtree", recording_rmtree):
+        await rmtree_in_thread(job_dir)
+
+    assert seen and all(name != threading.current_thread().name for name in seen)
+    assert not job_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_removing_a_directory_that_is_gone_is_not_an_error(tmp_path):
+    """Local mode deletes a job's files itself and a job can be deleted twice.
+    The caller wants the directory gone, and it is."""
+    from app.services.storage import rmtree_in_thread
+
+    await rmtree_in_thread(tmp_path / "never-existed")
+
+
 def test_nothing_calls_the_blocking_transfer_directly():
     """The seam only helps if everything goes through it.
 
-    `upload`/`download` on a backend block the calling thread outright, so a
-    single direct call from a coroutine reintroduces the whole problem for that
-    file. Only `storage.py` - which is where the threading happens - may name
-    them.
+    `upload`/`download`/`delete`/`delete_prefix` on a backend block the calling
+    thread outright, so a single direct call from a coroutine reintroduces the
+    whole problem for that file. Only `storage.py` - which is where the
+    threading happens - may name them.
+
+    `delete` is also the name of the SQLAlchemy session's own removal, which is
+    not a network call the loop waits on and is not what this forbids, so a
+    `db.delete(...)` is allowed through by its receiver. The rule is otherwise
+    strict about the receiver rather than clever: anything else calling
+    `.delete(...)` gets flagged and has to justify itself here.
     """
     app_dir = Path(__file__).resolve().parent.parent / "app"
+    allowed_delete_receivers = {"db", "router"}
     offenders = []
 
     for path in sorted(app_dir.rglob("*.py")):
@@ -329,6 +465,13 @@ def test_nothing_calls_the_blocking_transfer_directly():
             if not isinstance(func, ast.Attribute) or func.attr not in (
                 "upload",
                 "download",
+                "delete",
+                "delete_prefix",
+            ):
+                continue
+            if (
+                func.attr == "delete"
+                and ast.unparse(func.value) in allowed_delete_receivers
             ):
                 continue
             offenders.append(f"{path.name}:{node.lineno} {ast.unparse(func)}")

@@ -12,7 +12,7 @@ from app.database import get_db
 from app.db_models import AudioTrack, User
 from app.services import storage_keys
 from app.services.ffmpeg_utils import probe_duration
-from app.services.storage import get_storage_backend, upload_in_thread
+from app.services.storage import delete_in_thread, get_storage_backend, upload_in_thread
 from app.services.upload_io import UploadTooLargeError, stream_upload_to_disk
 
 router = APIRouter()
@@ -125,7 +125,10 @@ async def delete_audio(
     file_path = settings.data_dir / "projects" / track.project_id / "audio" / track.filename
     if file_path.exists():
         file_path.unlink()
-    get_storage_backend().delete(storage_keys.project_audio(track.project_id, track.filename))
+    await delete_in_thread(
+        get_storage_backend(),
+        storage_keys.project_audio(track.project_id, track.filename),
+    )
 
     await db.delete(track)
     await db.commit()
