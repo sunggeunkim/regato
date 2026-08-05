@@ -499,6 +499,7 @@ def test_no_handler_reads_more_than_its_partial_row_carries():
     partial_rows = {
         "get_job_access": access_columns,
         "get_job_scenes": access_columns | {"scene_data"},
+        "get_job_status": access_columns | {"status", "source_type", "source_url"},
         # ``clip_repository.get_clip``/``get_clips`` load the clip's job with
         # these columns; see ``_CLIP_JOB_COLUMNS``.
         "get_clip": access_columns | {"platforms", "caption_style"},

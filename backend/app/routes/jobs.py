@@ -18,9 +18,11 @@ from app.event_bus import event_bus
 from app.clip_repository import clear_clips
 from app.job_repository import (
     create_job,
+    delete_job,
     get_job,
     get_job_access,
     get_job_scenes,
+    get_job_status,
     list_user_jobs,
     update_job,
 )
@@ -458,7 +460,11 @@ async def retry_job_endpoint(
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
 ):
-    job = await get_job(db, job_id)
+    # A retry reads three of the job's own columns - its status, and how to
+    # find the video again - and then throws its clips away. So it takes the
+    # status row: one statement rather than six, and the five it drops are the
+    # very clips and exports this handler is about to delete.
+    job = await get_job_status(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -829,13 +835,18 @@ async def delete_job_endpoint(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
 ):
-    job = await get_job(db, job_id)
+    # Everything this handler does is a removal, so the only things worth
+    # fetching are the two it has to decide on: whose job this is, and whether
+    # a run is still writing to it. The job's clips, their exports and its
+    # scene data are all about to go, and reading them first only means more
+    # rows to drop.
+    job = await get_job_status(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status not in ("complete", "failed", "cancelled"):
         raise HTTPException(status_code=400, detail="Cannot delete a running job")
 
-    await db.delete(job)
+    await delete_job(db, job_id)
     await db.commit()
 
     # Clean up files on disk and R2

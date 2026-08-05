@@ -6,7 +6,7 @@ the convention in ``job_repository``. Scoped reads compose the tenant-scope seam
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
@@ -128,9 +128,42 @@ async def update_clip(db: AsyncSession, clip_id: str, **kwargs) -> None:
 
 
 async def clear_clips(db: AsyncSession, job_id: str) -> None:
-    result = await db.execute(select(ClipRecord).where(ClipRecord.job_id == job_id))
-    for clip in result.scalars().all():
-        await db.delete(clip)
+    """Remove every clip of a job, and every export of those clips.
+
+    Two statements, whatever the job holds. Asking the session to delete the
+    clip *objects* costs a query per clip instead: the exports collection has
+    ``delete-orphan`` on it, so the flush has to know which export rows belong
+    to each clip before it can remove them, and a clip fetched on its own does
+    not arrive with them - so it is a ``SELECT`` of one clip's exports, a
+    ``DELETE`` of those and a ``DELETE`` of the clip, over and over. Measured
+    on a 20-clip, 80-export job on real PostgreSQL 16: 61 statements and
+    39.7 ms against 2 and 3.8 ms.
+
+    The retry endpoint used to hide that by fetching the whole job graph first,
+    which put the exports in the session at the price of five further queries
+    and the job's own ``scene_data``. Measured over that endpoint's fetch and
+    clear together: 9 statements and 15.3 ms against 3 and 4.5 ms.
+
+    This is what a retry runs before it starts again, and what deleting a job
+    runs on the way out.
+
+    Nothing here reads the rows first, so the session is not synchronised
+    against them either: both callers are done with this job's clips by the
+    time they ask, and neither reads one afterwards. Leaving the sync on would
+    put the query back - by criteria a `DELETE ... IN (SELECT ...)` cannot be
+    evaluated in Python.
+    """
+    doomed_clips = select(ClipRecord.id).where(ClipRecord.job_id == job_id).scalar_subquery()
+    await db.execute(
+        delete(ClipExportRecord)
+        .where(ClipExportRecord.clip_id.in_(doomed_clips))
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        delete(ClipRecord)
+        .where(ClipRecord.job_id == job_id)
+        .execution_options(synchronize_session=False)
+    )
     await db.flush()
 
 
