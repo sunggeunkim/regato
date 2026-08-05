@@ -1,6 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import Timeline from "./Timeline";
-import ThumbnailStrip from "./ThumbnailStrip";
 import WordTimeline from "./WordTimeline";
 import WordEditorSidebar from "./WordEditorSidebar";
 import BottomSheet from "./BottomSheet";
@@ -750,18 +749,6 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
               onSeek={handleSeek}
             />
           )}
-
-          {/* Thumbnail strip */}
-          <div className="mb-3">
-            <ThumbnailStrip
-              jobId={clip.job_id}
-              startTime={contextStart}
-              endTime={contextEnd}
-              trimStart={trimStart - contextStart}
-              trimEnd={trimEnd - contextStart}
-              count={12}
-            />
-          </div>
 
           {/* Word timeline + regular timeline */}
           <div className="mb-3">

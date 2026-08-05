@@ -58,6 +58,13 @@ The frontend job builds and then runs `npm test`, which is the Vitest suite in `
 
 A stub standing in for a real tool must demand what the real tool demands, or it passes on code the real tool would reject. Pipeline stage stubs assert that their input video exists, the way ffmpeg and Whisper do; see `tests/test_retry_uploaded_source.py`.
 
+The two halves of this app agree about one thing above all - the set of URLs that exist - and neither half can check it alone.
+A frontend that builds a URL the backend never grew a route for fails silently on both sides: the request 404s, the component's error branch renders nothing, and the only evidence is a line in a network log nobody reads.
+`backend/tests/test_frontend_api_paths.py` checks it from the one side that can see both, walking `frontend/src` for the URLs it builds and asking this app's router whether anything matches each one.
+It found `GET /api/jobs/{id}/thumbnail-strip`, which the clip editor's filmstrip had been asking for since the editor was written and which no route has ever answered - one request per editor open and another on every mouse move of a trim drag (measured in headless Chrome against the real component: 1 on open and 27 across a three-second drag), for a strip that has never shown a single frame.
+The filmstrip is gone; the guard is what stops the next one.
+It matches on the path alone, because the method lives in the `fetch` options rather than in the URL.
+
 ## Architecture
 
 ### Backend (`backend/app/`)

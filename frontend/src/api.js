@@ -624,11 +624,6 @@ export function getSourceVideoUrl(jobId) {
   return `${API_BASE}/jobs/${jobId}/source-video`;
 }
 
-export function getThumbnailStripUrl(jobId, start, end, count = 10) {
-  const params = new URLSearchParams({ start, end, count });
-  return `${API_BASE}/jobs/${jobId}/thumbnail-strip?${params}`;
-}
-
 export async function mergeClips(options) {
   const res = await fetch(`${API_BASE}/clips/merge`, {
     method: "POST",
