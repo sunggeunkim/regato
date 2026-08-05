@@ -43,13 +43,19 @@ Part of a stored transcript's identity, so changing it retires every entry witho
 **Scope** - who may reuse a stored transcript: `global`, `tenant:{tenant_id}`, or `user:{user_id}`.
 Decided in `tenant_scope.py`, alongside the visibility rules for jobs, clips and projects.
 
+**Production** - one run's transcription of one video, while it is still happening.
+At most one run at a time produces a transcript for a given video, model and scope; every other run about that video waits on that one result instead of transcribing its own.
+A production is in memory and lasts only as long as the run: a stored transcript is what survives it.
+The word for the two together is *reuse*, and they answer the same question a beat apart - "has anyone already transcribed this video" and "is anyone transcribing it right now".
+
 ## Reuse rules
 
 A run looks for a transcript in this order, and stops at the first one it finds.
 
 1. **This job's own transcript.** First, because it is the only one that can carry corrections a user made.
 2. **A stored transcript of the same video by the same model**, if the run is allowed to see it. Copied into the job so that everything downstream cannot tell it from a fresh one.
-3. **Whisper.** The result is written to the job and filed as a stored transcript in the same breath, before the run goes any further.
+3. **A production of that same video already in flight.** Step 2 is only true of the instant it was asked, and a batch and an A/B test ask it from every one of their jobs at once - so they all miss together, and without this they would all queue for the one GPU and transcribe identical audio in turn. A run waiting on a production is *not* in the GPU queue, so unrelated jobs are not stuck behind it either.
+4. **Whisper.** The result is written to the job and filed as a stored transcript in the same breath, before the run goes any further, and handed to anyone waiting on the production.
 
 Who may see what:
 
@@ -57,12 +63,16 @@ Who may see what:
 - An **upload's** transcript is filed under the job's owner - its tenant, or the person who made it when there is no tenant. A hit needs byte-identical files, so the requester already holds the content; all a wider entry could tell them is that somebody else had it first.
 - A job with an **unknown video** neither reads nor writes one.
 
+A production is scoped the same way an entry is, so two tenants who uploaded the same file never wait on each other: sharing a production is only safe where either could have read the other's stored entry.
+
 Reuse is an optimisation and is allowed to fail.
 An entry whose transcript has gone missing or will not parse is deleted, and the run transcribes.
+A production that ends without a transcript - its run failed, or was cancelled - releases everyone waiting on it to transcribe for themselves, and a run cancelled while waiting does not take the production down with it.
 Nothing about reuse ever fails a job.
 
 **Forced transcription** - `JobRecord.force_transcribe`, the escape hatch for a transcript that is wrong in a way nothing can detect: a truncated download reported as a success, the wrong audio track, a video whose audio was replaced upstream.
-A forced run skips both reuse steps, its own job transcript included, and the transcript it produces replaces the stored entry rather than sitting beside it.
+A forced run skips all three reuse steps, its own job transcript included, and the transcript it produces replaces the stored entry rather than sitting beside it.
+It neither joins another run's production nor lets one join its own, for the same reason: being asked to ignore every transcript already about this video means every one.
 Any approved user may ask for it, because a stored transcript holds nothing but raw Whisper output at one model size, so anyone re-transcribing the same video at the same model produces an equally valid entry.
 A YouTube entry is filed `global`, so forcing one rewrites the entry every tenant reuses - deliberately, since a wrong shared entry is exactly what the escape hatch exists to repair, and the same reasoning says the replacement is as legitimate as what it displaces.
 An equally valid entry is not necessarily an equally *good* one, so every replacement is logged with who asked for it.

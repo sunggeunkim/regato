@@ -545,11 +545,17 @@ class TranscribeStage:
        property of *this job*, not of the video. Anything shared would throw
        them away.
     2. A stored transcript of the same video by the same model. This is what
-       makes a second submission of a link, a retry with a different prompt, a
-       batch, and an A/B test cost nothing on the GPU.
-    3. Whisper.
+       makes a second submission of a link and a retry with a different prompt
+       cost nothing on the GPU.
+    3. The transcript another run of this same video is producing right now. A
+       batch and an A/B test start every one of their jobs in the same instant,
+       so step 2 misses for all of them; without this they would all queue for
+       the GPU and transcribe identical audio in turn. Whoever gets there first
+       transcribes, and the rest wait on that one result - out of the GPU queue,
+       so unrelated jobs are not stuck behind them either.
+    4. Whisper.
 
-    A job asked to force transcription skips both of the first two. Somebody
+    A job asked to force transcription skips all three of those. Somebody
     ticks that box having seen a transcript that is wrong, and every transcript
     already lying about for this video came from the run that produced the
     wrong one - including this job's own, corrections and all.
@@ -626,13 +632,17 @@ class TranscribeStage:
                 message="Waiting for the GPU - another job is transcribing...",
             )
 
-        async def on_started() -> None:
-            # Queue time is recorded separately, or the transcribe figure
-            # reads as work when most of it may have been waiting.
+        def record_wait() -> None:
+            # Waiting is recorded separately, or the transcribe figure reads as
+            # work when most of it may have been queueing for the GPU or
+            # waiting on another job's transcription of the same video.
             if queued_at:
                 ctx.stage_timings["waiting_for_gpu"] = round(
                     time.monotonic() - queued_at[0], 3
                 )
+
+        async def on_started() -> None:
+            record_wait()
             await reporter.set_status("transcribing")
             await reporter.progress(
                 step="transcribe",
@@ -645,34 +655,77 @@ class TranscribeStage:
                 ),
             )
 
-        ctx.transcript = await ctx.deps.run_transcription_in_thread(
-            ctx.deps.transcriber.transcribe,
-            ctx.video_path,
-            ctx.job_dir,
-            check_cancelled=ctx.check_cancelled,
-            on_queued=on_queued,
-            on_started=on_started,
-        )
-        await self._save_for_job(ctx, storage)
-
-        # Filed the moment transcription succeeds, rather than at the end of
-        # the run. The transcript is valid whether or not a later stage fails
-        # or the user cancels - and a cancel part-way through is exactly when
-        # keeping the expensive work matters most.
-        if identity is not None:
-            device, compute_type = ctx.deps.transcription_runtime()
-            await transcript_cache.store(
-                ctx.transcript,
-                identity,
-                session_maker=ctx.deps.session_maker,
-                storage=storage,
-                data_dir=ctx.deps.data_dir,
-                device=device,
-                compute_type=compute_type,
-                # A forced run exists to correct what is stored, so its
-                # transcript takes the place of the entry it ignored.
-                replace=ctx.force_transcribe,
+        async def on_wait_for_another_job() -> None:
+            queued_at.append(time.monotonic())
+            await reporter.set_status("waiting_for_gpu")
+            await reporter.progress(
+                step="transcribe",
+                percent=15,
+                message=(
+                    "Another job is already transcribing this video - "
+                    "waiting for it rather than transcribing it again..."
+                ),
             )
+
+        # A forced run neither joins another run's transcription nor lets one
+        # join its own: it exists because somebody distrusts every transcript
+        # already lying about for this video, and a shared one is exactly that.
+        sharable = None if ctx.force_transcribe else identity
+
+        async with transcript_cache.one_transcription(
+            sharable, on_wait=on_wait_for_another_job
+        ) as production:
+            if production.ready is not None:
+                ctx.transcript = production.ready
+                record_wait()
+                await self._save_for_job(ctx, storage)
+                reporter.emit(
+                    "progress",
+                    {
+                        "step": "transcribe",
+                        "percent": 35,
+                        "message": (
+                            "Another job transcribed this video while this one waited "
+                            f"(skipped transcription) - {len(ctx.transcript.segments)} segments"
+                        ),
+                        "video_duration": ctx.transcript.duration,
+                    },
+                )
+                return
+
+            ctx.transcript = await ctx.deps.run_transcription_in_thread(
+                ctx.deps.transcriber.transcribe,
+                ctx.video_path,
+                ctx.job_dir,
+                check_cancelled=ctx.check_cancelled,
+                on_queued=on_queued,
+                on_started=on_started,
+            )
+            await self._save_for_job(ctx, storage)
+
+            # Filed the moment transcription succeeds, rather than at the end
+            # of the run. The transcript is valid whether or not a later stage
+            # fails or the user cancels - and a cancel part-way through is
+            # exactly when keeping the expensive work matters most.
+            if identity is not None:
+                device, compute_type = ctx.deps.transcription_runtime()
+                await transcript_cache.store(
+                    ctx.transcript,
+                    identity,
+                    session_maker=ctx.deps.session_maker,
+                    storage=storage,
+                    data_dir=ctx.deps.data_dir,
+                    device=device,
+                    compute_type=compute_type,
+                    # A forced run exists to correct what is stored, so its
+                    # transcript takes the place of the entry it ignored.
+                    replace=ctx.force_transcribe,
+                )
+
+            # Handed to anyone waiting only after it is filed, so a job that
+            # joins a moment too late for the hand-off finds the stored entry
+            # rather than falling through to the GPU.
+            production.produced(ctx.transcript)
 
         # A forced run says so at the end as well as at the start, because the
         # finished job page is where somebody goes to check that the transcript
