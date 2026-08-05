@@ -8,6 +8,8 @@ shrunk copy. Neither may change the answer, so the placement tests run against
 a real video with a face drawn at a known position.
 """
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -167,7 +169,7 @@ def test_a_vertical_source_is_not_searched_for_faces(monkeypatch, tmp_path):
     monkeypatch.setattr(cropper, "get_video_dimensions", lambda _p: (1080, 1920))
     monkeypatch.setattr(
         cropper,
-        "detect_face_center_x",
+        "face_center_for_range",
         lambda *a, **k: pytest.fail("face detection ran on an already-vertical source"),
     )
     commands = []
@@ -180,7 +182,7 @@ def test_a_vertical_source_is_not_searched_for_faces(monkeypatch, tmp_path):
 
 def test_a_landscape_source_crops_around_the_face(monkeypatch, tmp_path):
     monkeypatch.setattr(cropper, "get_video_dimensions", lambda _p: (FRAME_W, FRAME_H))
-    monkeypatch.setattr(cropper, "detect_face_center_x", lambda *a, **k: FACE_X)
+    monkeypatch.setattr(cropper, "face_center_for_range", lambda *a, **k: FACE_X)
     commands = []
     monkeypatch.setattr(cropper, "run_ffmpeg", commands.append)
 
@@ -189,6 +191,121 @@ def test_a_landscape_source_crops_around_the_face(monkeypatch, tmp_path):
     crop_w = int(FRAME_H * 9 / 16)
     x_offset = FACE_X - crop_w // 2
     assert f"crop={crop_w}:{FRAME_H}:{x_offset}:0" in " ".join(commands[0])
+
+
+# ---------- the keyframes are what the search actually reads ----------
+
+
+def sample_kwargs(**overrides):
+    kwargs = {
+        "start": 0.0,
+        "end": 2.0,
+        "source_width": FRAME_W,
+        "source_height": FRAME_H,
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_only_keyframes_are_decoded(face_video):
+    """The sampler asks the decoder for the keyframes of the range and nothing
+    else, so what it costs follows how many of those there are rather than how
+    long the range is. Two seconds at 30 fps is 60 frames; a handful are keys."""
+    frames, scale = cropper.sample_keyframes(face_video, **sample_kwargs())
+
+    frames_in_range = 60
+    assert 0 < len(frames) < frames_in_range / 4, (
+        f"sampled {len(frames)} of {frames_in_range} frames"
+    )
+    assert scale == pytest.approx(cropper.DETECT_WIDTH / FRAME_W)
+    assert frames[0].ndim == 2, "frames arrive already grey"
+    assert frames[0].shape[1] == cropper.DETECT_WIDTH, "frames arrive already shrunk"
+
+
+def test_the_keyframe_search_finds_the_face_where_it_was_drawn(face_video):
+    center = cropper.face_center_from_keyframes(face_video, **sample_kwargs())
+    assert center is not None
+    assert abs(center - FACE_X) < 30, f"face found at {center}, drawn at {FACE_X}"
+
+
+def test_the_keyframe_search_agrees_with_the_dense_scan(face_video):
+    """The saving would not be worth having if it bought a different crop. The
+    two searches look at different frames, so they are allowed to differ - by
+    far less than the crop window is wide."""
+    keyframes = cropper.face_center_from_keyframes(face_video, **sample_kwargs())
+    dense = detect_face_center_x(face_video, start=0.0, end=2.0)
+
+    assert keyframes is not None and dense is not None
+    crop_w = int(FRAME_H * 9 / 16)
+    assert abs(keyframes - dense) < crop_w / 10, (
+        f"keyframes said {keyframes}, the dense scan said {dense}"
+    )
+
+
+def test_only_the_clips_own_range_is_sampled(moving_face_video):
+    """The same bound the dense scan needs: the crop window is placed for one
+    clip, so only that clip's frames may inform it."""
+    first_half = cropper.face_center_from_keyframes(
+        moving_face_video, **sample_kwargs(start=0.0, end=2.0)
+    )
+    second_half = cropper.face_center_from_keyframes(
+        moving_face_video, **sample_kwargs(start=2.0, end=4.0)
+    )
+
+    assert first_half is not None and second_half is not None
+    assert abs(first_half - 400) < 30, f"first half found the face at {first_half}"
+    assert abs(second_half - FACE_X) < 30, f"second half found the face at {second_half}"
+
+
+def test_the_sample_command_reads_keys_only_and_does_not_pad():
+    """``-skip_frame nokey`` is what makes the cost follow the keyframes, and it
+    is an input option - after ``-i`` it would be read as an output one and do
+    nothing. ``-vsync 0`` is what stops ffmpeg writing each keyframe out once
+    per frame it stands in for."""
+    argv = cropper.build_keyframe_sample_command(
+        Path("in.mp4"), start=3.0, end=8.0, width=640, height=360
+    )
+
+    assert argv[argv.index("-skip_frame") + 1] == "nokey"
+    assert argv.index("-skip_frame") < argv.index("-i")
+    assert argv.index("-ss") < argv.index("-i")
+    assert argv[argv.index("-t") + 1] == "5.0"
+    assert argv[argv.index("-vsync") + 1] == "0"
+    assert argv[argv.index("-frames:v") + 1] == str(cropper.MAX_KEYFRAME_SAMPLES)
+    assert argv[argv.index("-pix_fmt") + 1] == "gray"
+    assert argv[-1] == "-"
+
+
+def test_a_keyframe_answer_is_taken_without_the_dense_scan(monkeypatch, tmp_path):
+    monkeypatch.setattr(cropper, "face_center_from_keyframes", lambda *a, **k: FACE_X)
+    monkeypatch.setattr(
+        cropper,
+        "detect_face_center_x",
+        lambda *a, **k: pytest.fail("the dense scan ran after the keyframes answered"),
+    )
+
+    assert cropper.face_center_for_range(
+        tmp_path / "unused.mp4", **sample_kwargs()
+    ) == FACE_X
+
+
+def test_keyframes_with_no_face_fall_back_to_the_dense_scan(monkeypatch, tmp_path):
+    """A range whose keyframes all catch a cutaway would place the window from
+    nothing at all, so silence from the fast search is not an answer - it is a
+    reason to do the work the fast search was avoiding."""
+    monkeypatch.setattr(cropper, "face_center_from_keyframes", lambda *a, **k: None)
+    monkeypatch.setattr(cropper, "detect_face_center_x", lambda *a, **k: FACE_X)
+
+    assert cropper.face_center_for_range(
+        tmp_path / "unused.mp4", **sample_kwargs()
+    ) == FACE_X
+
+
+def test_a_range_ffmpeg_will_not_read_samples_nothing(tmp_path):
+    """A sampler that raised would take the crop stage down over a search it has
+    a slower way to run."""
+    frames, _scale = cropper.sample_keyframes(tmp_path / "missing.mp4", **sample_kwargs())
+    assert frames == []
 
 
 def test_the_range_is_cut_and_cropped_without_an_intermediate(moving_face_video, tmp_path):
