@@ -8,7 +8,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app import tenant_scope
 from app.db_models import ClipExportRecord, ClipRecord, JobRecord, job_tags
@@ -47,6 +47,21 @@ async def add_clip(db: AsyncSession, job_id: str, clip_data: dict) -> ClipRecord
         db.add(ClipExportRecord(clip_id=clip.id, **exp))
     await db.flush()
     return clip
+
+
+async def max_clip_index(db: AsyncSession, job_id: str) -> int:
+    """The highest ``index`` among a job's clips, or ``-1`` when it has none.
+
+    Asked whenever a clip is added to a job that already has some. The obvious
+    alternative - ``max(c.index for c in job.clips)`` - is one integer paid for
+    with every clip of the job and every export of every clip, because that
+    collection does not arrive on its own.
+    """
+    result = await db.execute(
+        select(func.max(ClipRecord.index)).where(ClipRecord.job_id == job_id)
+    )
+    highest = result.scalar()
+    return -1 if highest is None else highest
 
 
 async def update_clip(db: AsyncSession, clip_id: str, **kwargs) -> None:
@@ -127,16 +142,28 @@ async def search_clips(
 
     Visibility (own clips + tenant-shared) is delegated to the tenant-scope seam.
     Returns ``(clips, total)``; the caller shapes the response.
+
+    A library card names the job a clip came from - its title, its project, its
+    tags - and nothing else about it, so the job is loaded as a *caption row*:
+    the three columns that answer that, and no more. The rest of a job record is
+    the expensive part (a scene-mode job's ``scene_data`` runs to tens of
+    kilobytes) and a page of twenty clips can name twenty different jobs.
+    Reading any other column off one of these jobs raises rather than quietly
+    issuing a second query, the same rule as a listing row in
+    ``job_repository.list_user_jobs``.
     """
     ownership_filter = tenant_scope.library_clips(user_id, active_tenant_id)
 
+    job_caption = selectinload(ClipRecord.job).load_only(
+        JobRecord.id, JobRecord.title, JobRecord.project_id
+    )
     query = (
         select(ClipRecord)
         .join(JobRecord)
         .options(
             selectinload(ClipRecord.exports),
-            selectinload(ClipRecord.job).selectinload(JobRecord.project),
-            selectinload(ClipRecord.job).selectinload(JobRecord.tags),
+            job_caption.selectinload(JobRecord.project),
+            job_caption.selectinload(JobRecord.tags),
         )
         .where(ownership_filter)
         .where(JobRecord.status == "complete")

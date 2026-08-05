@@ -22,6 +22,7 @@ from app.clip_repository import (
     add_clip,
     delete_clip,
     get_clip,
+    max_clip_index,
     update_clip,
     upsert_clip_export,
 )
@@ -1157,7 +1158,7 @@ async def split_clip_endpoint(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    job = await get_job(db, clip.job_id)
+    job = clip.job
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
@@ -1217,8 +1218,7 @@ async def split_clip_endpoint(
     target_platforms = job.platforms.split(",") if job.platforms else ["instagram", "youtube", "tiktok"]
 
     # Determine new clip index (max existing index + 1)
-    max_index = max((c.index for c in job.clips), default=-1)
-    new_index = max_index + 1
+    new_index = await max_clip_index(db, job_id) + 1
 
     # Define the two halves
     halves = [
