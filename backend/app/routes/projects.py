@@ -115,6 +115,9 @@ async def delete_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    await project_repository.delete_project(db, project)
+    await project_repository.delete_project(db, project.id)
+    # The row is gone, so the object the access check loaded must not stay in
+    # the session's identity map claiming otherwise.
+    db.expunge(project)
     await db.commit()
     return {"ok": True}

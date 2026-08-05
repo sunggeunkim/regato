@@ -63,8 +63,7 @@ async def test_create_and_job_count(seeded):
 
 @pytest.mark.asyncio
 async def test_delete_project(seeded):
-    project = await seeded.get(Project, "p_bob")
-    await project_repository.delete_project(seeded, project)
+    await project_repository.delete_project(seeded, "p_bob")
     await seeded.commit()
     assert await seeded.get(Project, "p_bob") is None
 

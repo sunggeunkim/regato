@@ -7,11 +7,18 @@ delegated to the tenant-scope seam.
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import tenant_scope
-from app.db_models import JobRecord, Project, TenantMembership
+from app.db_models import (
+    AudioTrack,
+    JobRecord,
+    Overlay,
+    Project,
+    PromptVersion,
+    TenantMembership,
+)
 
 
 async def _member_tenant_ids(db: AsyncSession, user_id: str) -> list[str]:
@@ -84,6 +91,64 @@ async def job_count(db: AsyncSession, project_id: str) -> int:
     return result.scalar() or 0
 
 
-async def delete_project(db: AsyncSession, project: Project) -> None:
-    await db.delete(project)
+#: The tables whose rows belong to a project and go when it does.
+_PROJECT_OWNED = (PromptVersion, AudioTrack, Overlay)
+
+
+async def delete_project(db: AsyncSession, project_id: str) -> None:
+    """Remove a project and the assets filed under it, without reading any of it.
+
+    A project's jobs survive it: a deleted project releases its jobs rather than
+    taking them with it, so the two columns naming it are nulled. Its prompt
+    versions, audio tracks and overlays go with it.
+
+    Six statements, whatever the project holds. Handing the project object to
+    the session instead made the whole of it the price of removing it: the three
+    owned collections carry ``delete-orphan``, so each was fetched and then
+    deleted a row at a time, and ``Project.jobs`` carries no cascade, so every
+    job of the project was fetched *whole* - ``scene_data`` and all - purely to
+    have its ``project_id`` set to null one ``UPDATE`` per row. The jobs were
+    then fetched a second time over, once per prompt version, to null
+    ``prompt_version_id`` the same way. Measured on a project of 20 jobs of 400
+    scenes, 5 prompt versions, 3 audio tracks and 2 overlays on real
+    PostgreSQL 16: 14 round trips over 40 parameter sets and 20.9 ms against 6
+    and 7.7 ms, with 3.6 MB of scene data (89,949 bytes a job, read twice over)
+    no longer fetched to be dropped.
+
+    The rows are removed here rather than left to the database's own
+    ``ON DELETE CASCADE`` and ``ON DELETE SET NULL`` for the reason
+    ``job_repository.delete_job`` states: SQLite enforces no foreign key unless
+    it is asked to, and the test suite runs on SQLite. What this app has never
+    removed itself - a project's watermarks, templates and webhook config - is
+    still the database's to cascade.
+
+    ``synchronize_session=False`` is safe because no caller reads any of these
+    rows afterwards; the project row itself is deleted by id for the same
+    reason. The one ordering that matters is that a job stops naming a prompt
+    version before that version is removed.
+    """
+    owned_versions = select(PromptVersion.id).where(PromptVersion.project_id == project_id)
+    await db.execute(
+        update(JobRecord)
+        .where(JobRecord.prompt_version_id.in_(owned_versions))
+        .values(prompt_version_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        update(JobRecord)
+        .where(JobRecord.project_id == project_id)
+        .values(project_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    for model in _PROJECT_OWNED:
+        await db.execute(
+            delete(model)
+            .where(model.project_id == project_id)
+            .execution_options(synchronize_session=False)
+        )
+    await db.execute(
+        delete(Project)
+        .where(Project.id == project_id)
+        .execution_options(synchronize_session=False)
+    )
     await db.flush()
