@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import uuid
-import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -30,7 +29,7 @@ from app.db_models import ClipRecord, User
 from app.job_repository import create_job, get_job, update_job
 from app.models import ClipOut, Word
 from app.services import captioner, exporter, merger, subtitle_generator
-from app.services import storage_keys
+from app.services import storage_keys, zip_stream
 from app.services.clip_renderer import (
     RenderRequest,
     default_render_deps,
@@ -173,35 +172,44 @@ async def batch_download_clips(
             raise HTTPException(status_code=400, detail="clip_indices must be comma-separated integers")
 
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
-    buffer = io.BytesIO()
 
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
-        for clip in sorted(job.clips, key=lambda x: x.index):
-            if index_filter is not None and clip.index not in index_filter:
+    # Decide the whole contents of the archive here, while the request's DB
+    # session is still open: the generator below runs as the response is sent,
+    # by which time these ORM relationships can no longer be walked.
+    wanted: list[tuple[str, Path, str]] = []
+    for clip in sorted(job.clips, key=lambda x: x.index):
+        if index_filter is not None and clip.index not in index_filter:
+            continue
+
+        # Sanitize clip title for filename
+        safe_title = re.sub(r'[^\w\s-]', '', clip.title)[:50].strip() or f"clip_{clip.index}"
+
+        for export in clip.exports:
+            if platform_filter and export.platform not in platform_filter:
                 continue
 
-            # Sanitize clip title for filename
-            safe_title = re.sub(r'[^\w\s-]', '', clip.title)[:50].strip() or f"clip_{clip.index}"
+            wanted.append((
+                storage_keys.clip_export(job_id, export.filename),
+                clips_dir / export.filename,
+                f"{safe_title}_{export.platform}.mp4",
+            ))
 
-            for export in clip.exports:
-                if platform_filter and export.platform not in platform_filter:
-                    continue
+    async def entries():
+        """Fetch each export just before it goes into the archive.
 
-                file_path = clips_dir / export.filename
-                await download_in_thread(
-                    get_storage_backend(),
-                    storage_keys.clip_export(job_id, export.filename),
-                    file_path,
-                )
-                if file_path.exists():
-                    archive_name = f"{safe_title}_{export.platform}.mp4"
-                    zf.write(file_path, archive_name)
-
-    buffer.seek(0)
+        One file is pulled back at a time rather than all of them up front, so
+        the client is already receiving the first export while the second is
+        still being fetched, and no more than one export is on this path's
+        account at once.
+        """
+        for key, file_path, archive_name in wanted:
+            await download_in_thread(get_storage_backend(), key, file_path)
+            if file_path.exists():
+                yield file_path, archive_name
 
     job_title = re.sub(r'[^\w\s-]', '', job.title or "clips")[:50].strip() or "clips"
     return StreamingResponse(
-        buffer,
+        zip_stream.stream_zip(entries()),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{job_title}_{job_id[:8]}.zip"'
