@@ -93,7 +93,6 @@ Rules:
 
 def analyze_scenes(
     scenes: list[dict],
-    transcript: Transcript | None = None,
     system_prompt: str | None = None,
     min_clip_duration: int = 15,
     max_clip_duration: int = 60,
@@ -101,9 +100,16 @@ def analyze_scenes(
 ) -> list[ClipSuggestion]:
     """Use OpenAI to select the best scenes for clips.
 
+    A scene arrives already carrying the words spoken during it, as its
+    ``description`` - that is what the scene picker prints under its cell and
+    what is stored on the job. This used to take the transcript as well and
+    build those excerpts a second time for its prompt, which is a scan of every
+    segment per scene for text the caller had just computed and thrown at the
+    same scenes. ``scene_detector.describe_scenes`` is the one home for it.
+
     Args:
-        scenes: List of scene dicts with index, start_time, end_time, duration.
-        transcript: Optional transcript to enrich scene descriptions.
+        scenes: Scene dicts with index, start_time, end_time, duration and an
+            optional description (see ``scene_detector.describe_scenes``).
         system_prompt: Optional custom system prompt override.
         min_clip_duration: Minimum clip duration in seconds.
         max_clip_duration: Maximum clip duration in seconds.
@@ -128,13 +134,9 @@ def analyze_scenes(
             f"[{scene['start_time']:.1f}s - {scene['end_time']:.1f}s] "
             f"({scene['duration']:.1f}s)"
         )
-        # Add transcript excerpt if available
-        if transcript:
-            excerpt = _get_transcript_for_range(
-                transcript, scene["start_time"], scene["end_time"]
-            )
-            if excerpt:
-                line += f' Transcript: "{excerpt}"'
+        excerpt = (scene.get("description") or "").strip()
+        if excerpt:
+            line += f' Transcript: "{excerpt}"'
         scene_lines.append(line)
 
     user_content = (
@@ -204,19 +206,3 @@ def analyze_story(
 
     result = response.choices[0].message.parsed
     return sorted(result.stories, key=lambda s: s.virality_score, reverse=True)
-
-
-def _get_transcript_for_range(
-    transcript: Transcript, start: float, end: float
-) -> str:
-    """Extract transcript text that falls within a time range."""
-    texts = []
-    for seg in transcript.segments:
-        # Include segment if it overlaps with the range
-        if seg.end > start and seg.start < end:
-            texts.append(seg.text.strip())
-    combined = " ".join(texts)
-    # Truncate to keep LLM context manageable
-    if len(combined) > 200:
-        return combined[:197] + "..."
-    return combined

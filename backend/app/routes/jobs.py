@@ -1089,7 +1089,11 @@ async def detect_scenes_endpoint(
     threshold = body.get("threshold")
     min_scene_len = body.get("min_scene_len", 15)
 
-    from app.services.scene_detector import detect_scenes, write_scene_thumbnails
+    from app.services.scene_detector import (
+        describe_scenes,
+        detect_scenes,
+        write_scene_thumbnails,
+    )
     from app.worker import run_in_thread
 
     scenes = await run_in_thread(
@@ -1113,14 +1117,7 @@ async def detect_scenes_endpoint(
     except ValueError:
         transcript = None
 
-    # Add transcript excerpt as description
-    for scene in scenes:
-        excerpt = ""
-        if transcript:
-            for seg in transcript.segments:
-                if seg.end > scene["start_time"] and seg.start < scene["end_time"]:
-                    excerpt += seg.text.strip() + " "
-        scene["description"] = excerpt.strip()[:200]  # Limit to 200 chars
+    describe_scenes(scenes, transcript)
 
     await write_scene_thumbnails(
         video_path,

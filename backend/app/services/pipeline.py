@@ -872,7 +872,11 @@ class AnalyzeStage:
     async def _scene(ctx: PipelineContext) -> None:
         reporter = ctx.reporter
         from app.job_repository import update_job
-        from app.services.scene_detector import detect_scenes, write_scene_thumbnails
+        from app.services.scene_detector import (
+            describe_scenes,
+            detect_scenes,
+            write_scene_thumbnails,
+        )
 
         reporter.emit(
             "progress",
@@ -880,12 +884,7 @@ class AnalyzeStage:
         )
         scenes = await ctx.deps.run_in_thread(detect_scenes, ctx.video_path, "adaptive")
 
-        for scene in scenes:
-            excerpt = ""
-            for seg in ctx.transcript.segments:
-                if seg.end > scene["start_time"] and seg.start < scene["end_time"]:
-                    excerpt += seg.text.strip() + " "
-            scene["description"] = excerpt.strip()[:200]
+        describe_scenes(scenes, ctx.transcript)
 
         await write_scene_thumbnails(
             ctx.video_path,
@@ -912,7 +911,6 @@ class AnalyzeStage:
         suggestions = await ctx.deps.run_remote_in_thread(
             ctx.deps.analyzer.analyze_scenes,
             scenes,
-            ctx.transcript,
             ctx.custom_system_prompt,
             ctx.min_clip_duration,
             ctx.max_clip_duration,

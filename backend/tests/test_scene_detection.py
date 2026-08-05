@@ -115,9 +115,16 @@ def test_extract_scene_thumbnail_creates_parent_dir(mock_run, tmp_path):
     assert output.parent.exists()
 
 
-def test_get_transcript_for_range_overlap():
+def _one_scene(transcript, start, end):
+    """What the one home says a scene of this range is about."""
+    from app.services.scene_detector import describe_scenes
+    scenes = [{"index": 0, "start_time": start, "end_time": end, "duration": end - start}]
+    describe_scenes(scenes, transcript)
+    return scenes[0]["description"]
+
+
+def test_scene_description_overlap():
     from app.models import Transcript, TranscriptSegment, Word
-    from app.services.analyzer import _get_transcript_for_range
     transcript = Transcript(
         segments=[
             TranscriptSegment(start=0.0, end=5.0, text="Hello world",
@@ -129,48 +136,42 @@ def test_get_transcript_for_range_overlap():
         ],
         language="en", duration=15.0,
     )
-    result = _get_transcript_for_range(transcript, 3.0, 8.0)
+    result = _one_scene(transcript, 3.0, 8.0)
     assert "Hello world" in result
     assert "Goodbye moon" in result
     assert "See you soon" not in result
 
 
-def test_get_transcript_for_range_no_overlap():
+def test_scene_description_no_overlap():
     from app.models import Transcript, TranscriptSegment, Word
-    from app.services.analyzer import _get_transcript_for_range
     transcript = Transcript(
         segments=[TranscriptSegment(start=10.0, end=15.0, text="Late text",
             words=[Word(start=10.0, end=15.0, text="Late text")])],
         language="en", duration=15.0,
     )
-    result = _get_transcript_for_range(transcript, 0.0, 5.0)
-    assert result == ""
+    assert _one_scene(transcript, 0.0, 5.0) == ""
 
 
-def test_get_transcript_for_range_truncation():
+def test_scene_description_truncation():
     from app.models import Transcript, TranscriptSegment, Word
-    from app.services.analyzer import _get_transcript_for_range
+    from app.services.scene_detector import DESCRIPTION_MAX_CHARS
     long_text = "A" * 250
     transcript = Transcript(
         segments=[TranscriptSegment(start=0.0, end=5.0, text=long_text,
             words=[Word(start=0.0, end=5.0, text=long_text)])],
         language="en", duration=5.0,
     )
-    result = _get_transcript_for_range(transcript, 0.0, 5.0)
-    assert len(result) == 200
-    assert result.endswith("...")
+    assert len(_one_scene(transcript, 0.0, 5.0)) == DESCRIPTION_MAX_CHARS
 
 
-def test_get_transcript_for_range_short_text():
+def test_scene_description_short_text():
     from app.models import Transcript, TranscriptSegment, Word
-    from app.services.analyzer import _get_transcript_for_range
     transcript = Transcript(
         segments=[TranscriptSegment(start=0.0, end=5.0, text="Short",
             words=[Word(start=0.0, end=5.0, text="Short")])],
         language="en", duration=5.0,
     )
-    result = _get_transcript_for_range(transcript, 0.0, 5.0)
-    assert result == "Short"
+    assert _one_scene(transcript, 0.0, 5.0) == "Short"
 
 
 @patch("app.services.analyzer.OpenAI")
@@ -199,8 +200,7 @@ def test_analyze_scenes_basic(mock_openai_cls):
 
 
 @patch("app.services.analyzer.OpenAI")
-def test_analyze_scenes_with_transcript(mock_openai_cls):
-    from app.models import Transcript, TranscriptSegment, Word
+def test_analyze_scenes_carries_the_scene_description(mock_openai_cls):
     from app.services.analyzer import analyze_scenes
     mock_client = MagicMock()
     mock_openai_cls.return_value = mock_client
@@ -210,13 +210,11 @@ def test_analyze_scenes_with_transcript(mock_openai_cls):
     mock_response.choices = [MagicMock()]
     mock_response.choices[0].message.parsed = mock_parsed
     mock_client.beta.chat.completions.parse.return_value = mock_response
-    transcript = Transcript(
-        segments=[TranscriptSegment(start=0.0, end=10.0, text="First scene text",
-            words=[Word(start=0.0, end=10.0, text="First scene text")])],
-        language="en", duration=20.0,
-    )
-    scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
-    analyze_scenes(scenes, transcript=transcript)
+    scenes = [{
+        "index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0,
+        "description": "First scene text",
+    }]
+    analyze_scenes(scenes)
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     user_msg = messages[1]["content"]
@@ -528,10 +526,9 @@ def test_analyze_scenes_custom_system_prompt(mock_openai_cls):
     assert "split into scenes" not in system_msg
 
 
-def test_get_transcript_for_range_exact_boundary():
+def test_scene_description_exact_boundary():
     """Segment exactly at boundary is included."""
     from app.models import Transcript, TranscriptSegment, Word
-    from app.services.analyzer import _get_transcript_for_range
     transcript = Transcript(
         segments=[
             TranscriptSegment(start=5.0, end=10.0, text="Boundary text",
@@ -539,14 +536,12 @@ def test_get_transcript_for_range_exact_boundary():
         ],
         language="en", duration=10.0,
     )
-    result = _get_transcript_for_range(transcript, 5.0, 10.0)
-    assert "Boundary text" in result
+    assert "Boundary text" in _one_scene(transcript, 5.0, 10.0)
 
 
-def test_get_transcript_for_range_multiple_segments():
+def test_scene_description_multiple_segments():
     """Multiple overlapping segments are joined with spaces."""
     from app.models import Transcript, TranscriptSegment, Word
-    from app.services.analyzer import _get_transcript_for_range
     transcript = Transcript(
         segments=[
             TranscriptSegment(start=0.0, end=3.0, text="First",
@@ -558,5 +553,4 @@ def test_get_transcript_for_range_multiple_segments():
         ],
         language="en", duration=9.0,
     )
-    result = _get_transcript_for_range(transcript, 0.0, 9.0)
-    assert result == "First Second Third"
+    assert _one_scene(transcript, 0.0, 9.0) == "First Second Third"
