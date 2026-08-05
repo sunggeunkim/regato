@@ -84,3 +84,37 @@ async def get_db():
         except Exception:
             await session.rollback()
             raise
+
+
+async def release_session(db: AsyncSession) -> None:
+    """Hand this request's database connection back, before the response streams.
+
+    A handler that answers with a *stream* has not finished when it returns: the
+    body is produced afterwards, by the response, one chunk at a time. FastAPI
+    closes a ``yield`` dependency only once that last chunk has gone, so the
+    session ``get_db`` opened - and the pooled connection its first query checked
+    out, inside an open transaction - is held for the whole of it.
+
+    That is a long time for the responses this app streams for their own
+    reasons. The progress channel (``GET /api/jobs/{id}/events``) lives as long
+    as the run it reports on, which for an hour of video is minutes, and the run
+    itself draws its hundred-odd writes from the same pool. Measured against
+    PostgreSQL 16, twenty job pages open on running jobs held all twenty of the
+    pool's connections, every one of them *idle in transaction* - the worse half,
+    because it also pins the database's oldest snapshot and so stops PostgreSQL
+    reclaiming the rows those hundred progress updates leave behind. A further
+    page view's twenty concurrent requests then took 368 ms and opened nine fresh
+    PostgreSQL connections, against 126 ms and none once the streams own nothing.
+
+    It is a long time for the rest too, and for a reason no server-side
+    measurement shows: a file response is paced by whoever is reading it, so a
+    clip's video going to a phone on a slow link holds a connection for as long
+    as the phone takes. A job page asks for twenty of those at once.
+
+    So a handler releases the session as its last database act, and the stream
+    runs owning nothing. ``close()`` is what does it - the connection goes back
+    to the pool and the objects already loaded stay readable, detached. The
+    dependency's own ``commit()`` at teardown then costs nothing: a closed
+    session with no transaction acquires no connection to commit.
+    """
+    await db.close()

@@ -12,7 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
-from app.database import get_db, get_session_maker
+from app.database import get_db, get_session_maker, release_session
 from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.clip_repository import clear_clips
@@ -891,6 +891,12 @@ async def job_events(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
+    # This channel is open for as long as the run it reports on, and the
+    # database has no part in it - the events come off the in-process bus. So
+    # the connection the access check ran on goes back to the pool here rather
+    # than at the end of the stream; see ``database.release_session``.
+    await release_session(db)
+
     queue = event_bus.subscribe(job_id)
 
     async def event_generator():
@@ -1072,6 +1078,8 @@ async def get_scene_thumbnail(
         raise HTTPException(status_code=404, detail="Job not found")
     if index < 0:
         raise HTTPException(status_code=400, detail="index must be non-negative")
+
+    await release_session(db)
 
     streamed = await stream_in_thread(
         get_storage_backend(),

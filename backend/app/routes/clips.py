@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import can_access_job, can_access_jobs, can_write_project, require_approved
 from app.config import settings
-from app.database import get_db, get_session_maker
+from app.database import get_db, get_session_maker, release_session
 from app.clip_repository import (
     add_clip,
     delete_clips,
@@ -267,6 +267,9 @@ async def batch_download_clips(
                 yield file_path, archive_name
 
     job_title = re.sub(r'[^\w\s-]', '', job.title or "clips")[:50].strip() or "clips"
+    # Everything the archive names is settled above, and what follows is a
+    # gigabyte or more going out at the client's pace.
+    await release_session(db)
     return StreamingResponse(
         zip_stream.stream_zip(entries()),
         media_type="application/zip",
@@ -1465,6 +1468,7 @@ async def get_source_video(
         raise HTTPException(status_code=404, detail="Job not found")
 
     source_key = storage_keys.job_source(job_id)
+    await release_session(db)
     streamed = await stream_in_thread(
         get_storage_backend(),
         source_key,
@@ -2233,6 +2237,7 @@ async def get_clip_poster(
         clip.poster_url = url
         await db.commit()
 
+    await release_session(db)
     streamed = await stream_in_thread(
         backend,
         key,
@@ -2322,6 +2327,8 @@ async def download_clip_subtitle(
     # Create filename
     filename = f"{clip.title or clip_name}.{extension}".replace(" ", "_")
 
+    await release_session(db)
+
     # Return as downloadable file
     return StreamingResponse(
         io.BytesIO(content.encode("utf-8")),
@@ -2347,6 +2354,10 @@ async def download_clip(
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     clip_key = storage_keys.clip_export(job_id, filename)
+    # The busiest response this app gives - a card's poster, a clip's whole
+    # video, and one more for every range request a player makes - and the one
+    # whose pace is the client's rather than ours.
+    await release_session(db)
     streamed = await stream_in_thread(
         get_storage_backend(),
         clip_key,

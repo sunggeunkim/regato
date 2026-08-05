@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import can_access_project, can_write_project, require_approved
 from app.config import settings
-from app.database import get_db
+from app.database import get_db, release_session
 from app.db_models import User, Watermark
 from app.services import http_cache, storage_keys
 from app.services.storage import (
@@ -187,6 +187,7 @@ async def preview_watermark(
         raise HTTPException(status_code=404, detail="Watermark not found")
 
     watermark_key = storage_keys.project_watermark(watermark.project_id, watermark.filename)
+    await release_session(db)
     streamed = await stream_in_thread(
         get_storage_backend(),
         watermark_key,
