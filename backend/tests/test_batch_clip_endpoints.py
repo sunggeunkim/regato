@@ -217,3 +217,154 @@ async def test_a_batched_clip_carries_its_exports_and_its_job(db):
             assert len(clip.exports) == 3
 
     assert len(q.statements) == 3, q.statements
+
+
+class _SweepRecorder:
+    """A store that remembers which sweeps it was asked for, and what each one
+    was allowed to remove."""
+
+    def __init__(self):
+        self.sweeps: list[tuple[str, tuple[str, ...]]] = []
+        self.store: dict[str, bytes] = {}
+
+    def upload(self, local_path, key):
+        self.store[key] = b""
+
+    def download(self, key, local_path):
+        return None
+
+    def delete(self, key):
+        self.store.pop(key, None)
+
+    def delete_prefix(self, prefix):
+        self.delete_prefixes(prefix, [prefix])
+
+    def delete_prefixes(self, root, prefixes):
+        wanted = tuple(prefixes)
+        self.sweeps.append((root, wanted))
+        doomed = [k for k in self.store if k.startswith(root) and k.startswith(wanted)]
+        for key in doomed:
+            del self.store[key]
+
+    def stream(self, key, range_header=None):
+        return None
+
+
+@pytest.fixture
+def sweep_recorder():
+    from app.services import storage
+
+    recorder = _SweepRecorder()
+    storage._backend_instance = recorder
+    return recorder
+
+
+@pytest.mark.asyncio
+async def test_a_batch_delete_sweeps_the_store_once_per_job(
+    user_client, db, sweep_recorder
+):
+    """A prefix sweep costs a listing, and the listing is charged per sweep
+    rather than per object. Every clip of a job is filed under the job's own
+    clips prefix, so a selection out of one job is one listing however many
+    clips it names - and a selection spanning two jobs is two, because a root
+    both jobs share would list the whole bucket."""
+    from app.services import storage_keys
+
+    await _seed_project_job(db, "sweep-a", clips=20)
+    await _seed_project_job(db, "sweep-b", clips=1)
+
+    res = await user_client.post(
+        "/api/clips/delete", json={"clip_ids": ["sweep-a-clip-0"]}
+    )
+    assert res.status_code == 200, res.text
+    assert len(sweep_recorder.sweeps) == 1
+
+    sweep_recorder.sweeps.clear()
+    res = await user_client.post(
+        "/api/clips/delete",
+        json={"clip_ids": [f"sweep-a-clip-{i}" for i in range(1, 20)]},
+    )
+    assert res.status_code == 200, res.text
+    assert len(sweep_recorder.sweeps) == 1, sweep_recorder.sweeps
+    root, prefixes = sweep_recorder.sweeps[0]
+    assert root == storage_keys.job_clips_prefix("sweep-a")
+    assert len(prefixes) == 19
+    assert all(p.startswith(root) for p in prefixes)
+
+    await _seed_project_job(db, "sweep-c", clips=1)
+    sweep_recorder.sweeps.clear()
+    res = await user_client.post(
+        "/api/clips/delete", json={"clip_ids": ["sweep-b-clip-0", "sweep-c-clip-0"]}
+    )
+    assert res.status_code == 200, res.text
+    assert sorted(root for root, _ in sweep_recorder.sweeps) == [
+        storage_keys.job_clips_prefix("sweep-b"),
+        storage_keys.job_clips_prefix("sweep-c"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_one_sweep_removes_only_the_clips_the_batch_named(
+    user_client, db, sweep_recorder
+):
+    """Widening the listing to the whole job must not widen what it deletes:
+    the clips left behind keep every object they had."""
+    from app.services import storage_keys
+
+    await _seed_project_job(db, "keep-job", clips=3)
+    for index in range(3):
+        name = f"clip_{index + 1:03d}"
+        for key in (
+            storage_keys.clip_cropped("keep-job", name),
+            storage_keys.clip_preview("keep-job", name),
+            storage_keys.clip_export("keep-job", f"{name}_youtube.mp4"),
+        ):
+            sweep_recorder.store[key] = b""
+    sweep_recorder.store[storage_keys.job_source("keep-job")] = b""
+
+    res = await user_client.post(
+        "/api/clips/delete", json={"clip_ids": ["keep-job-clip-0", "keep-job-clip-2"]}
+    )
+    assert res.status_code == 200, res.text
+
+    survivors = sorted(sweep_recorder.store)
+    assert survivors == sorted(
+        [
+            storage_keys.clip_cropped("keep-job", "clip_002"),
+            storage_keys.clip_preview("keep-job", "clip_002"),
+            storage_keys.clip_export("keep-job", "clip_002_youtube.mp4"),
+            storage_keys.job_source("keep-job"),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_batch_delete_removes_only_the_named_clips_local_files(
+    user_client, db, sweep_recorder
+):
+    """The local half of the same sweep: one scan of the job's clips directory
+    for the whole batch, and a clip nobody named keeps its files."""
+    from app.config import settings
+
+    await _seed_project_job(db, "local-sweep", clips=3)
+    clips_dir = settings.data_dir / "jobs" / "local-sweep" / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    for index in range(3):
+        name = f"clip_{index + 1:03d}"
+        for suffix in ("_cropped.mp4", "_captioned.mp4", "_preview.mp4"):
+            (clips_dir / f"{name}{suffix}").write_bytes(b"video")
+    (clips_dir / "merged.mp4").write_bytes(b"video")
+
+    res = await user_client.post(
+        "/api/clips/delete",
+        json={"clip_ids": ["local-sweep-clip-0", "local-sweep-clip-1"]},
+    )
+    assert res.status_code == 200, res.text
+
+    left = sorted(p.name for p in clips_dir.iterdir())
+    assert left == [
+        "clip_003_captioned.mp4",
+        "clip_003_cropped.mp4",
+        "clip_003_preview.mp4",
+        "merged.mp4",
+    ]

@@ -24,7 +24,7 @@ These tests pin the property both ways: every transfer and every removal the
 render path, the download stage and the route handlers make happens on some
 other thread, a slow transfer leaves the loop free to run other coroutines
 meanwhile, and no module outside `storage.py` calls the blocking
-`upload`/`download`/`delete`/`delete_prefix` directly.
+`upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes` directly.
 """
 
 import ast
@@ -65,6 +65,12 @@ class _ThreadRecordingStorage:
     def delete_prefix(self, prefix):
         self.threads.append(("delete_prefix", threading.current_thread().name))
         for key in [k for k in self._store if k.startswith(prefix)]:
+            del self._store[key]
+
+    def delete_prefixes(self, root, prefixes):
+        self.threads.append(("delete_prefixes", threading.current_thread().name))
+        wanted = tuple(prefixes)
+        for key in [k for k in self._store if k.startswith(root) and k.startswith(wanted)]:
             del self._store[key]
 
 
@@ -358,9 +364,8 @@ async def test_deleting_a_job_clears_its_objects_off_the_loop(
 async def test_a_batch_clip_delete_clears_every_clip_off_the_loop(
     user_client, db, recording_backend
 ):
-    """One request, one prefix sweep per clip, and they are serial - so the
-    stall is the per-clip cost times the size of the batch (168 ms for twenty
-    clips against MinIO on loopback)."""
+    """One request, one prefix sweep for the whole selection - and it is still
+    a paged listing plus a batched delete, so it stays off the loop."""
     from tests.test_batch_download import _create_job_with_clips
 
     await _create_job_with_clips(db, job_id="off-loop-clip-del")
@@ -371,7 +376,7 @@ async def test_a_batch_clip_delete_clears_every_clip_off_the_loop(
     assert res.status_code == 200, res.text
 
     kinds = [kind for kind, _ in recording_backend.threads]
-    assert kinds == ["delete_prefix"] * len(clip_ids)
+    assert kinds == ["delete_prefixes"]
     assert all(name != loop_thread for _, name in recording_backend.threads)
 
 
@@ -436,10 +441,71 @@ async def test_removing_a_directory_that_is_gone_is_not_an_error(tmp_path):
     await rmtree_in_thread(tmp_path / "never-existed")
 
 
+@pytest.mark.asyncio
+async def test_clip_files_are_swept_off_the_loop_in_one_scan(tmp_path):
+    """The local half of a batch delete. A job's clips directory holds every
+    file every render of every clip wrote, so reading it is a property of the
+    job - and the batch reads it once rather than once per clip."""
+    import os
+
+    from app.services.storage import unlink_prefixed_in_thread
+
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    for name in ("clip_001", "clip_002", "clip_003"):
+        for suffix in ("_cropped.mp4", "_preview.mp4"):
+            (clips_dir / f"{name}{suffix}").write_bytes(b"video")
+    (clips_dir / "versions").mkdir()
+
+    scans: list[str] = []
+    real_scandir = os.scandir
+
+    def recording_scandir(path):
+        scans.append(threading.current_thread().name)
+        return real_scandir(path)
+
+    with mock.patch.object(os, "scandir", recording_scandir):
+        await unlink_prefixed_in_thread(clips_dir, ["clip_001", "clip_003"])
+
+    assert len(scans) == 1
+    assert scans[0] != threading.current_thread().name
+    assert sorted(p.name for p in clips_dir.iterdir()) == [
+        "clip_002_cropped.mp4",
+        "clip_002_preview.mp4",
+        "versions",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sweeping_a_clips_directory_that_is_gone_is_not_an_error(tmp_path):
+    """In local mode a job's whole directory may already have been removed, and
+    the caller only wants those files gone."""
+    from app.services.storage import unlink_prefixed_in_thread
+
+    await unlink_prefixed_in_thread(tmp_path / "never-existed", ["clip_001"])
+
+
+@pytest.mark.asyncio
+async def test_an_empty_selection_sweeps_nothing(tmp_path):
+    """A prefix list of nothing must not be read as 'everything under here'."""
+    from app.services.storage import FakeStorageBackend, unlink_prefixed_in_thread
+    from app.services.storage import delete_prefixes_in_thread
+
+    kept = tmp_path / "clip_001.mp4"
+    kept.write_bytes(b"video")
+    await unlink_prefixed_in_thread(tmp_path, [])
+    assert kept.exists()
+
+    backend = FakeStorageBackend()
+    backend._store["jobs/j/clips/clip_001.mp4"] = b"video"
+    await delete_prefixes_in_thread(backend, "jobs/j/clips/", [])
+    assert "jobs/j/clips/clip_001.mp4" in backend._store
+
+
 def test_nothing_calls_the_blocking_transfer_directly():
     """The seam only helps if everything goes through it.
 
-    `upload`/`download`/`delete`/`delete_prefix` on a backend block the calling
+    `upload`/`download`/`delete`/`delete_prefix`/`delete_prefixes` on a backend block the calling
     thread outright, so a single direct call from a coroutine reintroduces the
     whole problem for that file. Only `storage.py` - which is where the
     threading happens - may name them.
@@ -467,6 +533,7 @@ def test_nothing_calls_the_blocking_transfer_directly():
                 "download",
                 "delete",
                 "delete_prefix",
+                "delete_prefixes",
             ):
                 continue
             if (

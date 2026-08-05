@@ -41,9 +41,10 @@ from app.services.clip_renderer import (
 from app.services.storage import (
     copy_in_thread,
     delete_in_thread,
-    delete_prefix_in_thread,
+    delete_prefixes_in_thread,
     download_in_thread,
     get_storage_backend,
+    unlink_prefixed_in_thread,
     upload_in_thread,
 )
 from app.worker import run_in_thread
@@ -262,20 +263,25 @@ async def delete_clips_endpoint(
     await delete_clips(db, clip_records)
     await db.commit()
 
-    # Clean up files for each clip
+    # Clean up the files, one sweep per job rather than one per clip. Both
+    # halves of the sweep cost a listing - a directory scan here, a paged LIST
+    # over there - and every clip of a job is filed under the same clips
+    # prefix, so a selection out of one job is one listing and one batched
+    # delete however many clips it named. Twenty clips of a 181-object job:
+    # 164.9 ms against 59.6 ms on MinIO over loopback, and 4.2 ms of directory
+    # scanning against 1.7 ms, which used to be on the event loop.
+    names_by_job: dict[str, list[str]] = {}
     for clip in clip_records:
-        job_id = clip.job_id
-        clip_name = clip.resolved_artifact_name
+        names_by_job.setdefault(clip.job_id, []).append(clip.resolved_artifact_name)
+
+    backend = get_storage_backend()
+    for job_id, clip_names in names_by_job.items():
         clips_dir = settings.data_dir / "jobs" / job_id / "clips"
-
-        # Delete all local files matching the clip prefix
-        if clips_dir.exists():
-            for f in clips_dir.glob(f"{clip_name}*"):
-                f.unlink(missing_ok=True)
-
-        # Delete all R2 objects matching the clip prefix
-        await delete_prefix_in_thread(
-            get_storage_backend(), storage_keys.clip_prefix(job_id, clip_name)
+        await unlink_prefixed_in_thread(clips_dir, clip_names)
+        await delete_prefixes_in_thread(
+            backend,
+            storage_keys.job_clips_prefix(job_id),
+            [storage_keys.clip_prefix(job_id, name) for name in clip_names],
         )
 
     return {"ok": True, "deleted": len(clip_records)}
