@@ -305,6 +305,18 @@ The grid takes its scenes as a prop and holds no state, so `SceneGrid.test.jsx` 
 
 **Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
 
+`frontend/nginx.conf` is the web server the built app is shipped behind, and it is also the reverse proxy every API request goes through - so it decides how big *everything* the browser receives is.
+Almost all of that is text: the app bundle, the stylesheet and every JSON answer the API gives, of which the largest is a job's transcript at about 700 KB for an hour of speech.
+The `nginx` image this is built on ships its own `nginx.conf` with `gzip` commented out, so a server config that says nothing about compression sends all of it at full size, and nothing anywhere reports that - a response is simply as long as the thing it carries.
+Measured against `nginx:alpine` serving the real `dist` and proxying a 700 KB transcript: the app shell (`index.html` plus the JS and CSS bundles) is 452,988 bytes on a first load against 125,720, and the transcript 700,966 bytes against 115,438.
+`gzip_proxied` is what extends it past the static files to the API, which is where most of those bytes are.
+Two things are deliberately left out of `gzip_types`.
+Video, images and the export zip are already compressed, so compressing them again spends CPU and saves nothing.
+`text/event-stream` is the progress channel: gzip holds bytes back until it has a block worth sending, which is exactly what a stream of one small event at a time must not do - verified by timing the events out of a stand-in SSE endpoint through both configs, 300 ms apart either way.
+One interaction is worth knowing: nginx weakens a strong `ETag` to `W/"..."` when it compresses a response, so the transcript's validator arrives at the browser weak and comes back weak.
+`http_cache.is_unchanged` compares weakly, so the 304 path is unaffected - checked end to end through the proxy, because a validator that stopped matching would leave the revalidation buying nothing and look like nothing at all.
+`backend/tests/test_static_delivery.py` parses the config and pins all of it, taking the media types from `JSONResponse` and `EventSourceResponse` rather than from strings typed into the test; it lives on the backend side for the same reason `test_frontend_api_paths.py` does - the config is the frontend's and the media types are the backend's, and neither half can check it alone.
+
 No lint or format scripts are configured for the frontend.
 `npm test` runs Vitest (`npm run test:watch` to watch); `frontend/src/clipSegments.test.js` holds the project's first frontend tests, and the `frontend` job in `.github/workflows/tests.yml` runs them on every pull request.
 There is no jsdom and no testing library, and a component does not need one to be tested: a component that takes what it shows as props and holds no state can be rendered to markup with `react-dom/server`'s `renderToStaticMarkup` and asserted on directly, which is what `components/SceneGrid.test.jsx` does.
