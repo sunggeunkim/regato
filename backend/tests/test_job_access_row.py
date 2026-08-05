@@ -163,6 +163,57 @@ async def test_a_clip_endpoint_reads_the_job_the_clip_already_carries(user_clien
     assert res.status_code == 200
     # One read of the job, and it is the one the clip's own fetch does.
     assert len(q.job_reads) == 1, q.job_reads
+    # And that read leaves the scenes where they are: a clip endpoint wants
+    # the job to decide access and to read two settings off, never for the
+    # hundreds of kilobytes a scene-mode job's detected scenes come to.
+    assert not q.reads_scene_data(), q.job_reads
+
+
+@pytest.mark.asyncio
+async def test_a_clips_job_carries_its_own_columns_and_nothing_else(db):
+    """The clip's job is for the decision and two settings - reading on raises."""
+    from sqlalchemy.exc import MissingGreenlet
+
+    from app.clip_repository import get_clip
+
+    job = await _seed_job(db, "clip-row-job", clips=1, scenes=5)
+    job.platforms = "instagram,tiktok"
+    job.caption_style = '{"font_size": 42}'
+    await db.commit()
+    db.expunge_all()
+
+    clip = await get_clip(db, "clip-row-job-clip-0")
+
+    assert clip is not None
+    assert clip.job.id == "clip-row-job"
+    assert clip.job.user_id == "user-1"
+    assert clip.job.project_id is None
+    # The two settings a clip handler reads off its job really are there.
+    assert clip.job.platforms == "instagram,tiktok"
+    assert clip.job.caption_style == '{"font_size": 42}'
+    with pytest.raises(MissingGreenlet):
+        clip.job.scene_data
+    with pytest.raises(MissingGreenlet):
+        clip.job.title
+    with pytest.raises(MissingGreenlet):
+        clip.job.clips
+
+
+@pytest.mark.asyncio
+async def test_a_batch_of_clips_reads_their_jobs_the_same_way(db):
+    """``get_clips`` answers with the rows ``get_clip`` does, in one query."""
+    await _seed_job(db, "clip-batch-job", clips=3, scenes=5)
+    db.expunge_all()
+
+    with _Queries() as q:
+        from app.clip_repository import get_clips
+
+        by_id = await get_clips(
+            db, [f"clip-batch-job-clip-{i}" for i in range(3)]
+        )
+
+    assert len(by_id) == 3
+    assert not q.reads_scene_data(), q.job_reads
 
 
 @pytest.mark.asyncio
@@ -192,6 +243,28 @@ async def test_deleting_clips_does_not_reload_the_job_per_clip(user_client, db):
     assert not any("clips.job_id IN" in s for s in many.statements), many.statements
     per_clip = (len(many.statements) - len(few.statements)) / 4
     assert per_clip == 0, (per_clip, many.statements)
+
+
+@pytest.mark.asyncio
+async def test_tagging_a_job_does_not_read_the_job_itself(user_client, db):
+    """Attaching a tag wants the job's tag collection, not the job."""
+    from app.db_models import Tag
+
+    await _seed_job(db, "tagged-job", scenes=200)
+    db.add(Tag(id="a-tag", user_id="user-1", name="funny", color="#ff0000"))
+    await db.commit()
+
+    with _Queries() as q:
+        res = await user_client.post(
+            "/api/jobs/tagged-job/tags", json={"tag_id": "a-tag"}
+        )
+    assert res.status_code == 200
+    assert not q.reads_scene_data(), q.job_reads
+
+    with _Queries() as q:
+        res = await user_client.delete("/api/jobs/tagged-job/tags/a-tag")
+    assert res.status_code == 200
+    assert not q.reads_scene_data(), q.job_reads
 
 
 @pytest.mark.asyncio
@@ -238,7 +311,13 @@ def test_no_handler_reads_more_than_its_partial_row_carries():
     inside a handler that calls one of these fetches, ``job`` may be read for
     the columns that fetch loads and passed to the access check, and that is
     all. A scene row is an access row with ``scene_data`` on it, so it gets the
-    same treatment with one more column allowed.
+    same treatment with one more column allowed. So does a clip's own job: a
+    handler that fetches a clip reads ``job = clip.job``, and that job carries
+    the access columns plus the two settings a clip handler asks it for.
+
+    The fetches are found as *calls* rather than as text, because several of
+    these handlers are themselves named after one of them
+    (``get_clip_transcript`` contains ``get_clip``).
     """
     import ast
     import pathlib
@@ -249,6 +328,10 @@ def test_no_handler_reads_more_than_its_partial_row_carries():
     partial_rows = {
         "get_job_access": access_columns,
         "get_job_scenes": access_columns | {"scene_data"},
+        # ``clip_repository.get_clip``/``get_clips`` load the clip's job with
+        # these columns; see ``_CLIP_JOB_COLUMNS``.
+        "get_clip": access_columns | {"platforms", "caption_style"},
+        "get_clips": access_columns | {"platforms", "caption_style"},
     }
     offences = []
     for path in sorted(pathlib.Path(app.routes.__path__[0]).glob("*.py")):
@@ -256,8 +339,12 @@ def test_no_handler_reads_more_than_its_partial_row_carries():
         for node in ast.walk(tree):
             if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 continue
-            body = ast.dump(node)
-            fetches = [f for f in partial_rows if f in body]
+            called = {
+                ast.unparse(inner.func).rsplit(".", 1)[-1]
+                for inner in ast.walk(node)
+                if isinstance(inner, ast.Call)
+            }
+            fetches = [f for f in partial_rows if f in called]
             if not fetches:
                 continue
             allowed_attrs = set.intersection(*(partial_rows[f] for f in fetches))

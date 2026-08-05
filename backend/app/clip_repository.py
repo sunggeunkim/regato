@@ -20,6 +20,37 @@ _SORT_COLUMNS = {
 }
 
 
+# What a clip's own job is asked for, and therefore all it is loaded with.
+#
+# Three of these columns are the access decision (``tenant_scope.can_read_job``
+# reads who owns the job and which project it is in). The other two are the
+# only things a clip handler ever reads off its job: the platforms a re-export
+# or a re-render should produce, and the job-wide caption style a clip falls
+# back to when it has none of its own.
+#
+# Everything else stays in the database, and the one that matters is
+# ``scene_data``: a scene-mode job's detected scenes run to hundreds of
+# kilobytes, and every clip endpoint - opening an editor, cutting a poster,
+# fetching a clip's words - used to read the whole array out to answer a
+# yes/no question about the clip beside it. Reading any other column off one of
+# these jobs raises, the same rule as a listing row, an access row and a
+# caption row.
+_CLIP_JOB_COLUMNS = (
+    JobRecord.id,
+    JobRecord.user_id,
+    JobRecord.project_id,
+    JobRecord.platforms,
+    JobRecord.caption_style,
+)
+
+
+def _clip_eager_options():
+    return (
+        selectinload(ClipRecord.exports),
+        selectinload(ClipRecord.job).load_only(*_CLIP_JOB_COLUMNS),
+    )
+
+
 async def get_clip(db: AsyncSession, clip_id: str) -> ClipRecord | None:
     """One clip with its exports and the job it belongs to.
 
@@ -28,10 +59,13 @@ async def get_clip(db: AsyncSession, clip_id: str) -> ClipRecord | None:
     check access against ``clip.job`` rather than fetching the job again -
     ``job_repository.get_job`` would answer with the whole job graph, every
     other clip of that job included, to decide one clip's visibility.
+
+    It comes along restricted to ``_CLIP_JOB_COLUMNS``, because a clip's job is
+    wanted for the decision and for two settings, never for its scenes.
     """
     result = await db.execute(
         select(ClipRecord)
-        .options(selectinload(ClipRecord.exports), selectinload(ClipRecord.job))
+        .options(*_clip_eager_options())
         .where(ClipRecord.id == clip_id)
     )
     return result.scalar_one_or_none()
@@ -50,7 +84,7 @@ async def get_clips(db: AsyncSession, clip_ids: list[str]) -> dict[str, ClipReco
         return {}
     result = await db.execute(
         select(ClipRecord)
-        .options(selectinload(ClipRecord.exports), selectinload(ClipRecord.job))
+        .options(*_clip_eager_options())
         .where(ClipRecord.id.in_(clip_ids))
     )
     return {clip.id: clip for clip in result.scalars().unique().all()}

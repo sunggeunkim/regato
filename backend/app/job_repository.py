@@ -288,8 +288,14 @@ async def update_job(db: AsyncSession, job_id: str, **kwargs) -> None:
 
 
 async def add_tag_to_job(db: AsyncSession, job_id: str, tag_id: str) -> None:
+    # The job is wanted for its tag collection alone, so none of its own
+    # columns are read - and one of them is ``scene_data``, which on a detected
+    # hour of video runs to hundreds of kilobytes. The route has already
+    # decided access off an access row; this is the write.
     result = await db.execute(
-        select(JobRecord).options(selectinload(JobRecord.tags)).where(JobRecord.id == job_id)
+        select(JobRecord)
+        .options(load_only(JobRecord.id), selectinload(JobRecord.tags))
+        .where(JobRecord.id == job_id)
     )
     job = result.scalar_one_or_none()
     if not job:
@@ -306,8 +312,12 @@ async def add_tag_to_job(db: AsyncSession, job_id: str, tag_id: str) -> None:
 
 
 async def remove_tag_from_job(db: AsyncSession, job_id: str, tag_id: str) -> None:
+    # Same as ``add_tag_to_job``: the tags are the point, the job's own columns
+    # are not.
     result = await db.execute(
-        select(JobRecord).options(selectinload(JobRecord.tags)).where(JobRecord.id == job_id)
+        select(JobRecord)
+        .options(load_only(JobRecord.id), selectinload(JobRecord.tags))
+        .where(JobRecord.id == job_id)
     )
     job = result.scalar_one_or_none()
     if not job:
