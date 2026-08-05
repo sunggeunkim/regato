@@ -116,6 +116,11 @@ It is the one render that is allowed to be missing: a clip whose poster would no
 A clip rendered before posters existed has none either, and rather than let that card go on loading the whole video for its first frame, `GET /api/clips/{clip_id}/poster` cuts one on the first ask and records it - the same still off the same file, just taken later.
 A re-render replaces all of these.
 
+**Working files** - what a render writes on its way to those: the per-segment crops and caption burns (`{name}_seg00_cropped.mp4` and friends), the stitch of them (`{name}_merged.mp4`), the music mix (`{name}_mixed.mp4`), the overlaid copy (`{name}_overlaid.mp4`) and the ASS subtitle scripts the caption burns are driven by.
+Each is read once by the step after it and dead the moment it has been.
+None is uploaded, named by any record or reachable from any route, so a render clears them when it finishes as well as before it starts - measured on a three-segment story clip with a music bed, a finished render used to leave 24.76 MB beside the 25.06 MB it meant to keep.
+Where a working file's bytes *are* one of the clip's own files - the stitch is the body, and whatever decorated the clip last is the preview - the clip's file is that working file renamed rather than copied, so the finished video is written once rather than twice.
+
 **A version** - a saved alternative rendering of the same clip, listed in `{name}_versions.json`.
 Everything a version writes carries that version's name, so a version's files are its own and go when it goes.
 

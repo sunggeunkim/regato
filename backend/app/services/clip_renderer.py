@@ -11,6 +11,7 @@ NOT own progress reporting or persistence — callers supply an optional ``on_st
 hook for progress and persist the returned export records themselves.
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,12 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select
 
 from app.services import ffmpeg_utils, storage_keys
-from app.services.storage import copy_in_thread, download_in_thread, upload_in_thread
+from app.services.storage import (
+    copy_in_thread,
+    download_in_thread,
+    move_in_thread,
+    upload_in_thread,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -212,18 +218,29 @@ async def _write_poster(
     return f"/api/clips/{request.job_id}/{poster_path.name}"
 
 
-def _clear_previous_intermediates(clips_dir: Path, name: str) -> None:
-    """Remove the working files a previous render of this clip left behind.
+def _clear_working_files(clips_dir: Path, name: str) -> None:
+    """Remove the working files a render of this clip writes on its way through.
 
-    A render is free to write fewer segment files than the one before it, and
-    whatever the earlier render left is not part of this clip any more. Leaving
-    those files is how a later step ends up reading a video of a shape the clip
-    no longer has, which fails as wrong output rather than as an error.
+    These are the files no one asks for by name: the per-segment crops and
+    caption burns, the stitch of them, the music mix, the overlaid copy, and the
+    subtitle scripts the caption burns are driven by. Every one of them is
+    consumed by the next step and dead the moment it has been.
 
-    The clip's finished files are left alone: the per-platform exports, the saved
-    versions and the preview are all rewritten by this render or belong to the
-    user, and deleting them up front would take them away for the whole time the
-    render runs - and for good if it fails.
+    Called at both ends of a render, for two different reasons. At the start,
+    because a render is free to write fewer segment files than the one before
+    it, and whatever the earlier render left is not part of this clip any more -
+    leaving those files is how a later step ends up reading a video of a shape
+    the clip no longer has, which fails as wrong output rather than as an error.
+    At the end, because otherwise they simply stay: measured on a three-segment
+    story clip with a music bed, a finished render left 24.76 MB beside the
+    25.06 MB it meant to keep - the crops and burns of every segment, the stitch
+    of them, and the mix, which is the same 15 seconds of video a fourth time.
+
+    The clip's finished files are left alone: its edit base, its body, its
+    preview, its poster, the per-platform exports and the saved versions are all
+    rewritten by this render or belong to the user, and deleting them up front
+    would take them away for the whole time the render runs - and for good if it
+    fails.
     """
     if not clips_dir.exists():
         return
@@ -235,7 +252,12 @@ def _clear_previous_intermediates(clips_dir: Path, name: str) -> None:
         clips_dir / f"{name}_merged.mp4",
         clips_dir / f"{name}_mixed.mp4",
         clips_dir / f"{name}_overlaid.mp4",
+        # The ASS script a caption burn is driven by, which the burn writes
+        # beside its own output. Nothing reads it afterwards - a clip's
+        # subtitles are generated from its stored words on request.
+        clips_dir / f"{name}_captioned.ass",
         *clips_dir.glob(f"{name}_seg[0-9][0-9]_*.mp4"),
+        *clips_dir.glob(f"{name}_seg[0-9][0-9]_*.ass"),
     ]
     for path in doomed:
         path.unlink(missing_ok=True)
@@ -254,7 +276,7 @@ async def render_clip(
     step = on_step or _noop
     multi_segment = len(request.segments) > 1
     captions_enabled = request.caption_enabled and request.transcript is not None
-    _clear_previous_intermediates(request.clips_dir, request.name)
+    await asyncio.to_thread(_clear_working_files, request.clips_dir, request.name)
 
     # Step A: cut-and-crop + optional caption, per segment
     segment_outputs: list[Path] = []
@@ -336,6 +358,7 @@ async def render_clip(
     # when the clip crossfades the joins are fades rather than cuts. Only a
     # captions-off clip that asked for a plain cut gets both from the one stitch.
     transition = request.transition or "cut"
+    merged_path: Path | None = None
     if multi_segment and (captions_enabled or transition != "cut"):
         await step("merging", f"Merging {len(segment_outputs)} segments...")
         merged_path = request.clips_dir / f"{request.name}_merged.mp4"
@@ -356,7 +379,15 @@ async def render_clip(
     # intro card belongs to the clip it introduces, not to every clip in a
     # sequence - merging decorated clips would play the intro once per clip.
     body_path = request.clips_dir / f"{request.name}_captioned.mp4"
-    if final_video != body_path:
+    if final_video == merged_path:
+        # The stitch wrote this clip's body under a working name, so the body is
+        # that file renamed rather than that file copied: one system call
+        # instead of a second whole video written to disk and left there.
+        await move_in_thread(final_video, body_path)
+        final_video = body_path
+    elif final_video != body_path:
+        # The other source is the clip's own edit base, which has to stay where
+        # it is - here the second file is the point, so it really is a copy.
         await copy_in_thread(final_video, body_path)
     await upload_in_thread(
         deps.storage_backend_factory(),
@@ -437,7 +468,12 @@ async def render_clip(
     # UI falls back to for a clip rendered before the preview had a file at all.
     if decorated:
         preview_path = request.clips_dir / f"{request.name}_preview.mp4"
-        await copy_in_thread(final_video, preview_path)
+        # Whatever decorated the clip last wrote its output under a working
+        # name, and that output *is* the preview - so the preview is that file
+        # renamed. Copying it wrote the finished video a second time and left
+        # the working copy sitting beside it for the life of the job.
+        await move_in_thread(final_video, preview_path)
+        final_video = preview_path
         await upload_in_thread(
             deps.storage_backend_factory(),
             preview_path,
@@ -458,6 +494,13 @@ async def render_clip(
         max_export_duration=request.max_export_duration,
         on_step=step,
     )
+
+    # Everything the render needed on the way here has been read for the last
+    # time. What is left of it is the segment crops and burns, the stitch of
+    # them and the mix - none of which is uploaded, named by any record or
+    # reachable from any route, and all of which used to sit in the job's clips
+    # directory until the job was deleted.
+    await asyncio.to_thread(_clear_working_files, request.clips_dir, request.name)
 
     preview_url = f"/api/clips/{request.job_id}/{preview_name}"
     return RenderResult(

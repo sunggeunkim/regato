@@ -509,6 +509,29 @@ async def copy_in_thread(src: Path, dst: Path) -> None:
     await asyncio.to_thread(shutil.copyfile, src, dst)
 
 
+async def move_in_thread(src: Path, dst: Path) -> None:
+    """Rename a local file off the event loop.
+
+    The cheap half of :func:`copy_in_thread`, and the right one whenever the
+    source is a working file the caller is finished with: a rename costs one
+    system call and leaves one file where a copy costs the whole video twice -
+    once in time and once, for ever, on disk.
+
+    ``os.replace`` is atomic within a filesystem and raises across one, which is
+    why the cross-device case falls back to ``shutil.move``; every caller here
+    is moving a file within a job's own clips directory, so the fallback is a
+    safety net rather than a path anything takes.
+    """
+
+    def _move() -> None:
+        try:
+            os.replace(src, dst)
+        except OSError:
+            shutil.move(str(src), str(dst))
+
+    await asyncio.to_thread(_move)
+
+
 async def rmtree_in_thread(path: Path) -> None:
     """Remove a directory and everything in it, off the event loop.
 

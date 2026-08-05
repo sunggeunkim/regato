@@ -168,7 +168,9 @@ async def test_render_multi_segment_merges(tmp_path):
     # Two stitches: the crops into the clip's uncaptioned video, and the
     # captioned segments into the final one.
     assert kinds.count("merge") == 2
-    assert result.final_video.name == "clip_001_merged.mp4"
+    # The second stitch wrote the clip's body under a working name, and the body
+    # is that file renamed rather than copied - so this is where it ends up.
+    assert result.final_video.name == "clip_001_captioned.mp4"
 
 
 @pytest.mark.asyncio
@@ -185,7 +187,10 @@ async def test_edit_base_is_cut_even_when_the_clip_crossfades(tmp_path):
 
     merges = {c[2]: c[3] for c in svc.calls if c[0] == "merge"}
     assert merges[result.edit_base] == "cut"
-    assert merges[result.final_video] == "crossfade"
+    # The other stitch - the one that becomes the clip's body - carries the
+    # transition the clip asked for.
+    body_stitch = next(out for out in merges if out != result.edit_base)
+    assert merges[body_stitch] == "crossfade"
 
 
 @pytest.mark.asyncio
@@ -206,10 +211,11 @@ async def test_a_crossfade_clip_keeps_its_crossfade_with_captions_off(tmp_path):
     )
 
     assert [c[0] for c in svc.calls].count("caption") == 0
-    assert result.final_video.name == "clip_001_merged.mp4"
+    assert result.final_video.name == "clip_001_captioned.mp4"
     merges = {c[2]: c[3] for c in svc.calls if c[0] == "merge"}
     assert merges[result.edit_base] == "cut"
-    assert merges[result.final_video] == "crossfade"
+    body_stitch = next(out for out in merges if out != result.edit_base)
+    assert merges[body_stitch] == "crossfade"
 
 
 @pytest.mark.asyncio
@@ -289,9 +295,114 @@ async def test_a_re_render_clears_the_previous_render_intermediates(tmp_path):
     assert not (tmp_path / "clip_001_seg02_cropped.mp4").exists()
     assert not (tmp_path / "clip_001_seg02_raw.mp4").exists()
     assert not (tmp_path / "clip_001_seg02_captioned.mp4").exists()
-    assert (tmp_path / "clip_001_seg01_cropped.mp4").read_bytes() == b"svc"
     assert (tmp_path / "clip_001_captioned_my_cut.mp4").read_bytes() == b"keep"
     assert (tmp_path / "clip_002_seg02_cropped.mp4").read_bytes() == b"keep"
+
+
+@pytest.mark.asyncio
+async def test_a_finished_render_leaves_no_working_files(tmp_path):
+    """The segment crops and burns, the stitch of them and the mix are read once
+    each and dead the moment they have been. Nothing uploads them, no record
+    names them and no route reaches them, so leaving them behind is a second
+    copy of the clip - measured on a three-segment story clip with a music bed,
+    24.76 MB beside the 25.06 MB the render meant to keep."""
+    svc = _FakeFfmpeg("svc")
+    track = SimpleNamespace(project_id="proj1", filename="bed.mp3")
+    track_path = tmp_path / "projects" / "proj1" / "audio" / "bed.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"music")
+
+    result = await render_clip(
+        _deps(svc, _FakeStorage(), session_maker=_FakeSessionMaker(track), data_dir=tmp_path),
+        _request(
+            tmp_path,
+            segments=[(0.0, 5.0), (10.0, 15.0), (20.0, 25.0)],
+            audio_config={"audio_track_id": "track-1"},
+        ),
+    )
+
+    left = sorted(p.name for p in tmp_path.iterdir() if p.is_file())
+    assert left == [
+        "clip_001_captioned.mp4",
+        "clip_001_cropped.mp4",
+        "clip_001_instagram.mp4",
+        "clip_001_poster.jpg",
+        "clip_001_preview.mp4",
+        "clip_001_tiktok.mp4",
+    ]
+    assert result.preview_url == "/api/clips/job1/clip_001_preview.mp4"
+
+
+def test_the_working_file_sweep_spares_what_the_clip_is_made_of(tmp_path):
+    """What a sweep may take is what the render itself wrote to get here. The
+    clip's own files, its exports and any version a user saved are not that, and
+    a sweep that took them would take the clip."""
+    from app.services.clip_renderer import _clear_working_files
+
+    doomed = [
+        "clip_001_raw.mp4",
+        "clip_001_merged.mp4",
+        "clip_001_mixed.mp4",
+        "clip_001_overlaid.mp4",
+        "clip_001_captioned.ass",
+        "clip_001_seg00_cropped.mp4",
+        "clip_001_seg00_captioned.mp4",
+        "clip_001_seg00_captioned.ass",
+    ]
+    spared = [
+        "clip_001_cropped.mp4",
+        "clip_001_captioned.mp4",
+        "clip_001_preview.mp4",
+        "clip_001_poster.jpg",
+        "clip_001_instagram.mp4",
+        "clip_001_clean_my_cut.mp4",
+        "clip_001_captioned_my_cut.mp4",
+        "clip_001_transcript.json",
+        # Another clip of the same job, whose name merely starts the same way.
+        "clip_0010_merged.mp4",
+        "clip_002_seg00_cropped.mp4",
+    ]
+    for name in doomed + spared:
+        (tmp_path / name).write_bytes(b"x")
+
+    _clear_working_files(tmp_path, "clip_001")
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(spared)
+
+
+@pytest.mark.asyncio
+async def test_the_decorated_preview_is_a_rename_rather_than_a_copy(tmp_path):
+    """Whatever decorated the clip last wrote the preview's bytes under a working
+    name, so the preview is that file moved. Copying it wrote the finished video
+    to disk a second time and left the working copy beside it for good."""
+    svc = _FakeFfmpeg("svc")
+    track = SimpleNamespace(project_id="proj1", filename="bed.mp3")
+    track_path = tmp_path / "projects" / "proj1" / "audio" / "bed.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"music")
+
+    copies = []
+    import app.services.clip_renderer as renderer
+
+    original = renderer.copy_in_thread
+
+    async def _recording_copy(src, dst):
+        copies.append((Path(src).name, Path(dst).name))
+        return await original(src, dst)
+
+    renderer.copy_in_thread = _recording_copy
+    try:
+        result = await render_clip(
+            _deps(svc, _FakeStorage(), session_maker=_FakeSessionMaker(track), data_dir=tmp_path),
+            _request(tmp_path, audio_config={"audio_track_id": "track-1"}),
+        )
+    finally:
+        renderer.copy_in_thread = original
+
+    assert copies == []
+    assert not (tmp_path / "clip_001_mixed.mp4").exists()
+    assert (tmp_path / "clip_001_preview.mp4").read_bytes() == b"svc"
+    assert result.final_video.name == "clip_001_preview.mp4"
 
 
 @pytest.mark.asyncio
@@ -326,7 +437,7 @@ async def test_the_preview_object_carries_the_mixed_video(tmp_path):
         _request(tmp_path, audio_config={"audio_track_id": "track-1", "volume": 0.2}),
     )
 
-    assert result.final_video.name == "clip_001_mixed.mp4"
+    assert result.final_video.name == "clip_001_preview.mp4"
     assert (
         "clip_001_preview.mp4",
         "jobs/job1/clips/clip_001_preview.mp4",
@@ -358,7 +469,7 @@ async def test_an_intro_gives_the_clip_a_preview_of_its_own(tmp_path):
         _request(tmp_path, overlay_config={"intro_overlay_id": "ov-1"}),
     )
 
-    assert result.final_video.name == "clip_001_overlaid.mp4"
+    assert result.final_video.name == "clip_001_preview.mp4"
     assert result.preview_url == "/api/clips/job1/clip_001_preview.mp4"
     assert (
         "clip_001_preview.mp4",
@@ -402,7 +513,7 @@ async def test_a_multi_segment_clip_with_nothing_to_decorate_previews_its_body(t
         _request(tmp_path, segments=[(0.0, 5.0), (10.0, 15.0)], transition="crossfade"),
     )
 
-    assert result.final_video.name == "clip_001_merged.mp4"
+    assert result.final_video.name == "clip_001_captioned.mp4"
     assert result.preview_url == "/api/clips/job1/clip_001_captioned.mp4"
     assert not (tmp_path / "clip_001_preview.mp4").exists()
     assert not any("preview" in k for _, k in storage.uploads)

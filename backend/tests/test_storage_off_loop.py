@@ -498,6 +498,57 @@ async def test_a_job_directory_is_removed_off_the_loop(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_local_file_is_moved_off_the_loop(tmp_path):
+    """The cheap half of ``copy_in_thread``. A rename is one system call rather
+    than a whole video written twice, but it is still a call into the
+    filesystem, so it goes to a thread like every other one here."""
+    import os
+
+    from app.services.storage import move_in_thread
+
+    src = tmp_path / "clip_001_mixed.mp4"
+    dst = tmp_path / "clip_001_preview.mp4"
+    src.write_bytes(b"finished video")
+
+    seen: list[str] = []
+    real_replace = os.replace
+
+    def recording_replace(a, b):
+        seen.append(threading.current_thread().name)
+        return real_replace(a, b)
+
+    with mock.patch.object(os, "replace", recording_replace):
+        await move_in_thread(src, dst)
+
+    assert seen and all(name != threading.current_thread().name for name in seen)
+    assert not src.exists()
+    assert dst.read_bytes() == b"finished video"
+
+
+@pytest.mark.asyncio
+async def test_a_move_across_filesystems_still_lands(tmp_path):
+    """``os.replace`` raises across a device boundary rather than copying, and a
+    caller that asked for a file to be somewhere else has to end up with it
+    there whichever filesystem it was on."""
+    import os
+
+    from app.services.storage import move_in_thread
+
+    src = tmp_path / "clip_001_mixed.mp4"
+    dst = tmp_path / "clip_001_preview.mp4"
+    src.write_bytes(b"finished video")
+
+    def refusing_replace(a, b):
+        raise OSError(18, "Invalid cross-device link")
+
+    with mock.patch.object(os, "replace", refusing_replace):
+        await move_in_thread(src, dst)
+
+    assert not src.exists()
+    assert dst.read_bytes() == b"finished video"
+
+
+@pytest.mark.asyncio
 async def test_removing_a_directory_that_is_gone_is_not_an_error(tmp_path):
     """Local mode deletes a job's files itself and a job can be deleted twice.
     The caller wants the directory gone, and it is."""
