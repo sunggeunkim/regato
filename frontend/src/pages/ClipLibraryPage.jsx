@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Navbar from "../components/Navbar";
 import ClipCard from "../components/ClipCard";
+import { ClipVersionsProvider } from "../contexts/ClipVersionsContext";
 import MergeBuilder from "../components/MergeBuilder";
 import { deleteClips, searchClips, listProjects, listTags } from "../api";
 
@@ -228,23 +229,25 @@ export default function ClipLibraryPage() {
         )}
 
         {/* Results */}
-        <div className="space-y-6">
-          {clips.map((clip) => (
-            <ClipCard
-              key={clip.id}
-              clip={clip}
-              jobId={clip.job_id}
-              selectable={selectMode}
-              selected={selectedIds.has(clip.id)}
-              onToggleSelect={() => toggleSelectClip(clip.id)}
-            />
-          ))}
-          {clips.length === 0 && (
-            <p className="text-center text-gray-400 py-12">
-              No clips found. Try adjusting your filters.
-            </p>
-          )}
-        </div>
+        <ClipVersionsProvider clipIds={clips.map((clip) => clip.id)}>
+          <div className="space-y-6">
+            {clips.map((clip) => (
+              <ClipCard
+                key={clip.id}
+                clip={clip}
+                jobId={clip.job_id}
+                selectable={selectMode}
+                selected={selectedIds.has(clip.id)}
+                onToggleSelect={() => toggleSelectClip(clip.id)}
+              />
+            ))}
+            {clips.length === 0 && (
+              <p className="text-center text-gray-400 py-12">
+                No clips found. Try adjusting your filters.
+              </p>
+            )}
+          </div>
+        </ClipVersionsProvider>
 
         {/* Pagination */}
         {totalPages > 1 && (

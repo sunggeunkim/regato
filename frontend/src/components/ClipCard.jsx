@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
-import { updateClip, getClipVersions, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
+import { updateClip, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
+import { useClipVersions } from "../contexts/ClipVersionsContext";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -36,11 +37,15 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
   const [showCaption, setShowCaption] = useState(false);
   const [showUnifiedEditor, setShowUnifiedEditor] = useState(false);
 
-  // Version management state
+  // Version management state. The versions themselves come from the page's
+  // shared fetch rather than a request per card - see ClipVersionsContext.
   const [showCaptions, setShowCaptions] = useState(false);
-  const [activeVersion, setActiveVersion] = useState(null);
-  const [versions, setVersions] = useState([]);
-  const [loadingVersions, setLoadingVersions] = useState(true);
+  const {
+    versions,
+    activeVersion,
+    reload: loadVersions,
+    setActiveVersion,
+  } = useClipVersions(clip.id);
   const [showVersions, setShowVersions] = useState(false);
   const [deletingVersion, setDeletingVersion] = useState(null);
   const versionDropdownRef = useRef(null);
@@ -56,25 +61,6 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showVersions]);
-
-  // Load versions on mount
-  useEffect(() => {
-    loadVersions();
-  }, [clip.id]);
-
-  const loadVersions = async () => {
-    setLoadingVersions(true);
-    try {
-      const data = await getClipVersions(clip.id);
-      setVersions(data.versions);
-      setActiveVersion(data.active_version);
-    } catch (err) {
-      console.error("Failed to load versions:", err);
-      setVersions([]);
-    } finally {
-      setLoadingVersions(false);
-    }
-  };
 
   const handleSelectVersion = async (versionName) => {
     try {

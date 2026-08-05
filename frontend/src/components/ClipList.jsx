@@ -2,6 +2,7 @@ import { useState } from "react";
 import ClipCard from "./ClipCard";
 import MergeBuilder from "./MergeBuilder";
 import { deleteClips, getBatchDownloadUrl } from "../api";
+import { ClipVersionsProvider } from "../contexts/ClipVersionsContext";
 
 export default function ClipList({ clips, jobId, onClipUpdated }) {
   const [selectedIndices, setSelectedIndices] = useState(new Set());
@@ -126,19 +127,22 @@ export default function ClipList({ clips, jobId, onClipUpdated }) {
         </div>
       )}
 
-      <div className="space-y-6">
-        {clips.map((clip) => (
-          <ClipCard
-            key={clip.index}
-            clip={clip}
-            jobId={jobId}
-            selectable={clips.length > 1}
-            selected={selectedIndices.has(clip.index)}
-            onToggleSelect={() => toggleSelect(clip.index)}
-            onClipUpdated={onClipUpdated}
-          />
-        ))}
-      </div>
+      {/* One fetch of every card's versions, rather than one per card. */}
+      <ClipVersionsProvider clipIds={clips.map((clip) => clip.id)}>
+        <div className="space-y-6">
+          {clips.map((clip) => (
+            <ClipCard
+              key={clip.index}
+              clip={clip}
+              jobId={jobId}
+              selectable={clips.length > 1}
+              selected={selectedIndices.has(clip.index)}
+              onToggleSelect={() => toggleSelect(clip.index)}
+              onClipUpdated={onClipUpdated}
+            />
+          ))}
+        </div>
+      </ClipVersionsProvider>
     </div>
   );
 }

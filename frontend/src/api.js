@@ -560,6 +560,16 @@ export async function getClipVersions(clipId) {
   return res.json();
 }
 
+// The saved versions of a whole page of clips, in one request. Answers
+// { clips: { [clipId]: { versions, active_version } } }, leaving out any clip
+// that is not there or not this user's.
+export async function getVersionsForClips(clipIds) {
+  const ids = clipIds.map(encodeURIComponent).join(",");
+  const res = await fetch(`${API_BASE}/clips/versions?ids=${ids}`);
+  if (!res.ok) throw new Error(`Failed to load versions: ${res.status}`);
+  return res.json();
+}
+
 export async function setActiveVersion(clipId, versionName) {
   const res = await fetch(`${API_BASE}/clips/${clipId}/active-version`, {
     method: "POST",

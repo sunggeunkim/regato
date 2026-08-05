@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,13 @@ from app.worker import run_in_thread
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# How many clips one batched version listing may name, and how many of their
+# documents it reads at once. The cap is a bound on the work one request can
+# ask for; the concurrency is a bound on how many store connections a page of
+# clips opens at the same moment.
+MAX_VERSION_BATCH = 200
+VERSION_BATCH_CONCURRENCY = 8
 
 
 # Version metadata helper functions
@@ -1698,21 +1705,14 @@ async def generate_captioned_edit(
     }
 
 
-@router.get("/clips/{clip_id}/versions")
-async def list_clip_versions(
-    clip_id: str,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_approved),
-):
-    """List all saved versions for a clip."""
-    clip = await get_clip(db, clip_id)
-    if not clip:
-        raise HTTPException(status_code=404, detail="Clip not found")
+async def _clip_versions(clip) -> dict:
+    """The saved versions of one clip, migrating its ``Original`` entry into
+    being the first time anybody asks.
 
-    job = clip.job
-    if not await can_access_job(db, job, user):
-        raise HTTPException(status_code=404, detail="Clip not found")
-
+    This is the body of both version listings - the one clip a card asks about
+    and the whole page a batch asks about - because the migration must happen
+    once per clip however it is reached.
+    """
     job_id = clip.job_id
     clip_name = clip.resolved_artifact_name
     clips_dir = settings.data_dir / "jobs" / job_id / "clips"
@@ -1831,6 +1831,74 @@ async def list_clip_versions(
         "versions": metadata["versions"],
         "active_version": metadata["active_version"]
     }
+
+
+@router.get("/clips/versions")
+async def list_versions_for_clips(
+    ids: str = Query(..., description="Comma-separated clip ids"),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """The saved versions of a whole page of clips, in one request.
+
+    Every clip card asks for its own versions the moment it mounts, so a job
+    page of twenty clips used to send twenty requests - each paying the auth
+    check, the clip fetch and the access decision over again to read one small
+    document. Asked as a batch, that prologue is paid once: the clips come back
+    in three statements however long the list is (`clip_repository.get_clips`)
+    and the access decision is made once per distinct project.
+
+    A clip that is unknown or not this caller's is simply absent from the
+    answer rather than refusing the whole batch, which is what the two batch
+    *mutations* do. Absent is absent, so the two stay indistinguishable to the
+    caller either way, and a page whose clip was deleted a moment ago still
+    renders the rest.
+    """
+    clip_ids = [cid for cid in (i.strip() for i in ids.split(",")) if cid]
+    if not clip_ids:
+        raise HTTPException(status_code=400, detail="At least 1 clip id is required")
+    if len(clip_ids) > MAX_VERSION_BATCH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {MAX_VERSION_BATCH} clip ids may be asked for at once",
+        )
+
+    by_id = await get_clips(db, clip_ids)
+    allowed = await can_access_jobs(db, [c.job for c in by_id.values()], user)
+    clips = [
+        by_id[cid] for cid in dict.fromkeys(clip_ids)
+        if cid in by_id and by_id[cid].job_id in allowed
+    ]
+
+    # Each clip's document is its own object, so the batch still reads one per
+    # clip - what it no longer pays is a round trip, an auth check and a clip
+    # fetch per clip. The reads overlap, bounded so a library page of a hundred
+    # clips cannot open a hundred connections to the store at once.
+    limit = asyncio.Semaphore(VERSION_BATCH_CONCURRENCY)
+
+    async def _one(clip):
+        async with limit:
+            return await _clip_versions(clip)
+
+    answers = await asyncio.gather(*(_one(clip) for clip in clips))
+    return {"clips": {clip.id: answer for clip, answer in zip(clips, answers)}}
+
+
+@router.get("/clips/{clip_id}/versions")
+async def list_clip_versions(
+    clip_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_approved),
+):
+    """List all saved versions for a clip."""
+    clip = await get_clip(db, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    if not await can_access_job(db, clip.job, user):
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    return await _clip_versions(clip)
 
 
 @router.post("/clips/{clip_id}/active-version")

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import ClipCard from "../components/ClipCard";
+import { ClipVersionsProvider } from "../contexts/ClipVersionsContext";
 import { getJob } from "../api";
 import { statusLabel } from "../jobStatus";
 
@@ -41,9 +42,11 @@ export default function ABTestPage() {
                     Status: {statusLabel(job.status)} | Clips: {job.clips?.length || 0}
                   </p>
                 </div>
-                {job.clips?.map((clip) => (
-                  <ClipCard key={clip.index} clip={clip} jobId={job.id} />
-                ))}
+                <ClipVersionsProvider clipIds={(job.clips || []).map((c) => c.id)}>
+                  {job.clips?.map((clip) => (
+                    <ClipCard key={clip.index} clip={clip} jobId={job.id} />
+                  ))}
+                </ClipVersionsProvider>
               </div>
             ))}
           </div>
