@@ -173,4 +173,4 @@ async def test_the_job_detail_still_carries_everything(user_client, db):
 
     assert len(job["clips"]) == 2
     assert len(job["clips"][0]["exports"]) == 3
-    assert len(job["scene_data"]) == 3
+    assert job["scene_count"] == 3

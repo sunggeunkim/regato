@@ -228,21 +228,27 @@ async def test_an_access_row_carries_the_access_columns_and_nothing_else(db):
         job.clips
 
 
-def test_no_handler_reads_more_than_the_access_columns_off_an_access_row():
+def test_no_handler_reads_more_than_its_partial_row_carries():
     """The guard the runtime cannot give us until the request is already live.
 
     A handler that fetches an access row and then reads the job's title works
     fine in a synchronous session and raises in ours, so the mistake shows up
     as a 500 in production rather than as a red test. Walk the routes instead:
-    inside a handler that calls ``get_job_access``, ``job`` may be read for the
-    access columns and passed to the access check, and that is all.
+    inside a handler that calls one of these fetches, ``job`` may be read for
+    the columns that fetch loads and passed to the access check, and that is
+    all. A scene row is an access row with ``scene_data`` on it, so it gets the
+    same treatment with one more column allowed.
     """
     import ast
     import pathlib
 
     import app.routes
 
-    allowed_attrs = {"id", "user_id", "project_id"}
+    access_columns = {"id", "user_id", "project_id"}
+    partial_rows = {
+        "get_job_access": access_columns,
+        "get_job_scenes": access_columns | {"scene_data"},
+    }
     offences = []
     for path in sorted(pathlib.Path(app.routes.__path__[0]).glob("*.py")):
         tree = ast.parse(path.read_text())
@@ -250,8 +256,10 @@ def test_no_handler_reads_more_than_the_access_columns_off_an_access_row():
             if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 continue
             body = ast.dump(node)
-            if "get_job_access" not in body:
+            fetches = [f for f in partial_rows if f in body]
+            if not fetches:
                 continue
+            allowed_attrs = set.intersection(*(partial_rows[f] for f in fetches))
             for inner in ast.walk(node):
                 if (
                     isinstance(inner, ast.Attribute)
@@ -281,4 +289,4 @@ async def test_the_job_detail_still_carries_everything(user_client, db):
 
     assert len(job["clips"]) == 2
     assert len(job["clips"][0]["exports"]) == 3
-    assert len(job["scene_data"]) == 3
+    assert job["scene_count"] == 3

@@ -333,7 +333,7 @@ export default function JobDetailPage() {
           <div className="mt-6">
             <button onClick={() => setShowScenes(!showScenes)} className="text-sm text-teal-600 hover:text-teal-700 mb-2">
               {showScenes ? "Hide scenes" : "View scenes"}
-              {job.scene_data && <span className="text-gray-400 ml-1">({(typeof job.scene_data === "string" ? JSON.parse(job.scene_data) : job.scene_data).length} detected)</span>}
+              {job.scene_count > 0 && <span className="text-gray-400 ml-1">({job.scene_count} detected)</span>}
             </button>
             {showScenes && (
               <div className="border border-gray-200 rounded-lg p-4">

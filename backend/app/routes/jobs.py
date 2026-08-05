@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import uuid
 
@@ -15,7 +16,14 @@ from app.database import get_db, get_session_maker
 from app.db_models import JobRecord, Project, PromptVersion, User
 from app.event_bus import event_bus
 from app.clip_repository import clear_clips
-from app.job_repository import create_job, get_job, get_job_access, list_user_jobs, update_job
+from app.job_repository import (
+    create_job,
+    get_job,
+    get_job_access,
+    get_job_scenes,
+    list_user_jobs,
+    update_job,
+)
 from app.models import JobOut, JobSummaryOut
 from app.services.pipeline import (
     claim_pipeline,
@@ -954,7 +962,7 @@ async def get_scenes(
     user: User = Depends(require_approved),
 ):
     """Get detected scenes for a job."""
-    job = await get_job(db, job_id)
+    job = await get_job_scenes(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -962,11 +970,36 @@ async def get_scenes(
         raise HTTPException(status_code=404, detail="Scene data not available")
 
     scenes = json.loads(job.scene_data)
+    cut = await _thumbnails_on_disk(job_id)
     for i, scene in enumerate(scenes):
-        thumb_path = settings.data_dir / "jobs" / job_id / "scenes" / f"scene_{i:03d}.jpg"
-        scene["thumbnail_url"] = _scene_thumbnail_url(job_id, i) if thumb_path.exists() else None
+        scene["thumbnail_url"] = _scene_thumbnail_url(job_id, i) if i in cut else None
 
     return {"scenes": scenes}
+
+
+async def _thumbnails_on_disk(job_id: str) -> set[int]:
+    """Which of a job's scenes have a thumbnail cut for them.
+
+    One listing of the job's scenes directory rather than a ``stat`` per scene:
+    a detected hour of video runs to hundreds of scenes, and every one of those
+    calls was a disk hit taken on the event loop while nothing else was served.
+    The listing itself goes to a thread for the same reason.
+    """
+    scenes_dir = settings.data_dir / "jobs" / job_id / "scenes"
+
+    def _scan() -> set[int]:
+        try:
+            names = os.listdir(scenes_dir)
+        except OSError:
+            return set()
+        found = set()
+        for name in names:
+            stem, dot, ext = name.partition(".")
+            if dot and ext == "jpg" and stem.startswith("scene_") and stem[6:].isdigit():
+                found.add(int(stem[6:]))
+        return found
+
+    return await asyncio.to_thread(_scan)
 
 
 def _scene_thumbnail_url(job_id: str, index: int) -> str:

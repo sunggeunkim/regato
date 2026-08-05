@@ -97,6 +97,27 @@ async def get_job_access(db: AsyncSession, job_id: str) -> JobRecord | None:
     return result.scalar_one_or_none()
 
 
+# The columns the scene picker's own endpoint reads: the three an access
+# decision needs, plus the scene data it is there to serve. Nothing else - a
+# list of scenes has no use for the job's clips, their exports, its tags, its
+# project, its prompt version or its creator, and fetching the whole graph for
+# it cost five extra queries and every finished clip's metadata.
+_SCENE_COLUMNS = (*_ACCESS_COLUMNS, JobRecord.scene_data)
+
+
+async def get_job_scenes(db: AsyncSession, job_id: str) -> JobRecord | None:
+    """Load a job as a *scene row*: the access columns plus ``scene_data``.
+
+    An access row with one more column on it, for the one handler that wants
+    the scene data itself. The same rule holds: reading anything else off the
+    result costs a second query, and in an async session it raises.
+    """
+    result = await db.execute(
+        select(JobRecord).options(load_only(*_SCENE_COLUMNS)).where(JobRecord.id == job_id)
+    )
+    return result.scalar_one_or_none()
+
+
 @dataclass(frozen=True)
 class JobListing:
     """One row of a job list: the job, and how many clips it has.

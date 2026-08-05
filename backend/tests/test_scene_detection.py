@@ -347,7 +347,9 @@ async def test_get_scenes_no_data(user_client):
 
 
 @pytest.mark.asyncio
-async def test_scene_data_in_job_response(user_client, db):
+async def test_scene_count_in_job_response(user_client, db):
+    """A job's page reports how many scenes it has, and the scenes themselves
+    come from the picker's own endpoint."""
     import json
     res = await user_client.post("/api/projects", json={"name": "SceneData"})
     project_id = res.json()["id"]
@@ -362,9 +364,12 @@ async def test_scene_data_in_job_response(user_client, db):
     res = await user_client.get(f"/api/jobs/{job_id}")
     assert res.status_code == 200
     data = res.json()
-    assert data["scene_data"] is not None
-    assert len(data["scene_data"]) == 1
-    assert data["scene_data"][0]["start_time"] == 0.0
+    assert data["scene_count"] == 1
+    assert "scene_data" not in data
+
+    res = await user_client.get(f"/api/jobs/{job_id}/scenes")
+    assert res.status_code == 200
+    assert res.json()["scenes"][0]["start_time"] == 0.0
 
 
 @pytest.mark.asyncio

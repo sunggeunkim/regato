@@ -273,7 +273,14 @@ class JobOut(BaseModel):
     prompt_version: dict | None
     manual_segments: object | None
     user_prompt: str | None
-    scene_data: object | None
+    # How many scenes were detected, not the scenes themselves. A job's page
+    # says "(N detected)" next to a button, and the picker behind that button
+    # fetches the scenes from ``GET /api/jobs/{id}/scenes`` when it opens. The
+    # array used to ride along on every load of the page - 130 KB of it on a
+    # detected hour of video, parsed out of a TEXT column, walked by the
+    # response encoder and sent, for one integer that the page then reads and
+    # the picker fetches again anyway.
+    scene_count: int
     caption_style: object | None
     audio_config: object | None
     overlay_config: object | None
@@ -322,7 +329,7 @@ class JobOut(BaseModel):
             stage_timings=_parse_json_column(getattr(job, "stage_timings", None)) or {},
             manual_segments=_parse_json_column(getattr(job, "manual_segments", None)),
             user_prompt=getattr(job, "user_prompt", None),
-            scene_data=_parse_json_column(getattr(job, "scene_data", None)),
+            scene_count=len(_parse_json_column(getattr(job, "scene_data", None)) or []),
             caption_style=_parse_json_column(getattr(job, "caption_style", None)),
             audio_config=_parse_json_column(getattr(job, "audio_config", None)),
             overlay_config=_parse_json_column(getattr(job, "overlay_config", None)),
