@@ -1,8 +1,14 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { getTranscript, updateTranscript } from "../api";
 import { forgetJobWords } from "../clipEditorData";
+import { buildTranscriptRows } from "../transcriptRows";
+import TranscriptRow from "./TranscriptRow";
 
-export default function TranscriptViewer({ jobId, clips = [], editable = false }) {
+// A stable stand-in for a caller that names no clips, so the default does not
+// hand useMemo a fresh array on every render and undo the memo.
+const NO_CLIPS = [];
+
+export default function TranscriptViewer({ jobId, clips = NO_CLIPS, editable = false }) {
   const [transcript, setTranscript] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editedSegments, setEditedSegments] = useState({});
@@ -16,30 +22,33 @@ export default function TranscriptViewer({ jobId, clips = [], editable = false }
     }).catch(() => setLoading(false));
   }, [jobId]);
 
+  // What each row draws that typing cannot change: its clock reading and
+  // whether it falls inside one of the job's clips. Worked out once for the
+  // whole list rather than per row per render - see transcriptRows.js.
+  const segments = transcript?.segments;
+  const rows = useMemo(() => buildTranscriptRows(segments || [], clips), [segments, clips]);
+
+  // One handler for every row, so a memoised row's props do not change when a
+  // different row is typed in. It reads the previous edits rather than closing
+  // over them for the same reason.
+  const handleTextChange = useCallback((index, newText) => {
+    setEditedSegments((prev) => {
+      const original = segments?.[index]?.text;
+      if (newText === original) {
+        if (prev[index] === undefined) return prev;
+        const next = { ...prev };
+        delete next[index];
+        return next;
+      }
+      return { ...prev, [index]: newText };
+    });
+    setSaved(false);
+  }, [segments]);
+
   if (loading) return <p className="text-sm text-gray-400">Loading transcript...</p>;
   if (!transcript) return <p className="text-sm text-gray-400">No transcript available</p>;
 
-  const formatTime = (s) => {
-    const m = Math.floor(s / 60);
-    const sec = Math.floor(s % 60);
-    return `${m}:${sec.toString().padStart(2, "0")}`;
-  };
-
-  const isInClip = (time) => clips.some(c => time >= c.start_time && time <= c.end_time);
-
   const hasDirtyEdits = Object.keys(editedSegments).length > 0;
-
-  const handleTextChange = (index, newText) => {
-    const original = transcript.segments[index].text;
-    if (newText === original) {
-      const next = { ...editedSegments };
-      delete next[index];
-      setEditedSegments(next);
-    } else {
-      setEditedSegments({ ...editedSegments, [index]: newText });
-    }
-    setSaved(false);
-  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -81,22 +90,17 @@ export default function TranscriptViewer({ jobId, clips = [], editable = false }
         )}
       </div>
       <div className="space-y-1">
-        {transcript.segments?.map((seg, i) => (
-          <div key={i} className={`flex gap-2 text-sm py-0.5 ${isInClip(seg.start) ? "bg-blue-50 rounded px-1" : ""}`}>
-            <span className="text-gray-400 font-mono text-xs whitespace-nowrap mt-0.5">{formatTime(seg.start)}</span>
-            {editable ? (
-              <input
-                type="text"
-                value={editedSegments[i] !== undefined ? editedSegments[i] : seg.text}
-                onChange={(e) => handleTextChange(i, e.target.value)}
-                className={`flex-1 text-sm bg-transparent border-b px-1 py-0 text-gray-700 focus:outline-none focus:border-blue-500 ${
-                  editedSegments[i] !== undefined ? "border-blue-300 bg-blue-50/50" : "border-transparent hover:border-gray-300"
-                }`}
-              />
-            ) : (
-              <span className="text-gray-700">{seg.text}</span>
-            )}
-          </div>
+        {rows.map((row, i) => (
+          <TranscriptRow
+            key={i}
+            index={i}
+            time={row.time}
+            text={row.text}
+            editedText={editedSegments[i]}
+            inClip={row.inClip}
+            editable={editable}
+            onChange={handleTextChange}
+          />
         ))}
       </div>
     </div>
