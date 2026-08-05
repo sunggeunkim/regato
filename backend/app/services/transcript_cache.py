@@ -27,9 +27,7 @@ degrades to the uncached path, which is slow but correct. A caller therefore
 never has to decide what a cache failure means for the job.
 """
 
-import asyncio
 import logging
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -39,6 +37,7 @@ from sqlalchemy.exc import IntegrityError
 from app import tenant_scope, transcript_repository
 from app.models import Transcript
 from app.services import json_io, storage_keys
+from app.services.single_flight import SingleFlight
 from app.services.storage import download_in_thread, upload_in_thread
 
 logger = logging.getLogger(__name__)
@@ -285,47 +284,22 @@ async def store(
 
 # ---- one transcription at a time, per video ----
 
-# The transcript each in-flight run is producing, keyed the way an entry is
-# filed: the video, the model, and the audience. Two jobs share a key only when
-# either could have read the other's stored entry, so waiting for somebody
-# else's transcript never hands a job one it was not entitled to.
+# The transcriptions in flight right now, keyed the way an entry is filed: the
+# video, the model, and the audience. Two jobs share a key only when either
+# could have read the other's stored entry, so waiting for somebody else's
+# transcript never hands a job one it was not entitled to.
 #
-# In process, like the GPU lock, the event bus and the live-pipeline registry -
-# which is how this app runs. A second process would produce a second
-# transcript, and the store's own unique constraint already settles that case:
-# one row wins and the loser's work is dropped.
-_in_flight: dict[tuple[str, str, str], "asyncio.Future[Transcript | None]"] = {}
+# The waiting itself is `single_flight`'s, because downloading a video is the
+# same problem one step earlier in the run and two copies of that reasoning is
+# how they end up disagreeing.
+_flights: SingleFlight[tuple[str, str, str], Transcript] = SingleFlight("transcript")
 
 
 def _flight_key(identity: TranscriptIdentity) -> tuple[str, str, str]:
     return (identity.source_key, identity.model_size, identity.scope)
 
 
-class Production:
-    """One run's part in making sure a video is transcribed once, not N times.
-
-    ``ready`` is a transcript another run produced while this one waited, or
-    ``None`` when this run is the one that has to produce it. A producer hands
-    what it made back with :meth:`produced`; leaving the block without doing so
-    says the run did not manage it, and releases anyone waiting to transcribe
-    for themselves.
-    """
-
-    def __init__(self, ready: Transcript | None = None, future=None):
-        self.ready = ready
-        self._future = future
-
-    @property
-    def is_producer(self) -> bool:
-        return self._future is not None
-
-    def produced(self, transcript: Transcript) -> None:
-        if self._future is not None and not self._future.done():
-            self._future.set_result(transcript)
-
-
-@asynccontextmanager
-async def one_transcription(
+def one_transcription(
     identity: TranscriptIdentity | None,
     *,
     on_wait: Callable[[], Awaitable[None]] | None = None,
@@ -349,58 +323,8 @@ async def one_transcription(
     An identity of ``None`` - a video we cannot name, or a run told to ignore
     what is stored - neither joins nor shares, and gets an inert production.
     """
-    if identity is None:
-        yield Production()
-        return
-
-    key = _flight_key(identity)
-
-    # Looping because a production that ends without a transcript releases its
-    # waiters to produce one themselves, and by then a different run may have
-    # started one. Each turn waits for a whole transcription attempt, so this
-    # cannot spin.
-    waited = False
-    loop = asyncio.get_running_loop()
-    while True:
-        pending = _in_flight.get(key)
-        # A future belongs to the loop that made it, and awaiting one from
-        # another loop never returns. Production has a single loop so this
-        # cannot happen there; a test suite has one per test, and an entry left
-        # behind by a previous loop would hang the next run rather than fail it.
-        if pending is not None and pending.get_loop() is not loop:
-            _in_flight.pop(key, None)
-            pending = None
-        if pending is None:
-            break
-        if on_wait is not None and not waited:
-            waited = True
-            await on_wait()
-        ready = None
-        try:
-            # Shielded: a job cancelled while waiting must take itself out of
-            # the queue without cancelling the run everybody else is waiting on.
-            ready = await asyncio.shield(pending)
-        except Exception:  # noqa: BLE001 - see the module docstring
-            logger.exception(
-                "The run producing a transcript for %s failed; transcribing instead",
-                identity.source_key,
-            )
-        if ready is not None:
-            yield Production(ready=ready)
-            return
-
-    # Registered with no await between the look and the claim, so two runs
-    # cannot both come away believing they are the producer.
-    future: "asyncio.Future[Transcript | None]" = loop.create_future()
-    _in_flight[key] = future
-    try:
-        yield Production(future=future)
-    finally:
-        # Taken out of the registry before the answer lands, so nobody can join
-        # a production that has already ended.
-        _in_flight.pop(key, None)
-        if not future.done():
-            future.set_result(None)
+    key = None if identity is None else _flight_key(identity)
+    return _flights.one(key, on_wait=on_wait)
 
 
 async def _read(storage_key: str, *, storage, data_dir: Path) -> Transcript | None:

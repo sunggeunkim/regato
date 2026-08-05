@@ -477,13 +477,26 @@ async def _load_job_config(ctx: PipelineContext) -> None:
 
 @dataclass
 class DownloadStage:
+    """Get this job the video it is about, fetching it only if nobody else is.
+
+    Three places are tried, in this order:
+
+    1. This job's own stored ``source.mp4``, which is what makes a retry of a
+       job cost nothing at this stage.
+    2. The video another run of this same video is downloading right now. An
+       A/B test and a batch start every one of their jobs in the same instant,
+       so step 1 misses for all of them; without this they would each pull the
+       same several hundred megabytes across the internet in parallel. See
+       ``source_download.one_download``.
+    3. The internet.
+    """
+
     name: str = "download"
 
     async def run(self, ctx: PipelineContext) -> None:
         reporter = ctx.reporter
-        from app.job_repository import set_title_if_empty
-        from app.services import storage_keys
-        from app.services.storage import download_in_thread, upload_in_thread
+        from app.services import source_download, storage_keys
+        from app.services.storage import download_in_thread
 
         if not ctx.source.startswith("http"):
             return
@@ -506,14 +519,64 @@ class DownloadStage:
             )
             return
 
-        await reporter.set_status("downloading")
-        await reporter.progress(step="download", percent=0, message="Downloading video...")
-        _, video_title, file_size_bytes = await ctx.deps.run_in_thread(
-            ctx.deps.downloader.download_video,
-            ctx.source,
-            ctx.video_path,
-            ctx.job_id,
-        )
+        async def on_wait_for_another_job() -> None:
+            await reporter.set_status("downloading")
+            await reporter.progress(
+                step="download",
+                percent=0,
+                message=(
+                    "Another job is already downloading this video - "
+                    "waiting for it rather than fetching it again..."
+                ),
+            )
+
+        async with source_download.one_download(
+            ctx.source_key, on_wait=on_wait_for_another_job
+        ) as production:
+            shared = production.ready
+            if shared is not None and await source_download.copy_for(
+                shared, ctx.video_path
+            ):
+                video_title, file_size_bytes = shared.title, shared.size_bytes
+                reused = True
+            else:
+                await reporter.set_status("downloading")
+                await reporter.progress(
+                    step="download", percent=0, message="Downloading video..."
+                )
+                _, video_title, file_size_bytes = await ctx.deps.run_in_thread(
+                    ctx.deps.downloader.download_video,
+                    ctx.source,
+                    ctx.video_path,
+                    ctx.job_id,
+                )
+                reused = False
+                # Handed over as soon as the file is whole, and before this run
+                # stores its own copy, so anyone waiting starts their copy
+                # rather than waiting out an upload that is nothing to do with
+                # them.
+                production.produced(
+                    source_download.DownloadedSource(
+                        path=ctx.video_path,
+                        title=video_title,
+                        size_bytes=file_size_bytes,
+                    )
+                )
+
+        await self._store_for_job(ctx, video_title, file_size_bytes, reused=reused)
+
+    @staticmethod
+    async def _store_for_job(
+        ctx: PipelineContext,
+        video_title: str | None,
+        file_size_bytes: int,
+        *,
+        reused: bool,
+    ) -> None:
+        """File this job's own copy of the video, and title the job from it."""
+        from app.job_repository import set_title_if_empty
+        from app.services import storage_keys
+        from app.services.storage import upload_in_thread
 
         # Auto-fill title from YouTube if the user didn't set one
         if video_title:
@@ -527,10 +590,15 @@ class DownloadStage:
             ctx.video_path,
             storage_keys.job_source(ctx.job_id),
         )
-        await reporter.progress(
+        how = (
+            "Another job downloaded this video while this one waited"
+            if reused
+            else "Download complete"
+        )
+        await ctx.reporter.progress(
             step="download",
             percent=100,
-            message=f"Download complete ({_format_mb(file_size_bytes)})",
+            message=f"{how} ({_format_mb(file_size_bytes)})",
         )
 
 
@@ -538,7 +606,7 @@ class DownloadStage:
 class TranscribeStage:
     """Get this job a transcript, transcribing only if there is no other way.
 
-    Three places are tried, in this order:
+    Four places are tried, in this order:
 
     1. This job's own transcript. It comes first because a user can correct a
        transcript through the update endpoint, and those corrections are a

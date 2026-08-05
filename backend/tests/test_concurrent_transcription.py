@@ -167,11 +167,11 @@ async def test_a_run_that_produces_nothing_releases_its_waiter_to_transcribe():
 async def test_a_finished_production_leaves_nothing_behind():
     async with transcript_cache.one_transcription(_identity()) as production:
         production.produced(_transcript())
-    assert transcript_cache._in_flight == {}
+    assert transcript_cache._flights.pending == {}
 
     async with transcript_cache.one_transcription(_identity()):
         pass
-    assert transcript_cache._in_flight == {}
+    assert transcript_cache._flights.pending == {}
 
 
 @pytest.mark.asyncio
@@ -181,7 +181,7 @@ async def test_a_video_we_cannot_name_neither_joins_nor_blocks():
         async with transcript_cache.one_transcription(None) as second:
             assert first.ready is None and second.ready is None
             assert not first.is_producer and not second.is_producer
-    assert transcript_cache._in_flight == {}
+    assert transcript_cache._flights.pending == {}
 
 
 @pytest.mark.asyncio
@@ -210,13 +210,13 @@ async def test_a_production_left_by_a_closed_loop_is_ignored_rather_than_waited_
     """
     stale_loop = asyncio.new_event_loop()
     try:
-        transcript_cache._in_flight[
+        transcript_cache._flights.pending[
             _flight_key_of(_identity())
         ] = stale_loop.create_future()
         async with transcript_cache.one_transcription(_identity()) as production:
             assert production.is_producer
     finally:
-        transcript_cache._in_flight.clear()
+        transcript_cache._flights.pending.clear()
         stale_loop.close()
 
 

@@ -24,6 +24,23 @@ Avoid "cache key" too - what a source key names is an identity, and several diff
 Note that `routes/clips.py` uses `source_key` as a local variable for an *object storage key*.
 That is a different concept that happens to share a name.
 
+## Source video
+
+**Job source** - the video a job runs on, at `data_dir/jobs/{job_id}/source.mp4` and stored under the job's own prefix.
+Every stage after the download reads this file and no other, so a job always owns its source outright rather than pointing at somebody else's.
+
+A run gets one in this order, and stops at the first it finds.
+
+1. **This job's own stored source.** What makes a retry of a job cost nothing here.
+2. **A production of the same video already in flight** - another run downloading it right now, whose file this run copies when it lands. A/B test legs and a batch repeating a link are minted together and started in the same instant, so step 1 misses for all of them; without this they each pull the same several hundred megabytes across the internet, over one link, at once.
+3. **The internet**, via `yt-dlp`.
+
+Sharing what a download fetched is safe by what can reach it: only a job whose source is a URL downloads anything, and the only URLs this app mints a key for are YouTube links, whose content is public.
+A job with an **unknown video** neither joins a download nor lets one join its own.
+
+There is deliberately no *stored* counterpart - no shared copy of a video that a later job could take.
+Reuse across time is what a stored transcript is for, and it is worth having because a transcript is small and expensive; a source video is the opposite, and a shared copy would raise questions about lifetime and eviction that nothing yet needs answered.
+
 ## Transcripts
 
 **Job transcript** - the transcript belonging to one job, at `data_dir/jobs/{job_id}/transcript.json`.
@@ -43,10 +60,13 @@ Part of a stored transcript's identity, so changing it retires every entry witho
 **Scope** - who may reuse a stored transcript: `global`, `tenant:{tenant_id}`, or `user:{user_id}`.
 Decided in `tenant_scope.py`, alongside the visibility rules for jobs, clips and projects.
 
-**Production** - one run's transcription of one video, while it is still happening.
-At most one run at a time produces a transcript for a given video, model and scope; every other run about that video waits on that one result instead of transcribing its own.
-A production is in memory and lasts only as long as the run: a stored transcript is what survives it.
-The word for the two together is *reuse*, and they answer the same question a beat apart - "has anyone already transcribed this video" and "is anyone transcribing it right now".
+**Production** - one run's making of something, while it is still happening.
+At most one run at a time produces a given thing; every other run that wants it waits on that one result instead of making its own.
+A production is in memory and lasts only as long as the run: what is *stored* is what survives it.
+The word for the two together is *reuse*, and they answer the same question a beat apart - "has anyone already done this" and "is anyone doing it right now".
+
+Two things are produced this way, and they are the two slow steps of a run: the **transcription** of a video, keyed by video, model and scope, and the **download** of a video, keyed by video alone (see [Source video](#source-video)).
+The machinery is `services/single_flight.py`, which is deliberately about neither: the claim being made with no `await` between the look and the claim, and the wait being shielded so a cancelled waiter does not cancel the run everyone else is waiting on, are the sort of thing two copies end up disagreeing about.
 
 ## Reuse rules
 
