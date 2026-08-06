@@ -341,12 +341,34 @@ def _blocking_transfer_offenders(tree: ast.AST, label: str) -> list[str]:
     outer call's own function is a plain name, so a check that only reads
     ``Call.func`` walks straight past the ``.download`` sitting in its
     arguments.
+
+    ``getattr(backend, "download")`` names the method just as plainly and
+    produces no ``Attribute`` node at all, so it is read too. Only a literal
+    name can be: ``getattr(backend, method)`` is beyond what reading the source
+    can answer, and a guard is worth having for the honest mistakes rather than
+    against someone determined to get round it.
     """
     return [
         f"{label}:{node.lineno} {ast.unparse(node)}"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and node.attr in BLOCKING_TRANSFERS
+        for node, name in _methods_named(tree)
+        if name in BLOCKING_TRANSFERS
     ]
+
+
+def _methods_named(tree: ast.AST):
+    """Yield ``(node, method_name)`` for every place a method is named."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            yield node, node.attr
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            yield node, node.args[1].value
 
 
 def test_nothing_names_the_blocking_transfer_directly():
@@ -379,6 +401,7 @@ def test_nothing_names_the_blocking_transfer_directly():
         pytest.param("fetch = backend.download", id="bound to a name first"),
         pytest.param("await asyncio.to_thread(backend.upload, path, key)", id="threaded by hand"),
         pytest.param("callbacks = {'put': backend.upload}", id="stored in a structure"),
+        pytest.param('getattr(backend, "download")(key, path)', id="reached by getattr"),
     ],
 )
 def test_the_guard_catches_every_way_of_naming_a_blocking_transfer(source):
@@ -400,6 +423,7 @@ def test_the_guard_catches_every_way_of_naming_a_blocking_transfer(source):
         pytest.param("results.uploaded = True", id="a different name"),
         pytest.param("downloads = []", id="a bare name, not an attribute"),
         pytest.param("form.upload_field.clear()", id="a name that merely contains it"),
+        pytest.param('getattr(backend, "stream")(key)', id="getattr for a method not on the list"),
     ],
 )
 def test_the_guard_leaves_unrelated_names_alone(source):
