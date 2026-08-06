@@ -257,6 +257,93 @@ export function wordsInWindow(words, start, end) {
   return words.filter((w) => w.end > start && w.start < end);
 }
 
+// The most video one animation frame of playback can account for. A frame is
+// about 17ms of wall clock and the fastest the player's own controls will go is
+// double speed, so anything approaching a second was not played through.
+const MAX_PLAYBACK_STEP = 1;
+
+/**
+ * The end of a segment that playback ran past between two moments, or null
+ * when it ran past none.
+ *
+ * The editor plays the whole source video, so nothing in the player knows where
+ * the clip stops. This is the question "did we just leave the clip?", asked of
+ * the interval between one animation frame and the next rather than of a single
+ * instant, because at 60 frames a second no exact moment is ever sampled.
+ *
+ * The earliest end in the interval wins. A dropped frame can hand over a window
+ * wide enough to hold two of them, and stopping at the later one would play a
+ * whole segment the user did not ask to hear. It is the earliest in *source*
+ * time, not in playback order, because the interval is a stretch of the source
+ * video and the segments may be arranged in any order over it.
+ *
+ * Only an interval playback could have covered counts. A wider one means the
+ * playhead jumped - the user clicked a word further along, or a background tab
+ * came back after the browser stopped handing out frames - and none of what it
+ * spanned was played. Treating that as reaching an end would haul the playhead
+ * back to a boundary the user deliberately left. The cost is that a clip's end
+ * passes unmarked when the tab was hidden as it went by, which is the right way
+ * round: nobody was listening.
+ *
+ * `ignore` is the end playback is already sitting on, from `endParkedAt`. That
+ * one has been seen and is played straight through; without it the video would
+ * stop again the instant it was played.
+ */
+export function endCrossed(segments, from, to, ignore = null) {
+  const played = to - from;
+  if (played <= 0 || played > MAX_PLAYBACK_STEP) return null;
+
+  const crossed = segments
+    .map((s) => s.end)
+    .filter((end) => end > from && end <= to && end !== ignore);
+  return crossed.length ? Math.min(...crossed) : null;
+}
+
+// How far from an end still counts as sitting on it. Seeking to a moment lands
+// on a whole frame, which can be a fraction short of the one asked for, and a
+// frame is 42ms even in slow footage.
+const SETTLED_ON_END = 0.1;
+
+/**
+ * The segment end the playhead is sitting on, or null when it is not on one.
+ *
+ * This is how a video that has stopped at an end ever gets past it: the end
+ * under the playhead has been seen, so playing on from there runs through it
+ * rather than stopping at it again. Asked afresh of the position every time
+ * playback starts, rather than remembered from the last stop - an end that is
+ * remembered stays skipped after the segments have been edited into something
+ * else, so a boundary dragged away and back would never be stopped at again.
+ *
+ * Sitting on it is a question about frames, not exact moments. Seeking to a
+ * moment lands on a whole frame, which can be a fraction short of the one asked
+ * for, so the nearest end within a frame counts.
+ */
+export function endParkedAt(segments, time) {
+  const near = segments
+    .map((s) => s.end)
+    .filter((end) => Math.abs(end - time) <= SETTLED_ON_END);
+  if (!near.length) return null;
+  return near.reduce((a, b) => (Math.abs(a - time) <= Math.abs(b - time) ? a : b));
+}
+
+/**
+ * Where a preview goes on reaching an end, or null when it should stop there
+ * instead.
+ *
+ * Preview plays the clip as a clip, so the end of the segment it is up to is a
+ * cut to the next one in the arranged order rather than a stop. Only that
+ * segment's own end is: a user who scrubs backwards mid-preview plays out of
+ * some other part of the clip entirely, and cutting to "the next one" from
+ * there would jump somewhere they never asked to go. Any other end behaves like
+ * an ordinary end and stops.
+ *
+ * The last segment stops too, because that is the end of the clip.
+ */
+export function nextPreviewStart(segments, playingIndex, end) {
+  if (segments[playingIndex]?.end !== end) return null;
+  return segments[playingIndex + 1]?.start ?? null;
+}
+
 /** True when the segments are not in ascending source order. */
 export function isOutOfOrder(segments) {
   return segments.some((s, i) => i > 0 && s.start < segments[i - 1].start);

@@ -22,8 +22,32 @@ It replaced an earlier `ClipEditor.jsx`, which nothing rendered by the end and w
 - ThumbnailStrip and the trim Timeline, both scoped to the range currently selected
 - Numeric time inputs (M:SS.s format) for precise adjustment
 - Preview plays the clip rather than the source, stepping range to range in the arranged order
+- Playback stops at the end of a range, and a note under the video says which one
 - Split cuts the clip where the playhead is, sent as a position on the rendered clip
 - Word-level transcript editing, with a version name recorded for each saved edit
+
+**Playback stops at the end of a range:**
+
+The player holds the whole source video, so left alone it runs straight through the clip's end and on into footage the clip does not contain.
+Somebody setting the end point cannot then tell whether the last word finishes inside the clip or just after it, which is the one thing they are listening for.
+So playback pauses on reaching the end of any of the clip's ranges, and snaps to that moment exactly, leaving the clip's real last frame on screen.
+Pressing play again carries on past it, because what comes next is often what decides where the end belongs.
+A note under the video says which range it stopped at; it is derived from the ranges as they stand, so dragging that end elsewhere takes the note with it.
+
+An end the playhead is already sitting on is played straight through, or the video would stop again the instant it was played and there would be no way past the end at all - snapping to an end lands on a whole frame, which can be a fraction short of it.
+That is asked of the position each time playback starts or the playhead lands somewhere new (`endParkedAt`), not remembered from the last stop.
+The difference matters: an end that was remembered stays skipped after the ranges have been edited into something else, so a boundary dragged away and back would never be stopped at again.
+Asking the position instead needs no record of who moved the playhead or why, and covers resuming from a stop, the editor's own snap and the user dragging the scrubber with one rule.
+
+The check runs once per animation frame rather than on the video's `timeupdate` event, which fires about four times a second.
+A quarter of a second of audio from outside the clip is a syllable, and it is the syllable being judged.
+Only an interval that playback could actually have covered counts as reaching an end.
+A wider one means the playhead jumped, and treating that as reaching an end would haul it back to a boundary the user deliberately left - which is what clicking a word further along the video would otherwise do.
+The cost is that a clip's end passes unmarked when the browser stopped handing out frames as it went by, which happens when the tab is in the background; that is the right way round, because nobody was listening.
+
+Preview shares that loop: for it an end is a cut to the next range rather than a stop, except the last, which stops like any other end.
+Only the end of the range the preview is up to cuts (`nextPreviewStart`).
+A user who scrubs backwards mid-preview plays out of some other part of the clip, and cutting to "the next one" from there would jump somewhere they never asked to go, so any other end stops.
 
 **Two timelines, and the difference between them:**
 
@@ -59,6 +83,9 @@ Pure functions, and the only home for the segment arithmetic:
 - `addSegmentAt` / `removeSegment` / `moveSegment` / `updateSegment` - editing the list
 - `validationError` - why a set cannot be saved, mirroring what the backend enforces
 - `splitRefusalReason` - why the clip cannot be split where the playhead is
+- `endCrossed` - the end of a range playback ran past between two moments, so the editor knows when to stop; null for an interval too wide to have been played
+- `endParkedAt` - the end the playhead is sitting on, which is the one to play through rather than stop at again
+- `nextPreviewStart` - where a preview goes on reaching an end, or null when it should stop there
 - `spliceEditedWords` - the job transcript with the clip's edited words back in their places
 - `wordsInSegments` / `wordsInWindow` - the words the clip says, and the words a given view can draw
 

@@ -10,7 +10,10 @@ import ClipTimeline from "./ClipTimeline";
 import { trimClip, splitClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
 import {
   addSegmentAt,
+  endCrossed,
+  endParkedAt,
   moveSegment,
+  nextPreviewStart,
   removeSegment,
   segmentsOf,
   sourceToClipTime,
@@ -358,31 +361,21 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // Preview plays the clip rather than the source: it steps from one segment
   // to the next in the order they are arranged, so the gaps between them are
   // never heard and a clip that opens on a later moment plays that way. The
-  // segment being previewed is a ref rather than state because the timeupdate
-  // handler reads it many times a second and must not go stale between frames.
+  // segment being previewed is a ref rather than state because the playback
+  // loop reads it many times a second and must not go stale between frames.
   const [isPreviewing, setIsPreviewing] = useState(false);
   const previewIndex = useRef(0);
 
-  // Video event handlers
+  // The end the video stopped at, for the note under it. Set when playback
+  // stops at one and cleared the moment it starts again, because the note is
+  // about a video sitting on a boundary.
+  const [stoppedAt, setStoppedAt] = useState(null);
+
   const handleTimeUpdate = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
     setCurrentTime(video.currentTime);
-
-    if (!isPreviewing) return;
-    const playing = segments[previewIndex.current];
-    if (!playing) return;
-    if (video.currentTime < playing.end) return;
-
-    const next = segments[previewIndex.current + 1];
-    if (next) {
-      previewIndex.current += 1;
-      video.currentTime = next.start;
-    } else {
-      video.pause();
-      setIsPreviewing(false);
-    }
-  }, [isPreviewing, segments]);
+  }, []);
 
   // Open on the clip's first moment rather than on the context window, and
   // record the video's length, which the segment strip spans.
@@ -396,6 +389,93 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     video.addEventListener("loadedmetadata", onLoaded);
     return () => video.removeEventListener("loadedmetadata", onLoaded);
   }, [openingMoment]);
+
+  // Playback stops when it reaches the end of a segment.
+  //
+  // The player holds the whole source video, so left alone it runs straight
+  // through the clip's end and on into footage the clip does not contain, with
+  // nothing on screen to mark the moment. Somebody setting the end point cannot
+  // then tell whether the last word finishes inside the clip or just after it,
+  // which is the one thing they are listening for. Pressing play again carries
+  // on past the end, so what comes next is still there to hear.
+  //
+  // Checked once per animation frame rather than on the video's own timeupdate
+  // event, which fires about four times a second. A quarter of a second of
+  // audio from outside the clip is a syllable, and it is the syllable being
+  // judged.
+  //
+  // Which end to play straight through is decided from where the playhead is
+  // each time playback starts, not remembered from the last stop. Sitting on an
+  // end means "you have already seen this one", whoever put the playhead there
+  // and whatever the segments have been edited into since.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    let frame = 0;
+    let lastTime = video.currentTime;
+    let playingOn = null;
+
+    const check = () => {
+      frame = requestAnimationFrame(check);
+      const previous = lastTime;
+      lastTime = video.currentTime;
+
+      const end = endCrossed(segments, previous, lastTime, playingOn);
+      if (end === null) return;
+
+      const cutTo = isPreviewing
+        ? nextPreviewStart(segments, previewIndex.current, end)
+        : null;
+      if (cutTo !== null) {
+        previewIndex.current += 1;
+        video.currentTime = cutTo;
+        lastTime = cutTo;
+        return;
+      }
+      if (isPreviewing) setIsPreviewing(false);
+
+      video.pause();
+      // Snap to the end exactly, so the frame left on screen is the clip's last
+      // frame rather than one a few milliseconds past it.
+      video.currentTime = end;
+      lastTime = end;
+      setStoppedAt(end);
+    };
+
+    // Wherever the playhead has just landed, that is what "already seen" means
+    // from here. Landing on an end plays through it, landing anywhere else
+    // arms it - which covers resuming from a stop, the editor's own snap, and
+    // the user dragging the scrubber, without having to tell them apart.
+    const resync = () => {
+      lastTime = video.currentTime;
+      playingOn = endParkedAt(segments, lastTime);
+    };
+
+    const onPlay = () => {
+      setStoppedAt(null);
+      resync();
+      // Never two loops at once: the effect starts one itself when it takes
+      // over a video that is already playing, and the handle is what cleanup
+      // has to cancel by.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(check);
+    };
+    const onStop = () => cancelAnimationFrame(frame);
+
+    if (!video.paused) onPlay();
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onStop);
+    video.addEventListener("ended", onStop);
+    video.addEventListener("seeked", resync);
+    return () => {
+      cancelAnimationFrame(frame);
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("pause", onStop);
+      video.removeEventListener("ended", onStop);
+      video.removeEventListener("seeked", resync);
+    };
+  }, [segments, isPreviewing]);
 
   const handleSeek = useCallback(
     (absoluteTime) => {
@@ -630,6 +710,13 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const trimmedDuration = trimEnd - trimStart;
   const clipTotal = totalDuration(segments);
 
+  // Which segment the video stopped at the end of, worked out from the segments
+  // as they stand rather than stored alongside the end. Dragging that end
+  // somewhere else then takes the note away with it, instead of leaving a
+  // sentence about a boundary that has moved.
+  const stoppedAtSegment =
+    stoppedAt === null ? -1 : segments.findIndex((s) => s.end === stoppedAt);
+
   return (
     <div className="bg-white border border-gray-200 rounded-lg p-4 mt-2">
       <div className="flex gap-4">
@@ -678,11 +765,20 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
             )}
           </div>
 
-          {/* Caption preview toggle */}
-          <div className="flex items-center justify-end mb-3">
+          {/* Why the video stopped, and the caption preview toggle */}
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div className="text-xs text-gray-600 min-w-0">
+              {stoppedAtSegment >= 0 && (
+                <>
+                  ⏸ Stopped at the end of{" "}
+                  {segments.length > 1 ? `segment ${stoppedAtSegment + 1}` : "the clip"} -
+                  press play to keep watching.
+                </>
+              )}
+            </div>
             <button
               onClick={() => setShowCaptions((v) => !v)}
-              className={`text-xs px-3 py-1 rounded-full transition-colors ${
+              className={`shrink-0 text-xs px-3 py-1 rounded-full transition-colors ${
                 showCaptions ? "bg-blue-600 text-white" : "bg-gray-200 text-gray-700 hover:bg-gray-300"
               }`}
               title="Toggle live caption preview on the video"

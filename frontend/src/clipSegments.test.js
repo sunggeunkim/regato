@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   addSegmentAt,
   clipToSourceTime,
+  endCrossed,
+  endParkedAt,
   hull,
   isOutOfOrder,
   moveSegment,
+  nextPreviewStart,
   removeSegment,
   segmentsOf,
   sourceToClipTime,
@@ -393,6 +396,122 @@ describe("the words a clip actually says", () => {
       "second",
       "first",
     ]);
+  });
+});
+
+describe("reaching the end of a segment while playing", () => {
+  it("reports the end playback ran past between two moments", () => {
+    expect(endCrossed(THREE, 19.9, 20.1)).toBe(20);
+  });
+
+  it("looks past the end playback is already parked on", () => {
+    // Stopping snaps to the end exactly, but a video seeks to whole frames, so
+    // it can settle a hair short of it. Without this the video would stop again
+    // the instant it was played, and the user could never get past the end.
+    expect(endCrossed(THREE, 19.999, 20.2, 20)).toBeNull();
+  });
+
+  it("still reports the other ends while parked on one", () => {
+    expect(endCrossed(THREE, 64.99, 65.01, 20)).toBe(65);
+  });
+
+  it("takes the earliest end when a stutter spans two", () => {
+    // A dropped frame can hand over an interval wide enough to hold two ends.
+    // Stopping at the later one would play the whole of a segment the user
+    // never asked to hear.
+    const close = [
+      { start: 0, end: 10 },
+      { start: 10.2, end: 10.5 },
+    ];
+    expect(endCrossed(close, 9.9, 10.6)).toBe(10);
+  });
+
+  it("takes the earliest in source time, not in playback order", () => {
+    const arranged = [
+      { start: 20, end: 20.5 },
+      { start: 10, end: 19.9 },
+    ];
+    expect(endCrossed(arranged, 19.85, 20.55)).toBe(19.9);
+  });
+
+  it("does not report an end playback has already left behind", () => {
+    expect(endCrossed(THREE, 20, 21)).toBeNull();
+  });
+
+  it("reports nothing while playing inside a segment", () => {
+    expect(endCrossed(THREE, 12, 13)).toBeNull();
+  });
+
+  it("reports nothing for a clip with no segments", () => {
+    expect(endCrossed([], 0, 1000)).toBeNull();
+  });
+
+  it("says which end the playhead is sitting on", () => {
+    expect(endParkedAt(THREE, 20)).toBe(20);
+  });
+
+  it("counts the frame the video settled on as sitting on the end", () => {
+    // Seeking to an end lands on a whole frame, which can be a fraction short
+    // of the moment asked for. That frame is still the end as far as anyone
+    // watching is concerned.
+    expect(endParkedAt(THREE, 19.96)).toBe(20);
+    expect(endParkedAt(THREE, 20.04)).toBe(20);
+  });
+
+  it("says nothing for a playhead parked short of an end", () => {
+    // Scrubbing back to just before the end and playing has to stop there
+    // again, so "near enough" stays down at the width of a frame.
+    expect(endParkedAt(THREE, 19.5)).toBeNull();
+    expect(endParkedAt(THREE, 12)).toBeNull();
+    expect(endParkedAt(THREE, 35)).toBeNull();
+  });
+
+  it("takes the nearer end when the playhead sits between two close ones", () => {
+    const close = [
+      { start: 0, end: 10 },
+      { start: 10.05, end: 10.12 },
+    ];
+    // Both ends are within a frame of 10.07; the nearer one is 10.12.
+    expect(endParkedAt(close, 10.07)).toBe(10.12);
+  });
+
+  it("reports nothing for a jump, which played none of what it spanned", () => {
+    // Clicking a word further along the video moves the playhead over an end
+    // without playing a moment of it. Calling that reaching the end would haul
+    // the playhead back to a boundary the user deliberately left.
+    expect(endCrossed(THREE, 12, 55)).toBeNull();
+  });
+});
+
+describe("stepping a preview from one segment to the next", () => {
+  it("cuts to the next segment in the arranged order", () => {
+    expect(nextPreviewStart(THREE, 0, 20)).toBe(50);
+  });
+
+  it("stops rather than cutting when the end reached is not the one being played", () => {
+    // A user who scrubs backwards mid-preview lands in an earlier part of the
+    // video and plays out of a segment the preview was not up to. Cutting to
+    // "the next one" from there jumps somewhere they did not ask to go, so the
+    // end behaves like any other end and stops.
+    // Playing the middle segment, which ends at 65, but playback ran out of
+    // the first one instead. There is a next segment, and it is still wrong.
+    expect(nextPreviewStart(THREE, 1, 20)).toBeNull();
+  });
+
+  it("stops at the last segment, which is the end of the clip", () => {
+    expect(nextPreviewStart(THREE, 2, 110)).toBeNull();
+  });
+
+  it("follows the arranged order rather than source time", () => {
+    const arranged = [
+      { start: 100, end: 110 },
+      { start: 10, end: 20 },
+    ];
+    expect(nextPreviewStart(arranged, 0, 110)).toBe(10);
+  });
+
+  it("stops when the segment being played has been removed underneath it", () => {
+    expect(nextPreviewStart(THREE, 7, 20)).toBeNull();
   });
 });
 
