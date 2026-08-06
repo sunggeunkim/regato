@@ -200,3 +200,54 @@ async def test_batch_download_invalid_clip_indices(user_client, db):
 
     res = await user_client.get("/api/jobs/batch-job-6/download?clip_indices=abc")
     assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_an_export_whose_file_is_gone_is_skipped_without_spoiling_the_archive(
+    user_client, db
+):
+    """The edge case streaming introduces, rather than one it inherits.
+
+    An export row can name a file the store no longer holds - a half-finished
+    render, a file swept by hand. The route skips it, which it always did. What
+    changed is *when*: the archive is now written as the client receives it, so
+    a skip that got as far as opening an entry would leave a header with no
+    body behind it and the whole download would be a corrupt zip rather than a
+    short one.
+
+    So the test is not that the file is absent from the listing. It is that
+    what comes back still opens, and still carries every export that is really
+    there.
+    """
+    await _create_job_with_clips(db, job_id="batch-job-missing")
+    clips_dir = settings.data_dir / "jobs" / "batch-job-missing" / "clips"
+    gone = clips_dir / "clip_000_instagram.mp4"
+    survivors = sorted(p.name for p in clips_dir.iterdir() if p.name != gone.name)
+    gone.unlink()
+
+    res = await user_client.get("/api/jobs/batch-job-missing/download")
+
+    assert res.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
+        assert archive.testzip() is None, "the archive is corrupt, not merely short"
+        assert len(archive.namelist()) == len(survivors)
+        for entry in archive.infolist():
+            assert archive.read(entry.filename) == b"fake-mp4-data"
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_exports_have_all_vanished_still_answers_a_valid_zip(db, user_client):
+    """The whole of the above, which is a different path: nothing is ever
+    yielded, so the archive is only its own central directory. A generator that
+    produced no entries used to be impossible to get wrong; streaming makes it
+    the case where the closing bytes are all there is."""
+    await _create_job_with_clips(db, job_id="batch-job-all-gone")
+    clips_dir = settings.data_dir / "jobs" / "batch-job-all-gone" / "clips"
+    for path in list(clips_dir.iterdir()):
+        path.unlink()
+
+    res = await user_client.get("/api/jobs/batch-job-all-gone/download")
+
+    assert res.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
+        assert archive.namelist() == []
