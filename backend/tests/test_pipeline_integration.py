@@ -316,6 +316,19 @@ async def test_run_pipeline_runs_end_to_end_with_fake_services(
     # would couple the test to stage internals).
     assert any(e["event"] == "progress" for e in events)
 
+    # The reported percentage never goes backwards. A renderer step missing
+    # from the pipeline's percent map falls back to the clip's base percentage,
+    # which reads as the bar snapping backwards for the length of that step —
+    # the preview encode did exactly that when it arrived without an entry.
+    percents = [
+        e["data"]["percent"]
+        for e in events
+        if e["event"] == "progress" and "percent" in e["data"]
+    ]
+    assert percents == sorted(percents), (
+        f"progress went backwards: {percents}"
+    )
+
 
 async def _seed_music_track(db, user) -> tuple[str, str]:
     """A project with one audio track, its file sitting where the renderer

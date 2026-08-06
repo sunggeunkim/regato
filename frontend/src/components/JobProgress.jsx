@@ -56,10 +56,14 @@ export default function JobProgress({ progress, stepTimes = {}, jobStartTime = n
 
   // The pipeline reports sub-steps the bar has no bead for ("mixing",
   // "overlays", "preview"...). Holding the last bead reached keeps the bar from
-  // greying out and snapping back while one of those runs.
+  // greying out and snapping back while one of those runs. The ref is written
+  // after commit rather than during render, so a render React abandons cannot
+  // leave a bead behind that no committed render ever showed.
   const lastStepIdx = useRef(-1);
   const currentIdx = resolveStepIndex(currentStep, lastStepIdx.current);
-  lastStepIdx.current = currentIdx;
+  useEffect(() => {
+    lastStepIdx.current = currentIdx;
+  }, [currentIdx]);
 
   const [estimatedPercent, setEstimatedPercent] = useState(0);
 

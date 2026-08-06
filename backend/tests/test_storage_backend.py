@@ -329,6 +329,55 @@ async def test_s3_backend_stream_names_the_type_for_untyped_objects(s3_backend):
     assert response.media_type == "video/mp4"
 
 
+def test_content_type_for_refuses_types_a_browser_executes(tmp_path):
+    """The keys for project overlays, watermarks and audio embed a user-chosen
+    filename, and these objects are served on the app's own origin. A type a
+    browser executes script from (text/html, image/svg+xml) would turn an
+    upload named x.html into a page running in another user's session, so only
+    passive media is ever named - anything else is the anonymous default,
+    which a browser downloads rather than renders."""
+    from app.services.storage import content_type_for
+
+    assert content_type_for("jobs/abc/clips/c1_preview.mp4") == "video/mp4"
+    assert content_type_for("projects/p1/audio/uuid_song.mp3") == "audio/mpeg"
+    assert content_type_for("projects/p1/watermarks/uuid_logo.png") == "image/png"
+    assert content_type_for("projects/p1/overlays/uuid_x.html") == "binary/octet-stream"
+    assert content_type_for("projects/p1/overlays/uuid_x.svg") == "binary/octet-stream"
+    assert content_type_for("projects/p1/overlays/uuid_x.js") == "binary/octet-stream"
+
+
+def test_s3_backend_upload_never_records_an_active_type(s3_backend, tmp_path):
+    backend, _seed, _read, _exists = s3_backend
+    src = tmp_path / "x.html"
+    src.write_bytes(b"<script>alert(1)</script>")
+
+    backend.upload(src, "projects/p1/overlays/uuid_x.html")
+
+    head = boto3.client("s3", region_name="us-east-1").head_object(
+        Bucket=TEST_BUCKET, Key="projects/p1/overlays/uuid_x.html"
+    )
+    assert head["ContentType"] == "binary/octet-stream"
+
+
+@pytest.mark.asyncio
+async def test_s3_backend_stream_never_serves_an_active_stored_type(s3_backend):
+    """Even an object that reached the bucket already labelled text/html - by
+    an older upload path, or any tool writing to the bucket directly - must
+    not be served inline under that label."""
+    backend, _seed, _read, _exists = s3_backend
+    boto3.client("s3", region_name="us-east-1").put_object(
+        Bucket=TEST_BUCKET,
+        Key="projects/p1/overlays/uuid_x.html",
+        Body=b"<script>alert(1)</script>",
+        ContentType="text/html",
+    )
+
+    response = backend.stream("projects/p1/overlays/uuid_x.html")
+
+    assert response is not None
+    assert response.media_type == "binary/octet-stream"
+
+
 def test_s3_backend_stream_swallows_unexpected_errors(s3_backend, monkeypatch):
     """On any S3 client error other than NoSuchKey/InvalidRange, stream()
     returns None so routes degrade gracefully rather than 500."""
@@ -487,6 +536,7 @@ def test_remote_backend_stream_emits_shared_response_shape(remote_backend, tmp_p
     assert response is not None
     assert response.headers.get("accept-ranges") == "bytes"
     assert "max-age" in response.headers.get("cache-control", "")
+    assert response.headers.get("x-content-type-options") == "nosniff"
 
 
 def test_remote_backend_stream_206_emits_content_range_header(remote_backend, tmp_path):
