@@ -14,6 +14,7 @@ import {
   sourceToClipTime,
   spliceEditedWords,
   splitRefusalReason,
+  stoppedSegment,
   totalDuration,
   validationError,
   wordsInSegments,
@@ -480,6 +481,37 @@ describe("reaching the end of a segment while playing", () => {
     // without playing a moment of it. Calling that reaching the end would haul
     // the playhead back to a boundary the user deliberately left.
     expect(endCrossed(THREE, 12, 55)).toBeNull();
+  });
+});
+
+describe("whether the video is still stopped where it says it is", () => {
+  it("names the segment whose end the playhead is resting on", () => {
+    expect(stoppedSegment(THREE, 65, 65)).toBe(1);
+  });
+
+  it("says nothing once the playhead has been moved away", () => {
+    // Clicking a word or dragging the scrubber leaves the boundary behind, and
+    // a note still claiming the video is stopped there is simply wrong.
+    expect(stoppedSegment(THREE, 65, 12)).toBe(-1);
+  });
+
+  it("says nothing when the video has not stopped at an end at all", () => {
+    expect(stoppedSegment(THREE, null, 65)).toBe(-1);
+  });
+
+  it("says nothing once that boundary has been dragged somewhere else", () => {
+    // The note names a segment, so it has to answer to the segments as they
+    // stand. Moving the end it was talking about takes the note with it.
+    const moved = [
+      { start: 10, end: 20 },
+      { start: 50, end: 70 },
+      { start: 100, end: 110 },
+    ];
+    expect(stoppedSegment(moved, 65, 65)).toBe(-1);
+  });
+
+  it("counts the frame the video settled on as still being on the end", () => {
+    expect(stoppedSegment(THREE, 65, 64.97)).toBe(1);
   });
 });
 

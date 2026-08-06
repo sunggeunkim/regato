@@ -344,6 +344,24 @@ export function nextPreviewStart(segments, playingIndex, end) {
   return segments[playingIndex + 1]?.start ?? null;
 }
 
+/**
+ * The segment whose end the video is stopped at, or -1 when the note about
+ * having stopped there no longer describes anything true.
+ *
+ * Two things can make it untrue, and both are ordinary editing. The playhead
+ * moves - clicking a word, dragging the scrubber, jumping to the start - and
+ * the video is no longer at that boundary. Or the boundary itself moves, and
+ * the note is left naming a segment that ends somewhere else now.
+ *
+ * So it is asked of the playhead and the segments as they stand, rather than
+ * remembered from the moment playback stopped. `stoppedEnd` is null when
+ * playback has not stopped at an end at all, which is every ordinary pause.
+ */
+export function stoppedSegment(segments, stoppedEnd, time) {
+  if (endParkedAt(segments, time) !== stoppedEnd) return -1;
+  return segments.findIndex((s) => s.end === stoppedEnd);
+}
+
 /** True when the segments are not in ascending source order. */
 export function isOutOfOrder(segments) {
   return segments.some((s, i) => i > 0 && s.start < segments[i - 1].start);

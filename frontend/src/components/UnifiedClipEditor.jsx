@@ -19,6 +19,7 @@ import {
   sourceToClipTime,
   spliceEditedWords,
   splitRefusalReason,
+  stoppedSegment,
   totalDuration,
   updateSegment,
   validationError,
@@ -430,6 +431,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       if (cutTo !== null) {
         previewIndex.current += 1;
         video.currentTime = cutTo;
+        setCurrentTime(cutTo);
         lastTime = cutTo;
         return;
       }
@@ -437,8 +439,11 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
       video.pause();
       // Snap to the end exactly, so the frame left on screen is the clip's last
-      // frame rather than one a few milliseconds past it.
+      // frame rather than one a few milliseconds past it. The playhead is
+      // published here rather than left to the next timeupdate, because the
+      // note about having stopped is worked out from it.
       video.currentTime = end;
+      setCurrentTime(end);
       lastTime = end;
       setStoppedAt(end);
     };
@@ -710,12 +715,10 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   const trimmedDuration = trimEnd - trimStart;
   const clipTotal = totalDuration(segments);
 
-  // Which segment the video stopped at the end of, worked out from the segments
-  // as they stand rather than stored alongside the end. Dragging that end
-  // somewhere else then takes the note away with it, instead of leaving a
-  // sentence about a boundary that has moved.
-  const stoppedAtSegment =
-    stoppedAt === null ? -1 : segments.findIndex((s) => s.end === stoppedAt);
+  // Which segment the video stopped at the end of. Asked of where the playhead
+  // is now, so seeking away from the boundary or dragging it elsewhere takes
+  // the note with it rather than leaving a sentence that is no longer true.
+  const stoppedAtSegment = stoppedSegment(segments, stoppedAt, currentTime);
 
   return (
     <div className="bg-white border border-gray-200 rounded-lg p-4 mt-2">

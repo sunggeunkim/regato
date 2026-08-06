@@ -32,7 +32,9 @@ The player holds the whole source video, so left alone it runs straight through 
 Somebody setting the end point cannot then tell whether the last word finishes inside the clip or just after it, which is the one thing they are listening for.
 So playback pauses on reaching the end of any of the clip's ranges, and snaps to that moment exactly, leaving the clip's real last frame on screen.
 Pressing play again carries on past it, because what comes next is often what decides where the end belongs.
-A note under the video says which range it stopped at; it is derived from the ranges as they stand, so dragging that end elsewhere takes the note with it.
+A note under the video says which range it stopped at.
+It is worked out from where the playhead is and the ranges as they stand (`stoppedSegment`), not from the fact that playback once stopped, so seeking away from the boundary or dragging it elsewhere takes the note with it.
+Both of those are ordinary editing, and a note still claiming the video is stopped somewhere it is not is simply wrong.
 
 An end the playhead is already sitting on is played straight through, or the video would stop again the instant it was played and there would be no way past the end at all - snapping to an end lands on a whole frame, which can be a fraction short of it.
 That is asked of the position each time playback starts or the playhead lands somewhere new (`endParkedAt`), not remembered from the last stop.
@@ -86,6 +88,7 @@ Pure functions, and the only home for the segment arithmetic:
 - `endCrossed` - the end of a range playback ran past between two moments, so the editor knows when to stop; null for an interval too wide to have been played
 - `endParkedAt` - the end the playhead is sitting on, which is the one to play through rather than stop at again
 - `nextPreviewStart` - where a preview goes on reaching an end, or null when it should stop there
+- `stoppedSegment` - which range the "stopped at the end" note is about, or -1 once it no longer describes anything true
 - `spliceEditedWords` - the job transcript with the clip's edited words back in their places
 - `wordsInSegments` / `wordsInWindow` - the words the clip says, and the words a given view can draw
 
