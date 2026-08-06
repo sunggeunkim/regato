@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import shutil
 from pathlib import Path
 from typing import Protocol
 
@@ -258,6 +260,45 @@ class FakeStorageBackend:
                 "content-length": str(len(body)),
             },
         )
+
+
+async def upload_in_thread(backend: "StorageBackend", local_path: Path, key: str) -> None:
+    """Send a file to the object store without stopping the event loop.
+
+    ``upload``/``download`` are blocking calls: they hold the thread they are on
+    until every byte has moved. Called straight from a coroutine that thread is
+    the event loop, so for the whole transfer the process serves no request,
+    answers no SSE stream, and cannot even emit the pipeline's own progress
+    events - the job looks frozen precisely while it is working hardest. A
+    source video is allowed to be two gigabytes, so this is minutes, not
+    milliseconds.
+
+    The transfer goes to ``asyncio.to_thread``'s pool rather than to
+    ``worker.run_in_thread``. That pool has four slots and belongs to ffmpeg and
+    Whisper; a network transfer sitting in one of them would stall unrelated
+    jobs' encoding for as long as the bytes take, which is the same mistake in
+    a different place.
+    """
+    await asyncio.to_thread(backend.upload, local_path, key)
+
+
+async def download_in_thread(backend: "StorageBackend", key: str, local_path: Path) -> None:
+    """Fetch a file from the object store without stopping the event loop.
+
+    The counterpart to :func:`upload_in_thread`; see there for why.
+    """
+    await asyncio.to_thread(backend.download, key, local_path)
+
+
+async def copy_in_thread(src: Path, dst: Path) -> None:
+    """Duplicate a local file off the event loop.
+
+    Same rule as :func:`upload_in_thread`, for the files that never leave the
+    machine: everything copied here is a video - a rendered clip, or a source
+    that is allowed to be two gigabytes - and ``shutil.copyfile`` blocks until
+    the last byte lands.
+    """
+    await asyncio.to_thread(shutil.copyfile, src, dst)
 
 
 # Singleton for the StorageBackend protocol. Lazy-initialised on first call

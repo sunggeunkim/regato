@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from app import tenant_scope, transcript_repository
 from app.models import Transcript
 from app.services import storage_keys
+from app.services.storage import download_in_thread, upload_in_thread
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ async def fetch(
             if entry is None:
                 return None
 
-            transcript = _read(entry.storage_key, storage=storage, data_dir=data_dir)
+            transcript = await _read(entry.storage_key, storage=storage, data_dir=data_dir)
             if transcript is None:
                 logger.warning(
                     "Stored transcript %s for %s is missing or unreadable; "
@@ -192,7 +193,7 @@ async def store(
         local_path = data_dir / storage_key
         local_path.parent.mkdir(parents=True, exist_ok=True)
         local_path.write_text(transcript.model_dump_json(indent=2))
-        storage.upload(local_path, storage_key)
+        await upload_in_thread(storage, local_path, storage_key)
 
         described = dict(
             storage_key=storage_key,
@@ -271,7 +272,7 @@ async def store(
         )
 
 
-def _read(storage_key: str, *, storage, data_dir: Path) -> Transcript | None:
+async def _read(storage_key: str, *, storage, data_dir: Path) -> Transcript | None:
     """The transcript behind an entry, or ``None`` if it cannot be had.
 
     The canonical bytes are a real file under the data directory, and the
@@ -280,7 +281,7 @@ def _read(storage_key: str, *, storage, data_dir: Path) -> Transcript | None:
     object existed would silently answer "no" forever there.
     """
     local_path = data_dir / storage_key
-    storage.download(storage_key, local_path)
+    await download_in_thread(storage, storage_key, local_path)
     if not local_path.exists():
         return None
     try:

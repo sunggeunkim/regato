@@ -11,7 +11,6 @@ NOT own progress reporting or persistence — callers supply an optional ``on_st
 hook for progress and persist the returned export records themselves.
 """
 
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -19,6 +18,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select
 
 from app.services import storage_keys
+from app.services.storage import copy_in_thread, download_in_thread, upload_in_thread
 
 OnStep = Callable[[str, str], Awaitable[None]]
 
@@ -104,8 +104,10 @@ async def _resolve_audio_track(deps: RenderDeps, track_id: str) -> Path | None:
         track = result.scalar_one_or_none()
         if track:
             local_path = deps.data_dir / "projects" / track.project_id / "audio" / track.filename
-            deps.storage_backend_factory().download(
-                storage_keys.project_audio(track.project_id, track.filename), local_path
+            await download_in_thread(
+                deps.storage_backend_factory(),
+                storage_keys.project_audio(track.project_id, track.filename),
+                local_path,
             )
             return local_path
     return None
@@ -123,8 +125,10 @@ async def _resolve_overlay(
         ov = result.scalar_one_or_none()
         if ov:
             path = deps.data_dir / "projects" / ov.project_id / "overlays" / ov.filename
-            deps.storage_backend_factory().download(
-                storage_keys.project_overlay(ov.project_id, ov.filename), path
+            await download_in_thread(
+                deps.storage_backend_factory(),
+                storage_keys.project_overlay(ov.project_id, ov.filename),
+                path,
             )
             return path, ov.media_type, (ov.duration if ov.media_type == "video" else duration)
     return None, None, duration
@@ -156,8 +160,10 @@ async def export_video(
             args.append(max_export_duration)
         await deps.run_in_thread(*args)
         file_size = export_path.stat().st_size if export_path.exists() else 0
-        deps.storage_backend_factory().upload(
-            export_path, storage_keys.clip_export(job_id, filename)
+        await upload_in_thread(
+            deps.storage_backend_factory(),
+            export_path,
+            storage_keys.clip_export(job_id, filename),
         )
         exports.append(
             {
@@ -262,8 +268,10 @@ async def render_clip(
     if multi_segment:
         await step("merging", "Stitching the clip video...")
         await deps.run_in_thread(deps.merger.merge_clips, cropped_outputs, edit_base, "cut")
-    deps.storage_backend_factory().upload(
-        edit_base, storage_keys.clip_cropped(request.job_id, request.name)
+    await upload_in_thread(
+        deps.storage_backend_factory(),
+        edit_base,
+        storage_keys.clip_cropped(request.job_id, request.name),
     )
 
     # Step B2: the video a viewer actually watches, which always carries the
@@ -294,9 +302,11 @@ async def render_clip(
     # sequence - merging decorated clips would play the intro once per clip.
     body_path = request.clips_dir / f"{request.name}_captioned.mp4"
     if final_video != body_path:
-        shutil.copyfile(final_video, body_path)
-    deps.storage_backend_factory().upload(
-        body_path, storage_keys.clip_captioned(request.job_id, request.name)
+        await copy_in_thread(final_video, body_path)
+    await upload_in_thread(
+        deps.storage_backend_factory(),
+        body_path,
+        storage_keys.clip_captioned(request.job_id, request.name),
     )
 
     # Step C: optional background-music mix
@@ -357,9 +367,11 @@ async def render_clip(
     # preview under its own key; local mode has no upload step, so the local file
     # has to be sitting at that name too or the preview serves nothing at all.
     preview_path = request.clips_dir / f"{request.name}_preview.mp4"
-    shutil.copyfile(final_video, preview_path)
-    deps.storage_backend_factory().upload(
-        preview_path, storage_keys.clip_preview(request.job_id, request.name)
+    await copy_in_thread(final_video, preview_path)
+    await upload_in_thread(
+        deps.storage_backend_factory(),
+        preview_path,
+        storage_keys.clip_preview(request.job_id, request.name),
     )
 
     # Step E: export per platform (shared tail)

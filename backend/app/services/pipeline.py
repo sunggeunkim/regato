@@ -485,13 +485,16 @@ class DownloadStage:
         reporter = ctx.reporter
         from app.job_repository import get_job, update_job
         from app.services import storage_keys
+        from app.services.storage import download_in_thread, upload_in_thread
 
         if not ctx.source.startswith("http"):
             return
 
         # Cache-check: try to fetch an existing source.mp4 from storage
-        ctx.deps.storage_backend_factory().download(
-            storage_keys.job_source(ctx.job_id), ctx.video_path
+        await download_in_thread(
+            ctx.deps.storage_backend_factory(),
+            storage_keys.job_source(ctx.job_id),
+            ctx.video_path,
         )
         if ctx.video_path.exists():
             size = ctx.video_path.stat().st_size
@@ -523,8 +526,10 @@ class DownloadStage:
                     await update_job(db, ctx.job_id, title=title)
                     await db.commit()
 
-        ctx.deps.storage_backend_factory().upload(
-            ctx.video_path, storage_keys.job_source(ctx.job_id)
+        await upload_in_thread(
+            ctx.deps.storage_backend_factory(),
+            ctx.video_path,
+            storage_keys.job_source(ctx.job_id),
         )
         await reporter.progress(
             step="download",
@@ -559,13 +564,16 @@ class TranscribeStage:
     async def run(self, ctx: PipelineContext) -> None:
         reporter = ctx.reporter
         from app.services import storage_keys, transcript_cache
+        from app.services.storage import download_in_thread
 
         storage = ctx.deps.storage_backend_factory()
 
         identity = ctx.transcript_identity
 
         if not ctx.force_transcribe:
-            storage.download(storage_keys.job_transcript(ctx.job_id), ctx.transcript_path)
+            await download_in_thread(
+                storage, storage_keys.job_transcript(ctx.job_id), ctx.transcript_path
+            )
             if ctx.transcript_path.exists():
                 ctx.transcript = Transcript.model_validate_json(
                     ctx.transcript_path.read_text()
@@ -690,10 +698,13 @@ class TranscribeStage:
     async def _save_for_job(ctx: PipelineContext, storage) -> None:
         """Write this job's own copy of the transcript it is going to use."""
         from app.services import storage_keys
+        from app.services.storage import upload_in_thread
 
         ctx.transcript_path.parent.mkdir(parents=True, exist_ok=True)
         ctx.transcript_path.write_text(ctx.transcript.model_dump_json(indent=2))
-        storage.upload(ctx.transcript_path, storage_keys.job_transcript(ctx.job_id))
+        await upload_in_thread(
+            storage, ctx.transcript_path, storage_keys.job_transcript(ctx.job_id)
+        )
 
 
 @dataclass
@@ -729,6 +740,7 @@ class AnalyzeStage:
         from app.job_repository import update_job
         from app.services import storage_keys
         from app.services.scene_detector import detect_scenes, extract_scene_thumbnail
+        from app.services.storage import upload_in_thread
 
         reporter.emit(
             "progress",
@@ -750,8 +762,10 @@ class AnalyzeStage:
                 await ctx.deps.run_in_thread(
                     extract_scene_thumbnail, ctx.video_path, mid, thumb_path
                 )
-                ctx.deps.storage_backend_factory().upload(
-                    thumb_path, storage_keys.job_scene_thumb(ctx.job_id, i)
+                await upload_in_thread(
+                    ctx.deps.storage_backend_factory(),
+                    thumb_path,
+                    storage_keys.job_scene_thumb(ctx.job_id, i),
                 )
             except Exception:
                 pass

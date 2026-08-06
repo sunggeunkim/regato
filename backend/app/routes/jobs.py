@@ -25,7 +25,12 @@ from app.services.pipeline import (
 )
 from app.services.source_cache import SourceDigest, source_key_for_url
 from app.services import storage_keys
-from app.services.storage import get_storage_backend
+from app.services.storage import (
+    copy_in_thread,
+    download_in_thread,
+    get_storage_backend,
+    upload_in_thread,
+)
 
 router = APIRouter()
 
@@ -373,7 +378,7 @@ async def create_job_endpoint(
                 f.write(chunk)
 
         source_key = digest.key()
-        get_storage_backend().upload(video_path, storage_keys.job_source(job_id))
+        await upload_in_thread(get_storage_backend(), video_path, storage_keys.job_source(job_id))
         source = str(video_path)
 
     if not title and source_type == "upload":
@@ -690,18 +695,16 @@ async def retry_job_with_prompt(
         # video at all.
         #
         # A source video can be gigabytes, so the fetch, the copy and the
-        # re-upload all go to the thread pool. Done inline they would hold the
-        # event loop for the whole of each, stalling every other request and
-        # every live progress stream while one retry moved its bytes around.
-        from app.worker import run_in_thread
-
+        # re-upload all go off the event loop. Done inline they would hold it
+        # for the whole of each, stalling every other request and every live
+        # progress stream while one retry moved its bytes around.
         original_path = settings.data_dir / "jobs" / job_id / "source.mp4"
         if not original_path.exists():
             # Only worth a fetch when the local copy is gone. In local mode
             # download is a no-op, so a missing file here means missing for
             # good; in s3 mode this pulls it back.
-            await run_in_thread(
-                get_storage_backend().download,
+            await download_in_thread(
+                get_storage_backend(),
                 storage_keys.job_source(job_id),
                 original_path,
             )
@@ -711,14 +714,12 @@ async def retry_job_with_prompt(
                 detail="Source video no longer available",
             )
         source_path = job_dir / "source.mp4"
-
-        def _carry_source_across():
-            shutil.copyfile(original_path, source_path)
-            get_storage_backend().upload(
-                source_path, storage_keys.job_source(new_job_id)
-            )
-
-        await run_in_thread(_carry_source_across)
+        await copy_in_thread(original_path, source_path)
+        await upload_in_thread(
+            get_storage_backend(),
+            source_path,
+            storage_keys.job_source(new_job_id),
+        )
         source = str(source_path)
 
     # Create new job with copied fields
@@ -890,7 +891,11 @@ async def get_transcript(
         raise HTTPException(status_code=404, detail="Job not found")
 
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
-    get_storage_backend().download(storage_keys.job_transcript(job_id), transcript_path)
+    await download_in_thread(
+        get_storage_backend(),
+        storage_keys.job_transcript(job_id),
+        transcript_path,
+    )
     if not transcript_path.exists():
         raise HTTPException(status_code=404, detail="Transcript not available")
 
@@ -928,7 +933,11 @@ async def update_transcript(
     transcript_data = json.loads(transcript_path.read_text())
     transcript_data["segments"] = segments
     transcript_path.write_text(json.dumps(transcript_data, indent=2))
-    get_storage_backend().upload(transcript_path, storage_keys.job_transcript(job_id))
+    await upload_in_thread(
+        get_storage_backend(),
+        transcript_path,
+        storage_keys.job_transcript(job_id),
+    )
 
     return {"ok": True, "segments": len(segments)}
 
@@ -977,7 +986,7 @@ async def detect_scenes_endpoint(
         raise HTTPException(status_code=400, detail="method must be 'adaptive' or 'content'")
 
     video_path = settings.data_dir / "jobs" / job_id / "source.mp4"
-    get_storage_backend().download(storage_keys.job_source(job_id), video_path)
+    await download_in_thread(get_storage_backend(), storage_keys.job_source(job_id), video_path)
     if not video_path.exists():
         raise HTTPException(status_code=400, detail="Source video not found")
 
@@ -1019,7 +1028,11 @@ async def detect_scenes_endpoint(
             await run_in_thread(
                 extract_scene_thumbnail, video_path, mid_time, thumb_path
             )
-            get_storage_backend().upload(thumb_path, storage_keys.job_scene_thumb(job_id, i))
+            await upload_in_thread(
+                get_storage_backend(),
+                thumb_path,
+                storage_keys.job_scene_thumb(job_id, i),
+            )
         except Exception:
             pass  # Thumbnail generation is best-effort
 
@@ -1083,7 +1096,11 @@ async def translate_job(
     # Save translated transcript
     translated_path = settings.data_dir / "jobs" / job_id / f"transcript_{target_language.lower()}.json"
     translated_path.write_text(translated.model_dump_json(indent=2))
-    get_storage_backend().upload(translated_path, storage_keys.job_translated_transcript(job_id, target_language))
+    await upload_in_thread(
+        get_storage_backend(),
+        translated_path,
+        storage_keys.job_translated_transcript(job_id, target_language),
+    )
 
     return {"language": target_language, "segments": len(translated.segments)}
 
