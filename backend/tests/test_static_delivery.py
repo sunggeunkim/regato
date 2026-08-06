@@ -1,0 +1,231 @@
+"""What the web server in front of this app is allowed to send uncompressed.
+
+Everything the browser gets from this product is text until it reaches a video:
+the app bundle, the stylesheet, and every JSON answer the API gives. Text
+compresses about four to one, and the ``nginx`` image the frontend is built on
+ships its own ``nginx.conf`` with ``gzip`` commented out - so a server that says
+nothing about compression sends every byte at full size, and nothing anywhere
+reports that as a problem.
+
+Measured against ``nginx:alpine`` serving the real ``dist`` and proxying a
+700 KB transcript: the app shell is 452,988 bytes on a first load against
+125,720, and the transcript 700,966 bytes against 115,438.
+
+Two things must stay *out* of it. Video and images are already compressed, so
+compressing them again spends CPU for nothing. ``text/event-stream`` is the
+progress channel: gzip holds bytes back until it has a block worth sending,
+which is precisely what a stream of one small event at a time must not do.
+
+The config lives in the frontend and the media types it has to cover are
+decided by the backend's own responses, so this is checked from the one side
+that can see both - the same argument ``test_frontend_api_paths.py`` makes about
+URLs.
+"""
+
+import inspect
+import re
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+from sse_starlette.sse import EventSourceResponse
+from starlette.responses import JSONResponse
+
+NGINX_CONF = Path(__file__).resolve().parents[2] / "frontend" / "nginx.conf"
+
+#: The block every gzip directive here has to sit in. A `location` does not
+#: inherit from a sibling `location`, so server scope is what makes one
+#: `gzip_types` cover both the static bundle and the proxied API.
+SERVER = ("server",)
+
+#: What sse_starlette actually sends on the progress stream, read from the
+#: library rather than typed here, so a rename upstream is a red test rather
+#: than a guard that quietly stops covering anything.
+SSE_MEDIA_TYPE = inspect.signature(EventSourceResponse.__init__).parameters["media_type"].default
+
+
+class Directive(NamedTuple):
+    """One ``name arg arg;`` statement, and the blocks it sits inside."""
+
+    scope: tuple[str, ...]
+    name: str
+    args: list[str]
+
+
+def _directives(conf: str) -> list[Directive]:
+    """Every directive in an nginx config, with its block path, comments dropped.
+
+    The scope is kept rather than flattened because in nginx it is half the
+    meaning. A `location` block does not inherit a directive from a sibling
+    `location`, so a `gzip_types` that drifted into `location /assets/` would
+    leave the reverse proxy below it - which is where all the JSON is - sending
+    every answer uncompressed. Flattened, that reads exactly like the config
+    that works.
+    """
+    without_comments = re.sub(r"#[^\n]*", "", conf)
+    found: list[Directive] = []
+    scope: list[str] = []
+
+    # A brace ends a statement just as a semicolon does, so `server {` is a
+    # block header rather than the first word of the directive under it.
+    for statement, terminator in re.findall(r"([^;{}]*)([;{}])", without_comments):
+        parts = statement.split()
+        if terminator == "{":
+            scope.append(" ".join(parts))
+        elif terminator == "}":
+            assert scope, "a closing brace with no block open in nginx.conf"
+            scope.pop()
+        elif parts:
+            found.append(Directive(tuple(scope), parts[0], parts[1:]))
+    assert not scope, f"unclosed block in nginx.conf: {scope}"
+    return found
+
+
+@pytest.fixture(scope="module")
+def directives() -> list[Directive]:
+    return _directives(NGINX_CONF.read_text())
+
+
+@pytest.fixture(scope="module")
+def gzip_types(directives) -> set[str]:
+    """What the *server* compresses, so a `gzip_types` shut inside one
+    `location` cannot stand in for the whole server's answer."""
+    return {
+        arg
+        for d in directives
+        if d.name == "gzip_types" and d.scope == SERVER
+        for arg in d.args
+    }
+
+
+def _values(directives, name: str, scope: tuple[str, ...] = SERVER) -> list[str]:
+    return [d.args[0] for d in directives if d.name == name and d.args and d.scope == scope]
+
+
+def test_the_parser_reads_this_file(directives):
+    """The scan is not vacuous: it finds the directives that were always here."""
+    assert Directive(SERVER, "listen", ["80"]) in directives
+    assert "proxy_pass" in {d.name for d in directives}
+
+
+def test_no_location_overrides_a_gzip_directive(directives):
+    """Selecting the server's directives is only half the guard.
+
+    Reading `gzip_types` at server scope proves the server compresses. It does
+    not prove the reverse proxy does, because a `location /api/` that set its
+    own `gzip_types` - or `gzip off` - would override the server's for every
+    request that matched it, and the assertions below would go on passing on
+    the strength of a value nothing uses.
+
+    So no gzip directive may sit anywhere but at server scope, and a new one is
+    covered without this test being touched.
+    """
+    misplaced = [
+        (d.scope, d.name, d.args)
+        for d in directives
+        if d.name.startswith("gzip") and d.scope != SERVER
+    ]
+
+    assert misplaced == []
+
+
+def test_the_parser_records_which_block_a_directive_sits_in(directives):
+    """The scope is read, not assumed. `proxy_pass` is inside the API location
+    and `gzip` is not, and the parser has to be able to tell them apart before
+    any assertion below it means anything."""
+    scopes = {d.name: d.scope for d in directives}
+
+    assert scopes["gzip"] == SERVER
+    assert scopes["proxy_pass"] == ("server", "location /api/")
+
+
+def test_a_directive_shut_inside_one_location_is_not_the_servers():
+    """The failure this guards against, spelled out.
+
+    nginx does not hand a directive from one `location` to its siblings. A
+    `gzip_types` that drifted into the static block would leave every proxied
+    JSON answer uncompressed, and a parser that flattened the blocks away would
+    read that config as identical to the working one.
+    """
+    drifted = _directives(
+        """
+        server {
+            gzip on;
+            location /assets/ { gzip_types application/json; }
+            location /api/ { proxy_pass http://backend:8000; }
+        }
+        """
+    )
+
+    assert Directive(SERVER, "gzip", ["on"]) in drifted
+    # Present in the file, absent from the server's answer, which is the point.
+    assert "gzip_types" in {d.name for d in drifted}
+    assert _values(drifted, "gzip_types") == []
+    # And the sibling test above would catch it rather than shrugging.
+    assert [d for d in drifted if d.name.startswith("gzip") and d.scope != SERVER] != []
+
+
+def test_the_parser_follows_a_block_inside_a_block():
+    """Scope is a path rather than a flag, so nesting has to survive it."""
+    nested = _directives("http { server { location /a/ { gzip on; } gzip off; } }")
+
+    assert [(d.scope, d.name, d.args) for d in nested] == [
+        (("http", "server", "location /a/"), "gzip", ["on"]),
+        (("http", "server"), "gzip", ["off"]),
+    ]
+
+
+def test_compression_is_switched_on(directives):
+    """Without this the nginx image's own commented-out default stands."""
+    assert _values(directives, "gzip") == ["on"]
+
+
+def test_the_proxied_api_is_compressed_too(directives):
+    """The JSON is behind the reverse proxy, and nginx leaves a proxied
+    response alone unless told otherwise - which is where most of the bytes
+    are."""
+    permitted = _values(directives, "gzip_proxied")
+    # Pinned to the value rather than to its presence: `gzip_proxied off` is
+    # valid nginx and is nginx's own default, so a test that only asked whether
+    # the directive was there would keep passing while every proxied answer
+    # went out uncompressed - exactly the regression it is named for. The
+    # conditional values (`expired`, `no-cache`, `auth`, ...) are no good here
+    # either: they turn compression on only for responses carrying particular
+    # upstream headers, and a job transcript carries none of them.
+    assert permitted == ["any"]
+
+
+def test_a_cache_in_front_is_told_the_encoding_varies(directives):
+    assert _values(directives, "gzip_vary") == ["on"]
+
+
+def test_the_app_bundle_and_stylesheet_are_compressed(gzip_types):
+    """452,988 bytes of app shell against 125,720."""
+    assert "text/css" in gzip_types
+    assert {"application/javascript", "text/javascript"} <= gzip_types
+
+
+def test_the_api_json_is_compressed(gzip_types):
+    """Every answer FastAPI gives, including the 700 KB transcript."""
+    assert JSONResponse.media_type == "application/json"
+    assert JSONResponse.media_type in gzip_types
+
+
+def test_the_progress_stream_is_not_compressed(gzip_types):
+    """gzip buffers, and an SSE event that arrives in a batch is not progress."""
+    assert SSE_MEDIA_TYPE == "text/event-stream"
+    assert SSE_MEDIA_TYPE not in gzip_types
+
+
+def test_already_compressed_media_is_not_compressed_again(gzip_types):
+    """A clip, a poster and a scene thumbnail are the bulk of what this server
+    moves, and gzip cannot make any of them smaller."""
+    for media_type in ("video/mp4", "image/jpeg", "image/png", "application/zip"):
+        assert media_type not in gzip_types
+    assert not any(t.startswith(("video/", "audio/")) for t in gzip_types)
+
+
+def test_tiny_answers_are_left_alone(directives):
+    """A few hundred bytes cost more to compress than the header saves."""
+    minimum = _values(directives, "gzip_min_length")
+    assert minimum and int(minimum[0]) >= 256
