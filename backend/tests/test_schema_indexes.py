@@ -20,11 +20,25 @@ Measured on PostgreSQL 16 with 2,000 jobs / 20,000 clips / 80,000 exports: a
 """
 
 import pytest
-from sqlalchemy import PrimaryKeyConstraint, UniqueConstraint, text
+from sqlalchemy import (
+    Column,
+    ForeignKey,
+    Integer,
+    MetaData,
+    PrimaryKeyConstraint,
+    Table,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.database import Base
-from app.db_models import ClipExportRecord, ClipRecord, JobRecord  # noqa: F401  (registers the tables)
+from app.db_models import (  # noqa: F401  (registers the tables)
+    ClipExportRecord,
+    ClipRecord,
+    JobRecord,
+    index_foreign_keys,
+)
 from app.main import create_missing_indexes
 
 
@@ -174,3 +188,53 @@ async def test_the_planner_sorts_a_job_list_page_with_the_index(db):
 async def _explain(db, sql: str) -> list[str]:
     result = await db.execute(text(f"EXPLAIN QUERY PLAN {sql}"))
     return [row[-1] for row in result.all()]
+
+
+def test_the_rule_covers_a_table_it_has_never_seen():
+    """The reason this is a rule and not a column-by-column edit.
+
+    Every other test here asks about the schema as it stands today, and all of
+    them would pass just the same if the rule were replaced by `index=True`
+    written out by hand on the columns that happen to exist. What that would
+    lose is the only thing the rule is for: the next table someone adds arrives
+    with the same hole, and no reviewer thinks to ask about an index nobody can
+    see the absence of.
+
+    So this asks the rule directly, on a table it has never seen.
+    """
+    metadata = MetaData()
+    Table("parents", metadata, Column("id", Integer, primary_key=True))
+    Table(
+        "children",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("parent_id", Integer, ForeignKey("parents.id")),
+    )
+
+    index_foreign_keys(metadata)
+
+    children = metadata.tables["children"]
+    assert "parent_id" in _leading_columns(children)
+
+
+def test_the_rule_leaves_a_foreign_key_that_already_leads_alone():
+    """The other half, and the reason it cannot simply index every foreign key.
+
+    A second index over a column that already leads one buys no lookup and
+    costs every write. `job_tags.job_id` leads its primary key and
+    `tenant_memberships.tenant_id` leads its unique constraint, so both are
+    already answerable and neither should gain an index of its own.
+    """
+    metadata = MetaData()
+    Table("parents", metadata, Column("id", Integer, primary_key=True))
+    links = Table(
+        "links",
+        metadata,
+        Column("parent_id", Integer, ForeignKey("parents.id"), primary_key=True),
+        Column("tag_id", Integer, primary_key=True),
+    )
+
+    created = index_foreign_keys(metadata)
+
+    assert [i.name for i in created if i.table is links] == []
+    assert "parent_id" in _leading_columns(links)
