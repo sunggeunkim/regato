@@ -62,26 +62,41 @@ class _SlowStorage:
 
 
 class _FakeFfmpeg:
-    """extractor / cropper / captioner / merger / exporter stand-in."""
+    """extractor / cropper / captioner / merger / exporter stand-in.
+
+    Every stage demands its input video the way ffmpeg does: a real encode of a
+    file that is not there fails, so a stub that writes its output regardless
+    would pass a render whose stages were handed nothing.
+    """
 
     def _touch(self, path: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"video")
         return path
 
+    def _require(self, path) -> Path:
+        assert Path(path).exists(), f"stage input is missing: {path}"
+        return Path(path)
+
     def extract_clip(self, source, start, end, output):
+        self._require(source)
         return self._touch(output)
 
     def crop_to_vertical(self, input_path, output_path):
+        self._require(input_path)
         return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
+        self._require(video_path)
         return self._touch(output_path)
 
     def merge_clips(self, paths, output, transition="cut"):
+        for path in paths:
+            self._require(path)
         return self._touch(output)
 
     def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        self._require(input_path)
         return self._touch(output_path)
 
 
@@ -102,11 +117,13 @@ def _deps(storage):
 
 
 def _request(tmp_path, **overrides):
+    source_video = tmp_path / "source.mp4"
+    source_video.write_bytes(b"video")
     base = dict(
         job_id="job1",
         name="clip_001",
         clips_dir=tmp_path,
-        source_video=tmp_path / "source.mp4",
+        source_video=source_video,
         segments=[(0.0, 5.0)],
         platforms=["instagram", "tiktok"],
         transcript=SimpleNamespace(get_words_in_range=lambda s, e: []),
@@ -310,7 +327,29 @@ async def test_reading_and_writing_a_transcript_stays_off_the_loop(
     assert all(name != loop_thread for _, name in recording_backend.threads)
 
 
-def test_nothing_calls_the_blocking_transfer_directly():
+BLOCKING_TRANSFERS = ("upload", "download")
+
+
+def _blocking_transfer_offenders(tree: ast.AST, label: str) -> list[str]:
+    """Every mention of a blocking transfer method in one parsed module.
+
+    It matches the *name* wherever it appears, rather than only in the function
+    position of a call. Handing the method somewhere else to be called later
+    blocks exactly the same thread when it finally runs, and that shape is not
+    hypothetical - it is what the route layer looked like before this change:
+    ``run_in_thread(get_storage_backend().download, key, path)``. There the
+    outer call's own function is a plain name, so a check that only reads
+    ``Call.func`` walks straight past the ``.download`` sitting in its
+    arguments.
+    """
+    return [
+        f"{label}:{node.lineno} {ast.unparse(node)}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr in BLOCKING_TRANSFERS
+    ]
+
+
+def test_nothing_names_the_blocking_transfer_directly():
     """The seam only helps if everything goes through it.
 
     `upload`/`download` on a backend block the calling thread outright, so a
@@ -324,16 +363,49 @@ def test_nothing_calls_the_blocking_transfer_directly():
     for path in sorted(app_dir.rglob("*.py")):
         if path.name == "storage.py":
             continue
-        tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            if not isinstance(func, ast.Attribute) or func.attr not in (
-                "upload",
-                "download",
-            ):
-                continue
-            offenders.append(f"{path.name}:{node.lineno} {ast.unparse(func)}")
+        offenders += _blocking_transfer_offenders(ast.parse(path.read_text()), path.name)
 
     assert offenders == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("backend.download(key, path)", id="called outright"),
+        pytest.param(
+            "run_in_thread(get_storage_backend().download, key, path)",
+            id="handed to something else to call",
+        ),
+        pytest.param("fetch = backend.download", id="bound to a name first"),
+        pytest.param("await asyncio.to_thread(backend.upload, path, key)", id="threaded by hand"),
+        pytest.param("callbacks = {'put': backend.upload}", id="stored in a structure"),
+    ],
+)
+def test_the_guard_catches_every_way_of_naming_a_blocking_transfer(source):
+    """A guard that only reads the function position of a call is not a guard.
+
+    Every one of these blocks the thread it eventually runs on, and all but the
+    first hide the method somewhere other than where a call's own function
+    lives. The second is not invented: it is the shape the route layer used
+    before this change.
+    """
+    tree = ast.parse(f"async def f():\n    {source}\n")
+
+    assert _blocking_transfer_offenders(tree, "sample.py") != []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("results.uploaded = True", id="a different name"),
+        pytest.param("downloads = []", id="a bare name, not an attribute"),
+        pytest.param("form.upload_field.clear()", id="a name that merely contains it"),
+    ],
+)
+def test_the_guard_leaves_unrelated_names_alone(source):
+    """The other half: matching on a method name is blunt, so it has to be
+    blunt in only one direction. A guard that fires on anything shaped a bit
+    like a transfer gets switched off by the first person it inconveniences."""
+    tree = ast.parse(source)
+
+    assert _blocking_transfer_offenders(tree, "sample.py") == []
