@@ -278,12 +278,10 @@ const MAX_PLAYBACK_STEP = 1;
  * video and the segments may be arranged in any order over it.
  *
  * Only an interval playback could have covered counts. A wider one means the
- * playhead jumped - the user clicked a word further along, or a background tab
- * came back after the browser stopped handing out frames - and none of what it
+ * playhead jumped - the user clicked a word further along, or a hidden tab came
+ * back after the browser stopped handing out frames - and none of what it
  * spanned was played. Treating that as reaching an end would haul the playhead
- * back to a boundary the user deliberately left. The cost is that a clip's end
- * passes unmarked when the tab was hidden as it went by, which is the right way
- * round: nobody was listening.
+ * back to a boundary the user deliberately left.
  *
  * `ignore` is the end playback is already sitting on, from `endParkedAt`. That
  * one has been seen and is played straight through; without it the video would

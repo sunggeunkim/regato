@@ -399,10 +399,11 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
   // which is the one thing they are listening for. Pressing play again carries
   // on past the end, so what comes next is still there to hear.
   //
-  // Checked once per animation frame rather than on the video's own timeupdate
+  // Checked once per animation frame, not only on the video's own timeupdate
   // event, which fires about four times a second. A quarter of a second of
   // audio from outside the clip is a syllable, and it is the syllable being
-  // judged.
+  // judged. Both drive the same check: frames are precise but stop arriving in
+  // a hidden tab, timeupdate is coarse but never does.
   //
   // Which end to play straight through is decided from where the playhead is
   // each time playback starts, not remembered from the last stop. Sitting on an
@@ -417,9 +418,18 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     let playingOn = null;
 
     const check = () => {
-      frame = requestAnimationFrame(check);
       const previous = lastTime;
       lastTime = video.currentTime;
+
+      // A seek is not playback, and the two are indistinguishable from the
+      // playhead alone. Assigning currentTime moves it at once while the
+      // `seeked` event arrives a task later, so a check landing in between
+      // reads the jump as a stretch of playing - and a seek of less than a
+      // second that happens to cross an end would be answered by pausing and
+      // snapping back to it, undoing a seek the user deliberately made. The
+      // `seeking` flag is set by the seek itself, synchronously, so it is true
+      // for exactly that window.
+      if (video.seeking) return;
 
       const end = endCrossed(segments, previous, lastTime, playingOn);
       if (end === null) return;
@@ -453,6 +463,11 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       playingOn = endParkedAt(segments, lastTime);
     };
 
+    const tick = () => {
+      frame = requestAnimationFrame(tick);
+      check();
+    };
+
     const onPlay = () => {
       setStoppedAt(null);
       resync();
@@ -460,7 +475,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       // over a video that is already playing, and the handle is what cleanup
       // has to cancel by.
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(check);
+      frame = requestAnimationFrame(tick);
     };
     const onStop = () => cancelAnimationFrame(frame);
 
@@ -468,13 +483,25 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onStop);
     video.addEventListener("ended", onStop);
+    // Both edges of a seek: the flag is up from the first, and by the second
+    // the playhead has settled on the frame it will actually show.
+    video.addEventListener("seeking", resync);
     video.addEventListener("seeked", resync);
+    // The video's own progress event, as well as the animation frames. A
+    // hidden tab gets no frames but goes on playing, audibly, so without this
+    // a clip backgrounded mid-play runs past its end and a preview runs
+    // through the gaps into footage the clip does not contain. This fires
+    // about four times a second whether the tab is visible or not, which is
+    // coarse - hence the frames as well - but it is never absent.
+    video.addEventListener("timeupdate", check);
     return () => {
       cancelAnimationFrame(frame);
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onStop);
       video.removeEventListener("ended", onStop);
+      video.removeEventListener("seeking", resync);
       video.removeEventListener("seeked", resync);
+      video.removeEventListener("timeupdate", check);
     };
   }, [segments, isPreviewing]);
 

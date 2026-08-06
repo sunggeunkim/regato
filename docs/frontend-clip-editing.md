@@ -41,11 +41,14 @@ That is asked of the position each time playback starts or the playhead lands so
 The difference matters: an end that was remembered stays skipped after the ranges have been edited into something else, so a boundary dragged away and back would never be stopped at again.
 Asking the position instead needs no record of who moved the playhead or why, and covers resuming from a stop, the editor's own snap and the user dragging the scrubber with one rule.
 
-The check runs once per animation frame rather than on the video's `timeupdate` event, which fires about four times a second.
+The check runs once per animation frame, not only on the video's `timeupdate` event, which fires about four times a second.
 A quarter of a second of audio from outside the clip is a syllable, and it is the syllable being judged.
+Both drive the same check, because neither is enough on its own: a hidden tab gets no animation frames but goes on playing, audibly, so frames alone would let a backgrounded clip run past its end and a backgrounded preview run through the gaps.
+`timeupdate` fires either way and covers that, at its own coarser precision.
+
 Only an interval that playback could actually have covered counts as reaching an end.
 A wider one means the playhead jumped, and treating that as reaching an end would haul it back to a boundary the user deliberately left - which is what clicking a word further along the video would otherwise do.
-The cost is that a clip's end passes unmarked when the browser stopped handing out frames as it went by, which happens when the tab is in the background; that is the right way round, because nobody was listening.
+A seek needs catching separately, though, because a short one is narrow enough to look like playing: assigning `currentTime` moves the playhead at once while `seeked` arrives a task later, so the check also stands down whenever the player's `seeking` flag is up, which the seek sets synchronously.
 
 Preview shares that loop: for it an end is a cut to the next range rather than a stop, except the last, which stops like any other end.
 How far through the arrangement it has got is not tracked either - `nextPreviewStart` reads that off the end just reached.
