@@ -517,21 +517,24 @@ describe("whether the video is still stopped where it says it is", () => {
 
 describe("stepping a preview from one segment to the next", () => {
   it("cuts to the next segment in the arranged order", () => {
-    expect(nextPreviewStart(THREE, 0, 20)).toBe(50);
+    expect(nextPreviewStart(THREE, 20)).toBe(50);
   });
 
-  it("stops rather than cutting when the end reached is not the one being played", () => {
-    // A user who scrubs backwards mid-preview lands in an earlier part of the
-    // video and plays out of a segment the preview was not up to. Cutting to
-    // "the next one" from there jumps somewhere they did not ask to go, so the
-    // end behaves like any other end and stops.
-    // Playing the middle segment, which ends at 65, but playback ran out of
-    // the first one instead. There is a next segment, and it is still wrong.
-    expect(nextPreviewStart(THREE, 1, 20)).toBeNull();
+  it("keeps following the arrangement after it is reordered mid-preview", () => {
+    // The user can reorder while the preview is playing. Where it goes next is
+    // read off the arrangement in front of it, so a preview partway through a
+    // list that has just been rearranged carries on through the new one rather
+    // than following the old positions.
+    const reordered = [
+      { start: 50, end: 65 },
+      { start: 10, end: 20 },
+      { start: 100, end: 110 },
+    ];
+    expect(nextPreviewStart(reordered, 65)).toBe(10);
   });
 
   it("stops at the last segment, which is the end of the clip", () => {
-    expect(nextPreviewStart(THREE, 2, 110)).toBeNull();
+    expect(nextPreviewStart(THREE, 110)).toBeNull();
   });
 
   it("follows the arranged order rather than source time", () => {
@@ -539,11 +542,12 @@ describe("stepping a preview from one segment to the next", () => {
       { start: 100, end: 110 },
       { start: 10, end: 20 },
     ];
-    expect(nextPreviewStart(arranged, 0, 110)).toBe(10);
+    expect(nextPreviewStart(arranged, 110)).toBe(10);
   });
 
-  it("stops when the segment being played has been removed underneath it", () => {
-    expect(nextPreviewStart(THREE, 7, 20)).toBeNull();
+  it("stops when the segment it was playing has been removed underneath it", () => {
+    const { segments } = removeSegment(THREE, 0);
+    expect(nextPreviewStart(segments, 20)).toBeNull();
   });
 });
 

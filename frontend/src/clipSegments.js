@@ -330,18 +330,25 @@ export function endParkedAt(segments, time) {
  * Where a preview goes on reaching an end, or null when it should stop there
  * instead.
  *
- * Preview plays the clip as a clip, so the end of the segment it is up to is a
- * cut to the next one in the arranged order rather than a stop. Only that
- * segment's own end is: a user who scrubs backwards mid-preview plays out of
- * some other part of the clip entirely, and cutting to "the next one" from
- * there would jump somewhere they never asked to go. Any other end behaves like
- * an ordinary end and stops.
+ * Preview plays the clip as a clip, so the end of a segment is a cut to the
+ * next one in the arranged order rather than a stop. The last one stops,
+ * because that is the end of the clip.
  *
- * The last segment stops too, because that is the end of the clip.
+ * Which segment the preview is up to is read off the end it just reached, not
+ * counted along as it goes. A count has to be kept in step with a list the user
+ * can reorder, add to and delete from while the preview is running, and it is
+ * not: rearranging mid-preview would leave it pointing at whatever now sits at
+ * that position. Reading it off the arrangement in front of us cannot go stale,
+ * and a preview whose ranges are rearranged underneath it simply carries on
+ * through the new order.
+ *
+ * An end belonging to no segment stops, which is what a segment deleted out
+ * from under a running preview leaves behind.
  */
-export function nextPreviewStart(segments, playingIndex, end) {
-  if (segments[playingIndex]?.end !== end) return null;
-  return segments[playingIndex + 1]?.start ?? null;
+export function nextPreviewStart(segments, end) {
+  const playing = segments.findIndex((s) => s.end === end);
+  if (playing === -1) return null;
+  return segments[playing + 1]?.start ?? null;
 }
 
 /**

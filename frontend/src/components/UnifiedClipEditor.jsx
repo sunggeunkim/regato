@@ -361,11 +361,10 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
   // Preview plays the clip rather than the source: it steps from one segment
   // to the next in the order they are arranged, so the gaps between them are
-  // never heard and a clip that opens on a later moment plays that way. The
-  // segment being previewed is a ref rather than state because the playback
-  // loop reads it many times a second and must not go stale between frames.
+  // never heard and a clip that opens on a later moment plays that way. How far
+  // through it has got is not tracked - `nextPreviewStart` reads that off the
+  // end it has just reached, so reordering mid-preview cannot strand it.
   const [isPreviewing, setIsPreviewing] = useState(false);
-  const previewIndex = useRef(0);
 
   // The end the video stopped at, for the note under it. Set when playback
   // stops at one and cleared the moment it starts again, because the note is
@@ -425,11 +424,8 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       const end = endCrossed(segments, previous, lastTime, playingOn);
       if (end === null) return;
 
-      const cutTo = isPreviewing
-        ? nextPreviewStart(segments, previewIndex.current, end)
-        : null;
+      const cutTo = isPreviewing ? nextPreviewStart(segments, end) : null;
       if (cutTo !== null) {
-        previewIndex.current += 1;
         video.currentTime = cutTo;
         setCurrentTime(cutTo);
         lastTime = cutTo;
@@ -560,7 +556,6 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       setIsPreviewing(false);
       return;
     }
-    previewIndex.current = 0;
     video.currentTime = segments[0].start;
     setCurrentTime(segments[0].start);
     setIsPreviewing(true);

@@ -48,8 +48,8 @@ A wider one means the playhead jumped, and treating that as reaching an end woul
 The cost is that a clip's end passes unmarked when the browser stopped handing out frames as it went by, which happens when the tab is in the background; that is the right way round, because nobody was listening.
 
 Preview shares that loop: for it an end is a cut to the next range rather than a stop, except the last, which stops like any other end.
-Only the end of the range the preview is up to cuts (`nextPreviewStart`).
-A user who scrubs backwards mid-preview plays out of some other part of the clip, and cutting to "the next one" from there would jump somewhere they never asked to go, so any other end stops.
+How far through the arrangement it has got is not tracked either - `nextPreviewStart` reads that off the end just reached.
+A count would have to be kept in step with a list the user can reorder, add to and delete from while the preview is playing, and reordering mid-preview would leave it pointing at whatever now sits at that position.
 
 **Two timelines, and the difference between them:**
 
@@ -87,7 +87,7 @@ Pure functions, and the only home for the segment arithmetic:
 - `splitRefusalReason` - why the clip cannot be split where the playhead is
 - `endCrossed` - the end of a range playback ran past between two moments, so the editor knows when to stop; null for an interval too wide to have been played
 - `endParkedAt` - the end the playhead is sitting on, which is the one to play through rather than stop at again
-- `nextPreviewStart` - where a preview goes on reaching an end, or null when it should stop there
+- `nextPreviewStart` - where a preview goes on reaching an end, or null when it should stop there; read off the end reached rather than counted along
 - `stoppedSegment` - which range the "stopped at the end" note is about, or -1 once it no longer describes anything true
 - `spliceEditedWords` - the job transcript with the clip's edited words back in their places
 - `wordsInSegments` / `wordsInWindow` - the words the clip says, and the words a given view can draw
