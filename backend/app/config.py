@@ -22,6 +22,11 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "postgresql+asyncpg://localhost:5432/regato"
+    # How many database connections this process keeps open, and how many more
+    # it may open in a burst. See `database.py` for why the first number has to
+    # cover a page's fan-out rather than its average.
+    db_pool_size: int = 20
+    db_max_overflow: int = 10
 
     # Google OAuth
     google_client_id: str = ""
