@@ -108,6 +108,27 @@ def test_the_parser_reads_this_file(directives):
     assert "proxy_pass" in {d.name for d in directives}
 
 
+def test_no_location_overrides_a_gzip_directive(directives):
+    """Selecting the server's directives is only half the guard.
+
+    Reading `gzip_types` at server scope proves the server compresses. It does
+    not prove the reverse proxy does, because a `location /api/` that set its
+    own `gzip_types` - or `gzip off` - would override the server's for every
+    request that matched it, and the assertions below would go on passing on
+    the strength of a value nothing uses.
+
+    So no gzip directive may sit anywhere but at server scope, and a new one is
+    covered without this test being touched.
+    """
+    misplaced = [
+        (d.scope, d.name, d.args)
+        for d in directives
+        if d.name.startswith("gzip") and d.scope != SERVER
+    ]
+
+    assert misplaced == []
+
+
 def test_the_parser_records_which_block_a_directive_sits_in(directives):
     """The scope is read, not assumed. `proxy_pass` is inside the API location
     and `gzip` is not, and the parser has to be able to tell them apart before
@@ -140,6 +161,8 @@ def test_a_directive_shut_inside_one_location_is_not_the_servers():
     # Present in the file, absent from the server's answer, which is the point.
     assert "gzip_types" in {d.name for d in drifted}
     assert _values(drifted, "gzip_types") == []
+    # And the sibling test above would catch it rather than shrugging.
+    assert [d for d in drifted if d.name.startswith("gzip") and d.scope != SERVER] != []
 
 
 def test_the_parser_follows_a_block_inside_a_block():
