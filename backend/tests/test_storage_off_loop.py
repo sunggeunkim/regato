@@ -514,6 +514,31 @@ async def test_removing_a_directory_that_is_gone_is_not_an_error(tmp_path):
     await rmtree_in_thread(tmp_path / "never-existed")
 
 
+@pytest.mark.asyncio
+async def test_a_removal_that_really_fails_still_says_so(tmp_path):
+    """Gone is forgiven; failing is not.
+
+    The missing-path case above is the only failure the seam may swallow.
+    `ignore_errors=True` would swallow a permission refusal partway through the
+    walk too, and both callers act on success: the job delete has already
+    committed the row's removal, so a silent partial failure orphans files on
+    disk behind a `{"ok": true}`, and retry re-creates the directory next, so
+    the stale clips survive into the re-render behind a `FileExistsError` that
+    points at nothing.
+    """
+    from app.services.storage import rmtree_in_thread
+
+    doomed = tmp_path / "job"
+    doomed.mkdir()
+
+    def refusing_rmtree(path, ignore_errors=False):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    with mock.patch.object(shutil, "rmtree", refusing_rmtree):
+        with pytest.raises(PermissionError):
+            await rmtree_in_thread(doomed)
+
+
 def test_nothing_names_a_blocking_store_call_directly():
     """The seam only helps if everything goes through it.
 

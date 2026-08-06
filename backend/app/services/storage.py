@@ -337,9 +337,25 @@ async def rmtree_in_thread(path: Path) -> None:
     time it takes is a property of the job rather than a constant, and a
     directory nobody thought would be large is exactly the one that is.
 
-    A path that is not there is not an error - the caller wants it gone.
+    A path that is not there is not an error - the caller wants it gone, and it
+    is. That is the *only* failure this forgives: ``ignore_errors=True`` would
+    swallow a permission refusal or a busy mount partway through the walk too,
+    and the callers act on success - the job delete has already committed the
+    row's removal, and retry makes the directory fresh right after - so a
+    silent partial removal surfaces as orphaned files or a baffling
+    ``FileExistsError`` somewhere else. Catching ``FileNotFoundError`` inside
+    the thread rather than testing ``exists()`` first keeps the stat off the
+    loop and two concurrent deletes of the same job both succeed instead of one
+    tripping over the other mid-walk.
     """
-    await asyncio.to_thread(shutil.rmtree, path, True)
+
+    def _rmtree_if_there() -> None:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
+
+    await asyncio.to_thread(_rmtree_if_there)
 
 
 # Singleton for the StorageBackend protocol. Lazy-initialised on first call
