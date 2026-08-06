@@ -36,8 +36,13 @@ def pool_options(database_url: str) -> dict:
     pool - around a hundred small writes per run - which is the other reason to
     leave room above the page.
 
-    SQLite is left alone: its pools take neither option (a memory database is
-    one connection by definition), and the test suite runs on it.
+    SQLite is left alone, and for two different reasons depending on the URL.
+    A memory database is served by ``StaticPool``, which rejects these
+    arguments outright - and the test suite runs on exactly that, so handing
+    them over would not be a slow app but one that will not import. A
+    file-backed SQLite is served by a queue pool that accepts them and would
+    then hold twenty connections open to a local file for nothing. Neither
+    wants them, so neither gets them.
     """
     if database_url.startswith("sqlite"):
         return {}

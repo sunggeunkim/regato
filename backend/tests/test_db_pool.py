@@ -54,15 +54,41 @@ def test_without_the_options_a_postgres_pool_is_the_five_this_replaces():
 
 
 def test_sqlite_is_left_alone():
-    """A SQLite pool takes neither option and raises if handed one.
+    """A memory database's pool takes neither option and raises if handed one.
 
-    The suite's own database is SQLite, so getting this wrong would not be a
-    slow app - it would be an app that will not import.
+    The suite's own database is SQLite in memory, so getting this wrong would
+    not be a slow app - it would be an app that will not import. A file-backed
+    SQLite is a different pool that would accept them; see below.
     """
     assert pool_options(SQLITE_URL) == {}
 
     with pytest.raises(TypeError):
         create_async_engine(SQLITE_URL, pool_size=settings.db_pool_size)
+
+
+def test_a_sqlite_file_is_left_alone_too(tmp_path):
+    """The carve-out is SQLite, and only half of it is enforced by SQLAlchemy.
+
+    A `:memory:` database is served by `StaticPool`, which rejects these
+    arguments outright - that is the case above, and it is the suite's own
+    database, so getting it wrong is an app that will not import. A file-backed
+    one is served by a queue pool that accepts them perfectly happily and then
+    holds twenty connections open to a local file for no reason at all.
+
+    So the file case is the one nothing else would catch, and this suite really
+    has file-backed SQLite in it (the `runs_db` fixture).
+    """
+    file_url = f"sqlite+aiosqlite:///{tmp_path / 'runs.db'}"
+
+    assert pool_options(file_url) == {}
+
+    # Not a `pytest.raises`: this pool takes the argument. Nothing but the rule
+    # above stops the options reaching it.
+    accepted = create_async_engine(file_url, pool_size=settings.db_pool_size)
+    try:
+        assert accepted.pool.size() == settings.db_pool_size
+    finally:
+        accepted.sync_engine.dispose()
 
 
 def test_the_apps_own_engine_takes_whichever_applies():

@@ -68,7 +68,7 @@ SQLAlchemy's pool holds five by default, and a request that finds it empty opens
 That handshake is 30.7 ms against the 0.75 ms access check the request came to make.
 Measured end to end through the app against PostgreSQL 16, one job page's twenty concurrent clip-file requests took 342.5 ms with the default five and 59.1 ms with a pool wide enough to hold them, and twelve such page views opened 134 new connections against 19 - the 19 being the pool filling once.
 So the number to pick is the width of the fan-out (`PAGE_FANOUT`, and `DB_POOL_SIZE` defaults to it), not the average number of requests in flight; `DB_MAX_OVERFLOW` is headroom above that rather than the thing doing the work, and the pipeline draws on the same pool for its own hundred-odd writes per run.
-SQLite takes neither option and raises if handed one, so it gets none - which matters because the test suite runs on it.
+SQLite gets none either. A memory database's pool raises if handed one, which matters because the test suite runs on exactly that; a file-backed one would accept them and then hold the whole pool open against a local file for nothing.
 `backend/tests/test_db_pool.py` pins the width covering the fan-out, a Postgres engine really being built that wide, the five it replaces being narrower than a page, SQLite being left alone, and the app's own engine coming out of the same rule
 - `db_models.py` — All ORM models: `Tenant`, `TenantMembership`, `User`, `Session`, `Project`, `JobRecord`, `ClipRecord`, `TranscriptRecord`, `Tag`, and more.
 It also owns the rule that every foreign-key column is indexed, as `index_foreign_keys`, applied to the metadata once at the bottom of the module.
