@@ -119,6 +119,10 @@ class _FakeFfmpeg:
         self._require(input_path)
         return self._touch(output_path)
 
+    def render_preview(self, input_path, output_path):
+        self._require(input_path)
+        return self._touch(output_path)
+
 
 async def _run_in_thread(func, *args):
     return func(*args)
