@@ -54,6 +54,12 @@ class _FakeFfmpeg:
         self.calls.append(("mix", video_path, audio_track_path, output_path, volume))
         return self._touch(output_path)
 
+    def render_preview(self, input_path, output_path):
+        # Real ffmpeg needs the input to be there; so does this.
+        assert Path(input_path).exists(), f"preview input missing: {input_path}"
+        self.calls.append(("preview", input_path, output_path))
+        return self._touch(output_path)
+
 
 class _FakeStorage:
     def __init__(self):
@@ -323,6 +329,10 @@ async def test_the_preview_object_carries_the_mixed_video(tmp_path):
         "jobs/job1/clips/clip_001_preview.mp4",
     ) in storage.uploads
     assert (tmp_path / "clip_001_preview.mp4").read_bytes() == b"svc"
+    # It is encoded from the mixed video rather than copied from it: the
+    # preview is the one file a browser streams with nothing re-encoding it
+    # first, so it is the one that needs a bitrate a player can keep up with.
+    assert ("preview", tmp_path / "clip_001_mixed.mp4", tmp_path / "clip_001_preview.mp4") in svc.calls
     # And the clip's body, which a compilation stitches, stays undecorated.
     assert (
         "clip_001_captioned.mp4",

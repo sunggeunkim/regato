@@ -27,19 +27,35 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
+    def _require(self, path) -> None:
+        # ffmpeg fails when its input is not there, so this fails too. A
+        # stand-in that quietly invents an output for a missing input passes
+        # code that the real tool would reject.
+        assert Path(path).exists(), f"{self.name} input missing: {path}"
+
     def extract_clip(self, source, start, end, output):
+        self._require(source)
         return self._touch(output)
 
     def crop_to_vertical(self, input_path, output_path):
+        self._require(input_path)
         return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
+        self._require(video_path)
         return self._touch(output_path)
 
     def merge_clips(self, paths, output, transition="cut"):
+        for path in paths:
+            self._require(path)
         return self._touch(output)
 
     def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        self._require(input_path)
+        return self._touch(output_path)
+
+    def render_preview(self, input_path, output_path):
+        self._require(input_path)
         return self._touch(output_path)
 
 

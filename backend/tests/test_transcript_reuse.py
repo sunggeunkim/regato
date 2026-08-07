@@ -106,6 +106,10 @@ class FakeFfmpegService:
         self._require(input_path)
         return self._touch(output_path)
 
+    def render_preview(self, input_path, output_path):
+        self._require(input_path)
+        return self._touch(output_path)
+
 
 async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
     if check_cancelled is not None:

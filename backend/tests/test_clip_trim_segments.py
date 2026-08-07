@@ -41,11 +41,18 @@ def _mock_export_for_platform(input_path, platform, output_path, max_duration=No
     return output_path
 
 
+def _mock_render_preview(input_path, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(input_path.read_bytes())
+    return output_path
+
+
 _patches = {
     "app.services.extractor.extract_clip": _mock_extract_clip,
     "app.services.cropper.crop_to_vertical": _mock_crop_to_vertical,
     "app.services.merger.merge_clips": _mock_merge_clips,
     "app.services.exporter.export_for_platform": _mock_export_for_platform,
+    "app.services.exporter.render_preview": _mock_render_preview,
 }
 
 

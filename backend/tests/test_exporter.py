@@ -55,6 +55,40 @@ def test_build_export_command_duration_override():
     assert _args_after(argv, "-t") == "12"
 
 
+def test_build_preview_command_caps_the_bitrate():
+    """The preview is the one file a browser streams without anything
+    re-encoding it first, so it is encoded to a bitrate ceiling rather than to
+    a quality target. Copying the master instead handed the player a file many
+    times the size of the platform export of the same footage."""
+    argv = exporter.build_preview_command("in.mp4", "out.mp4")
+    assert _args_after(argv, "-b:v") == "4000k"
+    assert _args_after(argv, "-maxrate") == "4000k"
+    assert _args_after(argv, "-bufsize") == "8000k"
+    # A quality target has no ceiling, which is the thing being ruled out here.
+    assert "-crf" not in argv
+    assert "-cq" not in argv
+
+
+def test_build_preview_command_caps_frame_rate_and_is_faststart():
+    argv = exporter.build_preview_command("in.mp4", "out.mp4")
+    assert _args_after(argv, "-r") == "30"
+    assert "+faststart" in argv
+
+
+def test_build_preview_command_does_not_truncate():
+    """An export is trimmed to what a platform accepts; a preview that stopped
+    short of the end would read as a clip that rendered wrong."""
+    argv = exporter.build_preview_command("in.mp4", "out.mp4")
+    assert "-t" not in argv
+
+
+def test_build_preview_command_basic_shape():
+    argv = exporter.build_preview_command("in.mp4", "out.mp4")
+    assert argv[:4] == ["ffmpeg", "-y", "-i", "in.mp4"]
+    assert argv[-1] == "out.mp4"
+    assert _args_after(argv, "-c:v") == "libx264"
+
+
 def test_run_ffmpeg_returns_completed_process_on_success():
     result = ffmpeg_utils.run_ffmpeg(["sh", "-c", "exit 0"])
     assert isinstance(result, subprocess.CompletedProcess)

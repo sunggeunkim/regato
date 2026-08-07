@@ -1,14 +1,6 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 
-const STEPS = [
-  { key: "download", label: "Download" },
-  { key: "transcribe", label: "Transcribe" },
-  { key: "analyze", label: "Analyze" },
-  { key: "extract", label: "Extract" },
-  { key: "crop", label: "Crop" },
-  { key: "caption", label: "Caption" },
-  { key: "export", label: "Export" },
-];
+import { STEPS, resolveStepIndex } from "../jobProgressSteps";
 
 // Base estimates (in ms) when video duration is unknown
 const BASE_ESTIMATES = {
@@ -62,7 +54,16 @@ export default function JobProgress({ progress, stepTimes = {}, jobStartTime = n
   const percent = progress?.percent || 0;
   const message = progress?.message || "Starting...";
 
-  const currentIdx = STEPS.findIndex((s) => s.key === currentStep);
+  // The pipeline reports sub-steps the bar has no bead for ("mixing",
+  // "overlays", "preview"...). Holding the last bead reached keeps the bar from
+  // greying out and snapping back while one of those runs. The ref is written
+  // after commit rather than during render, so a render React abandons cannot
+  // leave a bead behind that no committed render ever showed.
+  const lastStepIdx = useRef(-1);
+  const currentIdx = resolveStepIndex(currentStep, lastStepIdx.current);
+  useEffect(() => {
+    lastStepIdx.current = currentIdx;
+  }, [currentIdx]);
 
   const [estimatedPercent, setEstimatedPercent] = useState(0);
 

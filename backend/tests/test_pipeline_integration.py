@@ -103,6 +103,7 @@ class FakeFfmpegService:
     def __init__(self, name: str):
         self.name = name
         self.calls: list[tuple] = []
+        self.preview_calls: list[tuple] = []
 
     def _require(self, path) -> None:
         # ffmpeg fails when its input is not there, so this fails too. A
@@ -134,6 +135,20 @@ class FakeFfmpegService:
         self._require(input_path)
         self.calls.append(("export", input_path, platform, output_path, max_duration))
         return self._touch(output_path)
+
+    def render_preview(self, input_path, output_path):
+        # Kept out of `calls`, which counts exports: a preview is not one, and
+        # folding it in would quietly change what the export-count assertions
+        # in this file mean.
+        self._require(input_path)
+        self.preview_calls.append((input_path, output_path))
+        # Carries its input's bytes through rather than stamping its own name.
+        # A preview re-encodes one particular video, and which one is the whole
+        # question the preview tests here ask - a stub that answered with its
+        # own name would let a preview of the wrong stage's output pass.
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(Path(input_path).read_bytes())
+        return output_path
 
     def mix_audio(self, video_path, audio_track_path, output_path, volume, fade_in, fade_out):
         self._require(video_path)
@@ -300,6 +315,19 @@ async def test_run_pipeline_runs_end_to_end_with_fake_services(
     # Progress events fired at least once (we don't pin the exact count — that
     # would couple the test to stage internals).
     assert any(e["event"] == "progress" for e in events)
+
+    # The reported percentage never goes backwards. A renderer step missing
+    # from the pipeline's percent map falls back to the clip's base percentage,
+    # which reads as the bar snapping backwards for the length of that step —
+    # the preview encode did exactly that when it arrived without an entry.
+    percents = [
+        e["data"]["percent"]
+        for e in events
+        if e["event"] == "progress" and "percent" in e["data"]
+    ]
+    assert percents == sorted(percents), (
+        f"progress went backwards: {percents}"
+    )
 
 
 async def _seed_music_track(db, user) -> tuple[str, str]:

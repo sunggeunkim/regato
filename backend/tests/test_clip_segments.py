@@ -26,19 +26,35 @@ class _FakeFfmpeg:
         path.write_bytes(self.name.encode())
         return path
 
+    def _require(self, path) -> None:
+        # ffmpeg fails when its input is not there, so this fails too. A
+        # stand-in that quietly invents an output for a missing input passes
+        # code that the real tool would reject.
+        assert Path(path).exists(), f"{self.name} input missing: {path}"
+
     def extract_clip(self, source, start, end, output):
+        self._require(source)
         return self._touch(output)
 
     def crop_to_vertical(self, input_path, output_path):
+        self._require(input_path)
         return self._touch(output_path)
 
     def burn_captions(self, video_path, words, output_path, caption_style):
+        self._require(video_path)
         return self._touch(output_path)
 
     def merge_clips(self, paths, output, transition="cut"):
+        for path in paths:
+            self._require(path)
         return self._touch(output)
 
     def export_for_platform(self, input_path, platform, output_path, max_duration=None):
+        self._require(input_path)
+        return self._touch(output_path)
+
+    def render_preview(self, input_path, output_path):
+        self._require(input_path)
         return self._touch(output_path)
 
 
@@ -212,6 +228,12 @@ def _mock_export_for_platform(input_path, platform, output_path):
     return output_path
 
 
+def _mock_render_preview(input_path, output_path):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(input_path.read_bytes())
+    return output_path
+
+
 def _mock_merge_clips(paths, output, transition="cut"):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"".join(p.read_bytes() for p in paths))
@@ -227,6 +249,10 @@ def _render_patches():
         patch(
             "app.services.exporter.export_for_platform",
             side_effect=_mock_export_for_platform,
+        ),
+        patch(
+            "app.services.exporter.render_preview",
+            side_effect=_mock_render_preview,
         ),
         # Splitting a multi-segment clip renders each half from several ranges,
         # so the halves are stitched - without this the real merger runs.

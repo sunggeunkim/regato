@@ -502,7 +502,10 @@ class DownloadStage:
                 "progress",
                 {
                     "step": "download",
-                    "percent": 100,
+                    # Global job percent, not the download's own: transcription
+                    # picks the timeline up at 15, and a 100 here flashed the
+                    # bar full at the start of every run before snapping back.
+                    "percent": 15,
                     "message": f"Using existing source video ({_format_mb(size)}, skipped download)",
                 },
             )
@@ -533,7 +536,8 @@ class DownloadStage:
         )
         await reporter.progress(
             step="download",
-            percent=100,
+            # Global job percent, not the download's own — see the skip branch.
+            percent=15,
             message=f"Download complete ({_format_mb(file_size_bytes)})",
         )
 
@@ -934,8 +938,12 @@ class ProcessClipsStage:
             "merging": base_progress + 8,
             "mixing": base_progress + 10,
             "overlays": base_progress + 11,
-            "export_start": base_progress + 12,
-            "export": base_progress + 13,
+            # The preview encode sits between the overlays and the exports and
+            # runs for real seconds; a step missing from this map falls back to
+            # bare base_progress, which reads as the bar snapping backwards.
+            "preview": base_progress + 12,
+            "export_start": base_progress + 13,
+            "export": base_progress + 14,
         }
 
         async def on_step(step: str, message: str) -> None:
