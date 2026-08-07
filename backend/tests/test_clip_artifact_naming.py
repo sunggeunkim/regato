@@ -186,17 +186,30 @@ def _mock_merge_clips(paths, output, transition="cut", fade_duration=0.5):
     return output
 
 
-async def _await_job_settled(client, job_id, attempts=200):
-    """Let the background merge task run, then report the job's final state."""
+async def _await_job_settled(client, job_id, tasks_before):
+    """Wait for the background merge run itself, then read the job once.
+
+    Polling the job over HTTP while the run is writing is what this used to
+    do, and it is a race on this suite's database: in-memory SQLite serves
+    every session from one shared connection, so a poll request's session
+    teardown can roll back whatever the run had written and not yet
+    committed. That surfaced twice in CI - a job stuck in a live status, and
+    a completed merge whose clip row had vanished - both with nothing wrong
+    in the code under test. Awaiting the task leaves the run alone with the
+    connection; the one read happens after the run has fully finished.
+    """
     import asyncio
 
-    for _ in range(attempts):
-        res = await client.get(f"/api/jobs/{job_id}")
-        status = res.json().get("status")
-        if status in ("complete", "failed"):
-            return res.json()
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"merge job {job_id} never settled")
+    launched = {
+        t
+        for t in asyncio.all_tasks() - tasks_before
+        if t is not asyncio.current_task()
+    }
+    assert launched, f"merge job {job_id} started no background task"
+    done, pending = await asyncio.wait(launched, timeout=10)
+    assert not pending, f"merge job {job_id} never settled"
+    res = await client.get(f"/api/jobs/{job_id}")
+    return res.json()
 
 
 @pytest.mark.asyncio
@@ -237,6 +250,9 @@ async def test_merging_story_clips_finds_their_source_files(user_client, db):
     for p in patchers:
         p.start()
     try:
+        import asyncio
+
+        tasks_before = asyncio.all_tasks()
         res = await user_client.post(
             "/api/clips/merge",
             json={
@@ -246,7 +262,7 @@ async def test_merging_story_clips_finds_their_source_files(user_client, db):
         )
         assert res.status_code == 200
         merged_job_id = res.json()["job_id"]
-        merged = await _await_job_settled(user_client, merged_job_id)
+        merged = await _await_job_settled(user_client, merged_job_id, tasks_before)
     finally:
         for p in patchers:
             p.stop()
