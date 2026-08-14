@@ -299,7 +299,7 @@ class PipelineContext:
     job_user_prompt: str | None = None
     custom_system_prompt: str | None = None
     custom_user_prompt: str | None = None
-    min_clip_duration: int = 15
+    min_clip_duration: int = 30
     max_clip_duration: int = 60
     caption_style: dict | None = None
     audio_config: dict | None = None
