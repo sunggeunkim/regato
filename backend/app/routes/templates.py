@@ -20,7 +20,7 @@ class TemplateCreate(BaseModel):
     audio_config: str | None = None
     overlay_config: str | None = None
     prompt_version_id: str | None = None
-    min_clip_duration: int = 15
+    min_clip_duration: int = 30
     max_clip_duration: int = 60
 
 

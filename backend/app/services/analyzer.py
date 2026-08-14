@@ -24,7 +24,7 @@ class AnalysisResponse(BaseModel):
 
 def _build_system_prompt(
     template: str | None = None,
-    min_duration: int = 15,
+    min_duration: int = 30,
     max_duration: int = 60,
 ) -> str:
     """Build the final system prompt with duration values injected."""
@@ -44,7 +44,7 @@ MAX_USER_PROMPT_LENGTH = 2000
 def analyze_transcript(
     transcript: Transcript,
     system_prompt: str | None = None,
-    min_clip_duration: int = 15,
+    min_clip_duration: int = 30,
     max_clip_duration: int = 60,
     user_prompt: str | None = None,
 ) -> list[ClipSuggestion]:
@@ -95,7 +95,7 @@ def analyze_scenes(
     scenes: list[dict],
     transcript: Transcript | None = None,
     system_prompt: str | None = None,
-    min_clip_duration: int = 15,
+    min_clip_duration: int = 30,
     max_clip_duration: int = 60,
     user_prompt: str | None = None,
 ) -> list[ClipSuggestion]:

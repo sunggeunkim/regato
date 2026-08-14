@@ -13,7 +13,7 @@ async def test_latest_prompt_default(user_client):
     data = res.json()
     assert data["version"] == 0
     assert data["id"] is None
-    assert data["min_clip_duration"] == 15
+    assert data["min_clip_duration"] == 30
     assert data["max_clip_duration"] == 60
     assert data["user_prompt"] is None
     assert "social media content strategist" in data["system_prompt"]

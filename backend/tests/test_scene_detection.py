@@ -519,7 +519,7 @@ def test_analyze_scenes_custom_system_prompt(mock_openai_cls):
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     system_msg = messages[0]["content"]
-    assert "My custom prompt 15-60" in system_msg
+    assert "My custom prompt 30-60" in system_msg
     assert "split into scenes" not in system_msg
 
 

@@ -144,7 +144,7 @@ class PromptVersion(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     user_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
-    min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     max_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
@@ -451,7 +451,7 @@ class JobTemplate(Base):
     prompt_version_id: Mapped[str | None] = mapped_column(
         String, ForeignKey("prompt_versions.id", ondelete="SET NULL"), nullable=True
     )
-    min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     max_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

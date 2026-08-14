@@ -247,7 +247,7 @@ async def create_job_endpoint(
     # Handle prompt version (for AI, scene, and story modes)
     prompt_version_id = None
     if mode in ("ai", "scene", "story") and system_prompt is not None:
-        min_dur = min_clip_duration or 15
+        min_dur = min_clip_duration or 30
         max_dur = max_clip_duration or 60
         if min_dur >= max_dur:
             raise HTTPException(
@@ -564,7 +564,7 @@ async def get_job_prompt_details(
     return {
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
         "user_prompt": None,
-        "min_clip_duration": 15,
+        "min_clip_duration": 30,
         "max_clip_duration": 60,
         "version": None,
     }
@@ -593,7 +593,7 @@ async def retry_job_with_prompt(
     # Extract and validate prompt data
     system_prompt = body.get("system_prompt")
     user_prompt = body.get("user_prompt")
-    min_clip_duration = body.get("min_clip_duration", 15)
+    min_clip_duration = body.get("min_clip_duration", 30)
     max_clip_duration = body.get("max_clip_duration", 60)
     title_override = body.get("title")
     # Retrying is where somebody lands after reading a transcript they do not

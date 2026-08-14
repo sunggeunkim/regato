@@ -5,7 +5,7 @@ export default function PromptEditor({ jobId, initialPrompt, onRetryStarted }) {
   const [expanded, setExpanded] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(initialPrompt.system_prompt || "");
   const [userPrompt, setUserPrompt] = useState(initialPrompt.user_prompt || "");
-  const [minDuration, setMinDuration] = useState(initialPrompt.min_clip_duration || 15);
+  const [minDuration, setMinDuration] = useState(initialPrompt.min_clip_duration || 30);
   const [maxDuration, setMaxDuration] = useState(initialPrompt.max_clip_duration || 60);
   const [forceTranscribe, setForceTranscribe] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -14,7 +14,7 @@ export default function PromptEditor({ jobId, initialPrompt, onRetryStarted }) {
   const handleReset = () => {
     setSystemPrompt(initialPrompt.system_prompt || "");
     setUserPrompt(initialPrompt.user_prompt || "");
-    setMinDuration(initialPrompt.min_clip_duration || 15);
+    setMinDuration(initialPrompt.min_clip_duration || 30);
     setMaxDuration(initialPrompt.max_clip_duration || 60);
     setForceTranscribe(false);
     setError(null);

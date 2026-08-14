@@ -14,7 +14,7 @@ router = APIRouter()
 class PromptCreate(BaseModel):
     system_prompt: str
     user_prompt: str | None = Field(default=None, max_length=2000)
-    min_clip_duration: int = Field(default=15, ge=5, le=300)
+    min_clip_duration: int = Field(default=30, ge=5, le=300)
     max_clip_duration: int = Field(default=60, ge=10, le=600)
 
 
@@ -70,7 +70,7 @@ async def get_latest_prompt(
             "version": 0,
             "system_prompt": DEFAULT_SYSTEM_PROMPT,
             "user_prompt": None,
-            "min_clip_duration": 15,
+            "min_clip_duration": 30,
             "max_clip_duration": 60,
             "created_at": None,
         }

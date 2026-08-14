@@ -36,7 +36,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // AI/Scene mode state
   const [systemPrompt, setSystemPrompt] = useState("");
   const [userPrompt, setUserPrompt] = useState("");
-  const [minDuration, setMinDuration] = useState(15);
+  const [minDuration, setMinDuration] = useState(30);
   const [maxDuration, setMaxDuration] = useState(60);
   const [promptVersions, setPromptVersions] = useState([]);
   const [showPromptEditor, setShowPromptEditor] = useState(false);

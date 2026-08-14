@@ -239,7 +239,7 @@ async def test_get_prompt_details_without_version(user_client, db):
     data = res.json()
     assert "social media content strategist" in data["system_prompt"]
     assert data["user_prompt"] is None
-    assert data["min_clip_duration"] == 15
+    assert data["min_clip_duration"] == 30
     assert data["max_clip_duration"] == 60
     assert data["version"] is None
 
