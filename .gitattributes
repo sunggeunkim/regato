@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings whatever platform they were committed from.
+# A .sh checked out with CRLF fails on Linux at the shebang - the kernel reads
+# the trailing CR as part of the interpreter path and reports "bad interpreter".
+*.sh text eol=lf
