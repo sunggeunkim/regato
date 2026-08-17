@@ -398,6 +398,64 @@ async def test_retry_with_prompt_strips_existing_version_prefix(user_client, db)
 
 
 @pytest.mark.asyncio
+async def test_retry_story_job_keeps_prompt_durations_at_default(user_client, db):
+    """A story retry must not write story durations into the prompt history.
+
+    The retry modal pre-fills its duration boxes from the job's prompt
+    version, so a story job saved with 60/180 would echo those numbers back
+    here and re-pollute what the upload form pre-fills for AI mode. The story
+    range the retry actually runs with lives in the copied story_config.
+    """
+    import json
+
+    from app.db_models import Project
+
+    project = Project(id="proj-story-retry", name="Story Retry", user_id="user-1")
+    db.add(project)
+    await db.flush()
+
+    job = JobRecord(
+        id="story-retry-job",
+        user_id="user-1",
+        source_type="youtube",
+        source_url="https://youtube.com/watch?v=test",
+        status="complete",
+        title="Story Original",
+        project_id="proj-story-retry",
+        mode="story",
+        story_config=json.dumps({"min_duration": 60, "max_duration": 180}),
+    )
+    db.add(job)
+    await db.commit()
+
+    res = await user_client.post(
+        "/api/jobs/story-retry-job/retry-with-prompt",
+        json={
+            "system_prompt": "Story prompt, second try",
+            "min_clip_duration": 60,
+            "max_clip_duration": 180,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["prompt_version"]["min_clip_duration"] == 30
+    assert data["prompt_version"]["max_clip_duration"] == 60
+
+    # The retried job still carries its story range where it belongs.
+    res = await user_client.get(f"/api/jobs/{data['job_id']}")
+    retried = res.json()
+    assert retried["mode"] == "story"
+    assert retried["story_config"]["min_duration"] == 60
+    assert retried["story_config"]["max_duration"] == 180
+
+    # And the project's latest prompt version pre-fills the AI default.
+    res = await user_client.get("/api/projects/proj-story-retry/prompts/latest")
+    latest = res.json()
+    assert latest["min_clip_duration"] == 30
+    assert latest["max_clip_duration"] == 60
+
+
+@pytest.mark.asyncio
 async def test_retry_with_prompt_deduplication(user_client, db):
     from app.db_models import Project, PromptVersion
 

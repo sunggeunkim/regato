@@ -165,8 +165,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
         max_duration: storyMaxDuration,
       });
       if (systemPrompt) options.system_prompt = systemPrompt;
-      options.min_clip_duration = storyMinDuration;
-      options.max_clip_duration = storyMaxDuration;
+      // Story durations travel only in story_config. Sending them as
+      // min/max_clip_duration too would write them into the project's prompt
+      // history, which is what pre-fills the AI-mode duration boxes.
     }
     if ((mode === "ai" || mode === "scene" || mode === "story") && userPrompt.trim()) {
       options.user_prompt = userPrompt.trim();

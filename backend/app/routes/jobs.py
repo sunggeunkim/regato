@@ -247,8 +247,16 @@ async def create_job_endpoint(
     # Handle prompt version (for AI, scene, and story modes)
     prompt_version_id = None
     if mode in ("ai", "scene", "story") and system_prompt is not None:
-        min_dur = min_clip_duration or 30
-        max_dur = max_clip_duration or 60
+        if mode == "story":
+            # Story length lives in story_config; the prompt-version range is
+            # the AI/scene clip range, and a story run has no say in it. Taking
+            # the submitted values here is how a story job used to write 60-180
+            # into the project's prompt history, which is what pre-fills the
+            # AI-mode duration boxes.
+            min_dur, max_dur = 30, 60
+        else:
+            min_dur = min_clip_duration or 30
+            max_dur = max_clip_duration or 60
         if min_dur >= max_dur:
             raise HTTPException(
                 status_code=400,
@@ -593,8 +601,15 @@ async def retry_job_with_prompt(
     # Extract and validate prompt data
     system_prompt = body.get("system_prompt")
     user_prompt = body.get("user_prompt")
-    min_clip_duration = body.get("min_clip_duration", 30)
-    max_clip_duration = body.get("max_clip_duration", 60)
+    if job.mode == "story":
+        # A story retry keeps the original job's story_config, which is where
+        # story length lives; the submitted range is the prompt editor echoing
+        # numbers back. Saving it would write story durations into the
+        # project's prompt history, which pre-fills the AI-mode duration boxes.
+        min_clip_duration, max_clip_duration = 30, 60
+    else:
+        min_clip_duration = body.get("min_clip_duration", 30)
+        max_clip_duration = body.get("max_clip_duration", 60)
     title_override = body.get("title")
     # Retrying is where somebody lands after reading a transcript they do not
     # believe, so this is one of the two places the escape hatch is offered.
