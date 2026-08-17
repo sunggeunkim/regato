@@ -556,3 +556,21 @@ async def test_job_record_user_prompt_field(db, approved_user):
 def test_max_user_prompt_length_constant():
     """MAX_USER_PROMPT_LENGTH should be 2000."""
     assert MAX_USER_PROMPT_LENGTH == 2000
+
+
+# ===========================================================================
+# Default prompts: output language follows the transcript
+# ===========================================================================
+
+def test_default_prompts_pin_output_language_to_transcript():
+    """Every built-in analyzer prompt must tell the model to answer in the
+    transcript's language. Without it, a Korean video gets English clip
+    titles and descriptions, because the instructions and schema are all
+    in English and that is what the model defaults to."""
+    from app.services.analyzer import SCENE_SYSTEM_PROMPT, STORY_SYSTEM_PROMPT
+
+    for prompt in (DEFAULT_SYSTEM_PROMPT, SCENE_SYSTEM_PROMPT, STORY_SYSTEM_PROMPT):
+        assert "same language as the transcript" in prompt
+
+    # The rule must survive duration injection into the final prompt.
+    assert "same language as the transcript" in _build_system_prompt(None, 30, 60)

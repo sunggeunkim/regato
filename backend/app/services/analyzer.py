@@ -14,6 +14,7 @@ Rules:
 5. Look for: storytelling moments, surprising facts, emotional peaks, humor, actionable advice, controversial takes
 6. Return 3-5 clips, ranked by virality_score (10 = highest potential)
 7. Provide reasoning for each selection
+8. Write the title, description, and reasoning in the same language as the transcript
 
 Timestamps in the transcript are in seconds from the start of the video."""
 
@@ -88,7 +89,8 @@ Rules:
 4. Prefer scenes with: strong hooks, emotional peaks, humor, actionable advice, surprising facts
 5. Return 3-5 clips, ranked by virality_score (10 = highest potential)
 6. Provide reasoning for each selection
-7. Clip start_time and end_time should align with scene boundaries when possible"""
+7. Clip start_time and end_time should align with scene boundaries when possible
+8. Write the title, description, and reasoning in the same language as the transcript excerpts"""
 
 
 def analyze_scenes(
@@ -171,6 +173,7 @@ Rules:
 7. Set transition to "crossfade" for non-contiguous segments or "cut" for contiguous ones
 8. Return 1-3 stories, ranked by virality_score (10 = highest potential)
 9. Avoid cutting mid-sentence. Snap to natural sentence boundaries.
+10. Write the title, description, and segment descriptions in the same language as the transcript
 
 Timestamps in the transcript are in seconds from the start of the video."""
 
