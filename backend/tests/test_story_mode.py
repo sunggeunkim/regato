@@ -200,8 +200,43 @@ async def test_story_mode_with_prompt_version(user_client):
     assert job["prompt_version"] is not None
     assert job["prompt_version"]["version"] == 1
 
-    # Verify prompt version was created in the project
+    # Verify prompt version was created in the project. The submitted 60/180
+    # is the story range, which lives in story_config; the prompt version's
+    # range is the AI/scene one and stays at its default.
     res = await user_client.get(f"/api/projects/{project_id}/prompts")
     prompts = res.json()["prompts"]
     assert len(prompts) == 1
     assert prompts[0]["system_prompt"] == "Custom story prompt for testing"
+    assert prompts[0]["min_clip_duration"] == 30
+    assert prompts[0]["max_clip_duration"] == 60
+
+
+@pytest.mark.asyncio
+async def test_story_job_leaves_latest_prompt_durations_alone(user_client):
+    """A story run must not change what the upload form pre-fills for AI mode.
+
+    The form's AI-mode duration boxes come from /prompts/latest. A story job
+    saving its 60-180 range there is how every project that ran a story ended
+    up showing 60-180 as the AI default.
+    """
+    res = await user_client.post("/api/projects", json={"name": "StoryPrefill"})
+    project_id = res.json()["id"]
+
+    res = await user_client.post(
+        "/api/jobs",
+        data={
+            "youtube_url": "https://youtube.com/watch?v=test",
+            "project_id": project_id,
+            "mode": "story",
+            "system_prompt": "Story prompt",
+            "min_clip_duration": "60",
+            "max_clip_duration": "180",
+            "story_config": json.dumps({"min_duration": 60, "max_duration": 180}),
+        },
+    )
+    assert res.status_code == 200
+
+    res = await user_client.get(f"/api/projects/{project_id}/prompts/latest")
+    latest = res.json()
+    assert latest["min_clip_duration"] == 30
+    assert latest["max_clip_duration"] == 60
