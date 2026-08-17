@@ -11,15 +11,28 @@ export function emptySource() {
 }
 
 /**
- * Choose a file. The URL is cleared, not just ignored, so there is never a
- * both-set state for submit to resolve.
+ * Why this file cannot be the source, or null when it can be.
  *
- * Anything the browser reports as video is accepted - ffmpeg reads the
- * container from the bytes, so mp4 gets no special treatment - and anything
- * else is refused outright, leaving the source as it was.
+ * Anything the browser calls video is accepted - ffmpeg reads the container
+ * from the bytes, so mp4 gets no special treatment. So is a file the browser
+ * could not identify at all, which is what it reports for containers it does
+ * not know: refusing those would block a good video on the strength of a guess
+ * the browser declined to make, and the server is the one that can really tell.
+ */
+export function fileRefusalReason(file) {
+  if (!file) return null;
+  if (!file.type || file.type.startsWith("video/")) return null;
+  return `${file.name} is not a video file.`;
+}
+
+/**
+ * Choose a file. The URL is cleared, not just ignored, so there is never a
+ * both-set state for submit to resolve. A file that cannot be the source
+ * leaves the source as it was - the caller shows `fileRefusalReason`, because
+ * a drop that silently does nothing reads as the page being broken.
  */
 export function withFile(source, file) {
-  if (!file?.type?.startsWith("video/")) return source;
+  if (!file || fileRefusalReason(file)) return source;
   return { url: "", file };
 }
 

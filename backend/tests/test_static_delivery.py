@@ -133,10 +133,11 @@ def test_the_parser_records_which_block_a_directive_sits_in(directives):
     """The scope is read, not assumed. `proxy_pass` is inside the API location
     and `gzip` is not, and the parser has to be able to tell them apart before
     any assertion below it means anything."""
-    scopes = {d.name: d.scope for d in directives}
+    scopes = {d.name: {x.scope for x in directives if x.name == d.name} for d in directives}
 
-    assert scopes["gzip"] == SERVER
-    assert scopes["proxy_pass"] == ("server", "location /api/")
+    assert scopes["gzip"] == {SERVER}
+    assert API in scopes["proxy_pass"]
+    assert SERVER not in scopes["proxy_pass"]
 
 
 def test_a_directive_shut_inside_one_location_is_not_the_servers():
@@ -233,15 +234,20 @@ def test_tiny_answers_are_left_alone(directives):
 
 API = ("server", "location /api/")
 
+#: Where a video is uploaded, and the only place the ceiling comes off. Nested
+#: inside the API location so it inherits the proxying above rather than
+#: restating it - a sibling `location` would inherit none of it.
+JOB_UPLOADS = ("server", "location /api/", "location /api/jobs")
 
-def test_the_proxy_does_not_cap_upload_size(directives):
+
+def test_a_video_upload_is_not_capped_by_the_proxy(directives):
     """nginx's default request body ceiling is 1 MB, so a config that says
     nothing rejects every real video upload with a 413 before the backend's
     own limit is ever consulted. `0` disables the proxy's ceiling on purpose:
     the backend enforces `UPLOAD_MAX_SIZE_MB` while the bytes stream past and
     cleans up the partial file, and a second copy of that number here would
     drift silently the day someone changes the env var."""
-    assert _values(directives, "client_max_body_size", API) == ["0"]
+    assert _values(directives, "client_max_body_size", JOB_UPLOADS) == ["0"]
 
 
 def test_an_upload_streams_through_the_proxy_rather_than_spooling(directives):
@@ -250,4 +256,39 @@ def test_an_upload_streams_through_the_proxy_rather_than_spooling(directives):
     streamed size check cannot refuse an oversized file until the transfer is
     already over, and the browser's progress bar measures bytes vanishing
     into a spool rather than bytes arriving."""
-    assert _values(directives, "proxy_request_buffering", API) == ["off"]
+    assert _values(directives, "proxy_request_buffering", JOB_UPLOADS) == ["off"]
+
+
+def test_the_video_upload_location_proxies_in_its_own_right(directives):
+    """The nested block has to name its own upstream.
+
+    nginx inherits headers and timeouts into a nested location but *not* the
+    content handler, so a nested block without its own `proxy_pass` is not a
+    reverse proxy at all: it falls through to the static root and answers every
+    request under it with nginx's own 404. Nothing in the config looks wrong,
+    and the surrounding assertions here all still pass - this was caught by
+    posting to the location through real nginx, and is pinned so it cannot come
+    back.
+    """
+    assert _values(directives, "proxy_pass", JOB_UPLOADS) == ["http://backend:8000"]
+
+
+def test_the_rest_of_the_api_keeps_a_ceiling(directives):
+    """Lifting the ceiling is for the one route that can survive it.
+
+    A job's source video is written to disk a chunk at a time against a running
+    total, so an oversized one is refused mid-transfer. Every other upload this
+    API takes - an overlay, a watermark, an audio track - is read into memory
+    whole (`content = await file.read()`) with no limit of its own, so the
+    proxy's ceiling is the only thing bounding them. Removing it for the whole
+    of `/api/` would let any approved user hand the backend process - the same
+    one running the pipeline - a body as large as they like.
+    """
+    ceiling = _values(directives, "client_max_body_size", API)
+
+    assert ceiling, "the API location must keep a ceiling of its own"
+    assert ceiling[0] != "0"
+    # Generous enough for a short intro clip or a music track, small enough
+    # that one buffered in memory is survivable.
+    assert ceiling[0].endswith("m")
+    assert int(ceiling[0].removesuffix("m")) <= 128

@@ -1,6 +1,6 @@
 const API_BASE = "/api";
 
-import { postFormWithProgress } from "./uploadRequest";
+import { postFormWithProgress, refusalError } from "./uploadRequest";
 
 // --- Auth ---
 
@@ -41,6 +41,9 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
   if (options.force_transcribe) form.append("force_transcribe", "true");
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
+  // A refusal here used to be returned as if it were a job, so the caller
+  // navigated to a job id of `undefined` and the user saw no reason why.
+  if (!res.ok) throw refusalError(res.status, await res.text());
   return res.json();
 }
 

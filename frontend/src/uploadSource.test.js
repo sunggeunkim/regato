@@ -5,6 +5,7 @@ import {
   canSubmit,
   emptySource,
   fileChipLabel,
+  fileRefusalReason,
   urlLocked,
   withFile,
   withoutFile,
@@ -38,6 +39,29 @@ describe("choosing a file", () => {
     const chosen = withFile(emptySource(), video("raw.mov", "video/quicktime"));
 
     expect(chosen.file).toEqual(video("raw.mov", "video/quicktime"));
+  });
+});
+
+describe("refusing a file", () => {
+  it("says why, rather than ignoring the drop and leaving the user guessing", () => {
+    expect(fileRefusalReason(video("notes.pdf", "application/pdf"))).toMatch(
+      /notes\.pdf/
+    );
+  });
+
+  it("has no complaint about a video", () => {
+    expect(fileRefusalReason(video())).toBeNull();
+  });
+
+  it("accepts a file the browser could not identify, letting the server judge", () => {
+    // Browsers report an empty type for containers they do not know, and
+    // ffmpeg reads the format from the bytes anyway. Refusing here would
+    // block a perfectly good video for the sake of a guess the browser
+    // declined to make.
+    const unknown = video("lecture.mkv", "");
+
+    expect(fileRefusalReason(unknown)).toBeNull();
+    expect(withFile(emptySource(), unknown).file).toEqual(unknown);
   });
 });
 

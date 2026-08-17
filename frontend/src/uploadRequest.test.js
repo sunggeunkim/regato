@@ -120,6 +120,20 @@ describe("posting a form with progress", () => {
     await expect(pending).rejects.toThrow("502");
   });
 
+  it("rejects rather than hanging when a success answer is not JSON", async () => {
+    // xhr.onload runs on the event loop, outside the promise executor's call
+    // stack, so a throw there would settle nothing: the form would sit on
+    // "Processing..." forever with no error and no way back but a reload.
+    const pending = postFormWithProgress("/api/jobs", new FormData());
+
+    const [xhr] = FakeXHR.sent;
+    xhr.status = 200;
+    xhr.responseText = "";
+    xhr.onload();
+
+    await expect(pending).rejects.toThrow();
+  });
+
   it("rejects when the connection itself fails", async () => {
     const pending = postFormWithProgress("/api/jobs", new FormData());
 

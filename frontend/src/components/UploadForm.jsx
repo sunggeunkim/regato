@@ -19,6 +19,7 @@ import {
   canSubmit,
   emptySource,
   fileChipLabel,
+  fileRefusalReason,
   urlLocked,
   withFile,
   withoutFile,
@@ -263,13 +264,21 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // so the options below still apply to an upload.
   const chooseFile = (file) => {
     if (!file) return;
-    setSource((prev) => withFile(prev, file));
-    setError(null);
+    const refusal = fileRefusalReason(file);
+    // Said out loud rather than ignored: a drop that does nothing at all
+    // reads as the page being broken.
+    setError(refusal);
+    if (!refusal) setSource((prev) => withFile(prev, file));
   };
 
   const handleDrop = (e) => {
+    // Always, before anything else. A drop the page does not claim is one the
+    // browser handles by navigating to the file, which throws away the whole
+    // form - and that is what happens on any part of this area that is not a
+    // drop target, including the chip shown once a file is chosen.
     e.preventDefault();
     setDragOver(false);
+    if (loading || disabled) return;
     chooseFile(e.dataTransfer.files[0]);
   };
 
@@ -408,7 +417,15 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
           </button>
         </div>
 
-        {/* File source: a visible peer of the URL, directly below it. */}
+        {/* File source: a visible peer of the URL, directly below it. The drag
+            handlers sit on the wrapper rather than the empty-state zone, so a
+            drop onto the chip replaces the file instead of navigating the
+            browser away from the half-filled form. */}
+        <div
+          onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={handleDrop}
+        >
         {source.file ? (
           <div className="flex items-center gap-3 border border-gray-300 rounded-lg px-4 py-3">
             <span className="text-sm text-gray-700 truncate">{fileChipLabel(source.file)}</span>
@@ -430,16 +447,14 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
           </div>
         ) : (
           <div
-            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
-            className={`border-2 border-dashed rounded-lg px-4 py-3 text-center cursor-pointer transition-colors ${dragOver ? "border-blue-500 bg-blue-500/10" : "border-gray-300 hover:border-gray-400"} ${disabled || loading ? "opacity-50 pointer-events-none" : ""}`}
+            className={`border-2 border-dashed rounded-lg px-4 py-3 text-center cursor-pointer transition-colors ${dragOver ? "border-blue-500 bg-blue-500/10" : "border-gray-300 hover:border-gray-400"} ${disabled || loading ? "opacity-50" : ""}`}
           >
             <p className="text-sm text-gray-500">{dragOver ? "Drop video here" : "...or upload a video file (drag & drop or click to browse)"}</p>
-            <input ref={fileInputRef} type="file" accept="video/*" className="hidden" onChange={(e) => { chooseFile(e.target.files[0]); e.target.value = ""; }} />
+            <input ref={fileInputRef} type="file" accept="video/*" disabled={loading || disabled} className="hidden" onChange={(e) => { chooseFile(e.target.files[0]); e.target.value = ""; }} />
           </div>
         )}
+        </div>
 
         {error && <p className="text-sm text-red-600">{error}</p>}
         <input type="text" value={titlePrefix} onChange={(e) => setTitlePrefix(e.target.value)} placeholder="Title prefix (optional, prepended to auto-detected title)" maxLength={200} disabled={loading || disabled} className="w-full bg-white border border-gray-300 rounded-lg px-4 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
