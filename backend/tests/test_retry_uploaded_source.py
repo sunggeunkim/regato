@@ -90,15 +90,30 @@ def _patches():
     ]
 
 
-async def _settle(client, job_id, attempts=300):
+async def _settle(client, job_id, tasks_before):
+    """Wait for the background pipeline run itself, then read the job once.
+
+    Polling the job over HTTP while the run is writing is a race on this
+    suite's database: in-memory SQLite serves every session from one shared
+    connection, so a poll request's session teardown can roll back whatever
+    the run had written and not yet committed. The same race was fixed the
+    same way in test_clip_artifact_naming.py (PR #125). Awaiting the task
+    leaves the run alone with the connection; the one read happens after the
+    run has fully finished.
+    """
     import asyncio
 
-    for _ in range(attempts):
-        res = await client.get(f"/api/jobs/{job_id}")
-        if res.status_code == 200 and res.json()["status"] in ("complete", "failed", "cancelled"):
-            return res.json()
-        await asyncio.sleep(0.02)
-    raise AssertionError(f"job {job_id} never settled")
+    launched = {
+        t
+        for t in asyncio.all_tasks() - tasks_before
+        if t is not asyncio.current_task()
+    }
+    assert launched, f"retry of job {job_id} started no background task"
+    done, pending = await asyncio.wait(launched, timeout=10)
+    assert not pending, f"job {job_id} never settled"
+    res = await client.get(f"/api/jobs/{job_id}")
+    assert res.status_code == 200, res.text
+    return res.json()
 
 
 async def _uploaded_job(db, *, job_id, source_type="upload", source_url=None):
@@ -133,6 +148,9 @@ async def test_retrying_an_uploaded_job_with_a_new_prompt_completes(user_client,
     for p in patchers:
         p.start()
     try:
+        import asyncio
+
+        tasks_before = asyncio.all_tasks()
         res = await user_client.post(
             "/api/jobs/ru-job-1/retry-with-prompt",
             json={"system_prompt": "Find the best bits", "title": "Second attempt"},
@@ -140,7 +158,7 @@ async def test_retrying_an_uploaded_job_with_a_new_prompt_completes(user_client,
         assert res.status_code == 200, res.text
         new_job_id = res.json()["job_id"]
 
-        settled = await _settle(user_client, new_job_id)
+        settled = await _settle(user_client, new_job_id, tasks_before)
     finally:
         for p in patchers:
             p.stop()
@@ -169,12 +187,15 @@ async def test_retrying_a_youtube_job_with_a_new_prompt_still_works(user_client,
     for p in patchers:
         p.start()
     try:
+        import asyncio
+
+        tasks_before = asyncio.all_tasks()
         res = await user_client.post(
             "/api/jobs/ru-job-2/retry-with-prompt",
             json={"system_prompt": "Find the best bits"},
         )
         assert res.status_code == 200, res.text
-        settled = await _settle(user_client, res.json()["job_id"])
+        settled = await _settle(user_client, res.json()["job_id"], tasks_before)
     finally:
         for p in patchers:
             p.stop()
