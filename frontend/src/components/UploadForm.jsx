@@ -14,6 +14,15 @@ import {
 } from "../api";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import TemplateSelector from "./TemplateSelector";
+import {
+  activeSource,
+  canSubmit,
+  emptySource,
+  fileChipLabel,
+  urlLocked,
+  withFile,
+  withoutFile,
+} from "../uploadSource";
 
 const ALL_PLATFORMS = [
   { key: "instagram", label: "Instagram" },
@@ -22,13 +31,19 @@ const ALL_PLATFORMS = [
 ];
 
 export default function UploadForm({ onJobCreated, disabled, projectId = null }) {
-  const [url, setUrl] = useState("");
+  // The job's source: a YouTube URL or a chosen file, never both. The rules
+  // live in uploadSource.js; this component only holds the state.
+  const [source, setSource] = useState(emptySource());
   const [title, setTitle] = useState("");
   const [platforms, setPlatforms] = useState(["universal"]);
   const [useUniversalExport, setUseUniversalExport] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
   const [dragOver, setDragOver] = useState(false);
+  // Fraction of the file sent, or null when no upload is in flight.
+  const [uploadProgress, setUploadProgress] = useState(null);
   const fileInputRef = useRef(null);
+  const abortRef = useRef(null);
 
   // Mode: "ai" | "manual" | "scene" | "story"
   const [mode, setMode] = useState("ai");
@@ -202,56 +217,60 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     return options;
   };
 
-  const hasValidSegments =
-    mode === "manual" &&
-    segments.some(
-      (s) =>
-        s.start !== "" &&
-        s.end !== "" &&
-        parseFloat(s.end) > parseFloat(s.start)
-    );
+  const submittable = canSubmit({
+    source,
+    mode,
+    segments,
+    platformCount: platforms.length,
+    busy: loading || disabled,
+  });
 
-  const canSubmit =
-    platforms.length > 0 &&
-    !loading &&
-    !disabled &&
-    (mode === "ai" || mode === "scene" || mode === "story" || hasValidSegments);
-
-  const handleSubmitURL = async (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!url.trim() || !canSubmit) return;
+    if (!submittable) return;
+    setError(null);
     setLoading(true);
     try {
-      const result = await createJobFromURL(url.trim(), projectId, title.trim() || null, platformsStr, buildOptions());
+      let result;
+      if (activeSource(source) === "file") {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setUploadProgress(0);
+        result = await createJobFromFile(source.file, projectId, title.trim() || null, platformsStr, buildOptions(), {
+          onProgress: setUploadProgress,
+          signal: controller.signal,
+        });
+      } else {
+        result = await createJobFromURL(source.url.trim(), projectId, title.trim() || null, platformsStr, buildOptions());
+      }
       onJobCreated(result.job_id);
-      setUrl("");
+      setSource(emptySource());
       setTitle("");
     } catch (err) {
-      console.error("Failed to create job:", err);
+      // A cancelled upload is the user changing their mind, not a failure.
+      if (err?.name !== "AbortError") {
+        console.error("Failed to create job:", err);
+        setError(err?.message || "Failed to create job");
+      }
     } finally {
       setLoading(false);
+      setUploadProgress(null);
+      abortRef.current = null;
     }
   };
 
-  const handleFileUpload = async (file) => {
-    if (!file || !canSubmit) return;
-    setLoading(true);
-    try {
-      const result = await createJobFromFile(file, projectId, title.trim() || null, platformsStr, buildOptions());
-      onJobCreated(result.job_id);
-      setTitle("");
-    } catch (err) {
-      console.error("Failed to upload file:", err);
-    } finally {
-      setLoading(false);
-    }
+  // Selecting a file only chooses it - the one submit button starts the job,
+  // so the options below still apply to an upload.
+  const chooseFile = (file) => {
+    if (!file) return;
+    setSource((prev) => withFile(prev, file));
+    setError(null);
   };
 
   const handleDrop = (e) => {
     e.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file && file.type.startsWith("video/")) handleFileUpload(file);
+    chooseFile(e.dataTransfer.files[0]);
   };
 
   const handleLoadVersion = (e) => {
@@ -376,18 +395,53 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
         </button>
       </div>
 
-      <form onSubmit={handleSubmitURL} className="space-y-3">
+      <form onSubmit={handleSubmit} className="space-y-3">
         <div className="flex gap-3">
-          <input type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste a YouTube URL..." disabled={loading || disabled} className="flex-1 bg-white border border-gray-300 rounded-lg px-4 py-3 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
+          <input type="text" value={source.url} onChange={(e) => setSource({ ...source, url: e.target.value })} placeholder="Paste a YouTube URL..." disabled={loading || disabled || urlLocked(source)} className="flex-1 bg-white border border-gray-300 rounded-lg px-4 py-3 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
           <button
             type="submit"
-            disabled={!url.trim() || !canSubmit}
+            disabled={!submittable}
             className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium px-6 py-3 rounded-lg transition-colors"
             title="Process this video and automatically generate short-form clips"
           >
             {loading ? "Processing..." : "Create Clips"}
           </button>
         </div>
+
+        {/* File source: a visible peer of the URL, directly below it. */}
+        {source.file ? (
+          <div className="flex items-center gap-3 border border-gray-300 rounded-lg px-4 py-3">
+            <span className="text-sm text-gray-700 truncate">{fileChipLabel(source.file)}</span>
+            {uploadProgress !== null ? (
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                <div className="flex-1 h-2 bg-gray-200 rounded-full overflow-hidden">
+                  <div className="h-full bg-blue-600 rounded-full transition-all" style={{ width: `${Math.round(uploadProgress * 100)}%` }} />
+                </div>
+                <span className="text-xs text-gray-500 w-9 text-right">{Math.round(uploadProgress * 100)}%</span>
+                <button type="button" onClick={() => abortRef.current?.abort()} className="text-sm text-red-500 hover:text-red-600">
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button type="button" onClick={() => setSource(withoutFile(source))} className="ml-auto text-gray-400 hover:text-red-500" title="Remove file">
+                ✕
+              </button>
+            )}
+          </div>
+        ) : (
+          <div
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
+            className={`border-2 border-dashed rounded-lg px-4 py-3 text-center cursor-pointer transition-colors ${dragOver ? "border-blue-500 bg-blue-500/10" : "border-gray-300 hover:border-gray-400"} ${disabled || loading ? "opacity-50 pointer-events-none" : ""}`}
+          >
+            <p className="text-sm text-gray-500">{dragOver ? "Drop video here" : "...or upload a video file (drag & drop or click to browse)"}</p>
+            <input ref={fileInputRef} type="file" accept="video/*" className="hidden" onChange={(e) => { chooseFile(e.target.files[0]); e.target.value = ""; }} />
+          </div>
+        )}
+
+        {error && <p className="text-sm text-red-600">{error}</p>}
         <input type="text" value={titlePrefix} onChange={(e) => setTitlePrefix(e.target.value)} placeholder="Title prefix (optional, prepended to auto-detected title)" maxLength={200} disabled={loading || disabled} className="w-full bg-white border border-gray-300 rounded-lg px-4 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
         <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional, auto-detected for YouTube)" disabled={loading || disabled} className="w-full bg-white border border-gray-300 rounded-lg px-4 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 disabled:opacity-50" />
 
@@ -589,18 +643,6 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
           </div>
         )}
       </form>
-
-      {/* File Upload Drop Zone */}
-      <div
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={handleDrop}
-        onClick={() => fileInputRef.current?.click()}
-        className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${dragOver ? "border-blue-500 bg-blue-500/10" : "border-gray-300 hover:border-gray-400"} ${disabled ? "opacity-50 pointer-events-none" : ""}`}
-      >
-        <p className="text-gray-500">{dragOver ? "Drop video here" : "Or drag & drop a video file"}</p>
-        <input ref={fileInputRef} type="file" accept="video/*" className="hidden" onChange={(e) => handleFileUpload(e.target.files[0])} />
-      </div>
     </div>
   );
 }

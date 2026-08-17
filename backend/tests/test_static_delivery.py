@@ -229,3 +229,25 @@ def test_tiny_answers_are_left_alone(directives):
     """A few hundred bytes cost more to compress than the header saves."""
     minimum = _values(directives, "gzip_min_length")
     assert minimum and int(minimum[0]) >= 256
+
+
+API = ("server", "location /api/")
+
+
+def test_the_proxy_does_not_cap_upload_size(directives):
+    """nginx's default request body ceiling is 1 MB, so a config that says
+    nothing rejects every real video upload with a 413 before the backend's
+    own limit is ever consulted. `0` disables the proxy's ceiling on purpose:
+    the backend enforces `UPLOAD_MAX_SIZE_MB` while the bytes stream past and
+    cleans up the partial file, and a second copy of that number here would
+    drift silently the day someone changes the env var."""
+    assert _values(directives, "client_max_body_size", API) == ["0"]
+
+
+def test_an_upload_streams_through_the_proxy_rather_than_spooling(directives):
+    """By default nginx writes the whole request body to its own disk before
+    forwarding a byte, so a 2 GB upload is written twice, the backend's
+    streamed size check cannot refuse an oversized file until the transfer is
+    already over, and the browser's progress bar measures bytes vanishing
+    into a spool rather than bytes arriving."""
+    assert _values(directives, "proxy_request_buffering", API) == ["off"]
