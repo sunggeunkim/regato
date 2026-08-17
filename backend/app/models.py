@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -87,7 +88,13 @@ class StorySuggestion(BaseModel):
     narrative_arc: str
     virality_score: int = Field(ge=1, le=10)
     reasoning: str
-    transition: str = "crossfade"  # "cut" or "crossfade"
+    # A Literal, not a str with a comment: this model IS the JSON schema the
+    # LLM's structured output is decoded against, and a bare str leaves the
+    # field open for the model to fill with a narrative "transition sentence"
+    # instead of a cut style - which then fails the whole job at the render
+    # stage, after every expensive stage has already run. An enum in the
+    # schema makes anything but these two values impossible to generate.
+    transition: Literal["cut", "crossfade"] = "crossfade"
 
 
 class StoryAnalysisResponse(BaseModel):
