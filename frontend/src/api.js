@@ -1,5 +1,7 @@
 const API_BASE = "/api";
 
+import { postFormWithProgress, refusalError } from "./uploadRequest";
+
 // --- Auth ---
 
 export async function getCurrentUser() {
@@ -39,10 +41,17 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
   if (options.force_transcribe) form.append("force_transcribe", "true");
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
+  // A refusal here used to be returned as if it were a job, so the caller
+  // navigated to a job id of `undefined` and the user saw no reason why.
+  if (!res.ok) throw refusalError(res.status, await res.text());
   return res.json();
 }
 
-export async function createJobFromFile(file, projectId = null, title = null, platforms = null, options = {}) {
+// Uploads go through XMLHttpRequest rather than fetch: a video is minutes on
+// the wire, and fetch can neither report upload progress nor show which is
+// which between "working" and "hung". `onProgress` gets the fraction sent,
+// `signal` cancels mid-transfer.
+export async function createJobFromFile(file, projectId = null, title = null, platforms = null, options = {}, { onProgress, signal } = {}) {
   const form = new FormData();
   form.append("file", file);
   if (projectId) form.append("project_id", projectId);
@@ -60,8 +69,7 @@ export async function createJobFromFile(file, projectId = null, title = null, pl
   if (options.story_config) form.append("story_config", options.story_config);
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
   if (options.force_transcribe) form.append("force_transcribe", "true");
-  const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
-  return res.json();
+  return postFormWithProgress(`${API_BASE}/jobs`, form, { onProgress, signal });
 }
 
 export async function getJob(jobId) {
