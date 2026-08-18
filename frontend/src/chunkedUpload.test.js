@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { nextChunk, resumeKey, runChunkedUpload } from "./chunkedUpload";
+import { forgetUpload, nextChunk, resumeKey, runChunkedUpload } from "./chunkedUpload";
 
 // A stand-in for a File. Only .size, .name and .slice are ever touched, so a
 // plain object does, and the whole thing runs without jsdom.
@@ -149,10 +149,38 @@ describe("picking up where it left off", () => {
     expect(api.begin).toHaveBeenCalled();
   });
 
-  it("forgets the upload once it is finished", async () => {
+  it("still remembers the upload after the last chunk, until a job exists", async () => {
+    // Sending every byte is not the end of it: the job is created in a second
+    // request, and that one can fail. Forgetting here would mean a file that
+    // is already whole on the server gets uploaded again from nothing.
     const store = storeOf();
+    const file = fileOf(15);
 
-    await runChunkedUpload(fileOf(15), { projectId: "p", api: fakeApi({ chunkSize: 10 }), store });
+    await runChunkedUpload(file, { projectId: "p", api: fakeApi({ chunkSize: 10 }), store });
+
+    expect(store.get(resumeKey(file, "p"))).toMatchObject({ uploadId: "u-1" });
+  });
+
+  it("does not begin again when a finished upload is retried", async () => {
+    // The case that matters: every byte went, the job creation failed, the
+    // user presses the button again.
+    const api = fakeApi({ chunkSize: 10, existing: { size_bytes: 15, received_bytes: 15 } });
+    const file = fileOf(15);
+    const store = storeOf({ [resumeKey(file, "p")]: { uploadId: "u-1", size: 15 } });
+
+    const result = await runChunkedUpload(file, { projectId: "p", api, store });
+
+    expect(api.begin).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+    expect(result.uploadId).toBe("u-1");
+  });
+
+  it("is forgotten once the caller says the job exists", () => {
+    const store = storeOf();
+    const file = fileOf(15);
+    store.set(resumeKey(file, "p"), { uploadId: "u-1", size: 15 });
+
+    forgetUpload(file, "p", store);
 
     expect(store.map.size).toBe(0);
   });

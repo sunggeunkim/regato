@@ -16,7 +16,7 @@ import {
   listTemplates,
   createTemplate,
 } from "../api";
-import { runChunkedUpload, resumeKey } from "../chunkedUpload";
+import { runChunkedUpload, resumeKey, forgetUpload } from "../chunkedUpload";
 import { uploadStore } from "../uploadStore";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import TemplateSelector from "./TemplateSelector";
@@ -263,6 +263,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
           signal: controller.signal,
         });
         result = await createJobFromUpload(uploadId, projectId, title.trim() || null, platformsStr, buildOptions());
+        // Only now is the transfer over. Forgetting it any earlier would make
+        // a job creation that failed cost the whole upload again.
+        forgetUpload(source.file, projectId, uploadStore);
       } else {
         result = await createJobFromURL(source.url.trim(), projectId, title.trim() || null, platformsStr, buildOptions());
       }

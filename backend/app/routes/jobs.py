@@ -362,9 +362,7 @@ async def create_job_endpoint(
         source_type = "upload"
         source_url = None
         try:
-            claimed = await upload_session.claim_for_job(
-                db, upload_id, user_id=user.id, job_dir=job_dir
-            )
+            claimed = await upload_session.claim_for_job(db, upload_id, user_id=user.id)
         except LookupError as missing:
             raise HTTPException(status_code=400, detail=str(missing))
         except upload_session.UploadRefused as refusal:
@@ -373,10 +371,10 @@ async def create_job_endpoint(
         source_filename = claimed.filename
         source_key = claimed.source_key
         video_path = job_dir / "source.mp4"
-        await upload_in_thread(
-            get_storage_backend(), video_path, storage_keys.job_source(job_id)
-        )
         source = str(video_path)
+        # The bytes stay staged until this job is committed, below. Moving them
+        # now would survive a rollback that put the session row back, leaving
+        # an upload that says it is resumable and has nothing behind it.
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / "clips").mkdir(exist_ok=True)
 
@@ -410,6 +408,14 @@ async def create_job_endpoint(
         force_transcribe=force_transcribe,
     )
     await db.commit()
+
+    if upload_id:
+        # Durable now, so the bytes can move to where the pipeline looks for
+        # them - and the store gets its copy once they are there.
+        await upload_session.place_source(claimed.staged_path, video_path)
+        await upload_in_thread(
+            get_storage_backend(), video_path, storage_keys.job_source(job_id)
+        )
 
     from app.services.pipeline import run_pipeline
     _launch(run_pipeline(job.id, source, deps=_pipeline_deps(session_maker)))

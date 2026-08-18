@@ -39,8 +39,11 @@ function abortError() {
  *
  * Resolves with the upload's id, which is what turns into a job. Rejects with
  * an AbortError if cancelled, leaving the transfer where it stopped so it can
- * be picked up again - cancelling is a pause, not a discard. Throwing away the
- * bytes is what `api.discard` is for, and the caller decides when.
+ * be picked up again - cancelling is a pause, not a discard.
+ *
+ * The transfer stays remembered even once every byte has gone, because it is
+ * not a job until a second request says so. `forgetUpload` is how the caller
+ * closes it out, and `api.discard` is how the bytes are thrown away.
  */
 export async function runChunkedUpload(
   file,
@@ -122,6 +125,20 @@ export async function runChunkedUpload(
     report(offset);
   }
 
-  store?.remove(key);
+  // Deliberately *not* forgotten here. Every byte has gone, but the upload is
+  // not a job yet - that is a second request, and it can fail. Forgetting now
+  // would mean a file already sitting whole on the server gets sent again from
+  // nothing, which is the one case resuming exists for. The caller forgets it
+  // once a job exists.
   return { uploadId };
+}
+
+/**
+ * Forget a transfer, once it has become a job or been given up on.
+ *
+ * Separate from the upload itself because finishing the bytes and finishing
+ * the job are different moments, and only the caller knows the second one.
+ */
+export function forgetUpload(file, projectId, store) {
+  store?.remove(resumeKey(file, projectId));
 }

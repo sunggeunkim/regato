@@ -84,10 +84,15 @@ class OffsetMismatch(Exception):
 
 @dataclass(frozen=True)
 class ClaimedUpload:
-    """What a finished upload leaves for the job being created from it."""
+    """What a finished upload leaves for the job being created from it.
+
+    `staged_path` is where the bytes still are. They stay there until the job
+    that claimed them is durable - see `place_source`.
+    """
 
     source_key: str
     filename: str | None
+    staged_path: Path
 
 
 def max_upload_bytes() -> int:
@@ -191,12 +196,21 @@ def _write_at(path: Path, offset: int, chunk: bytes) -> None:
         os.close(fd)
 
 
-async def claim_for_job(db, upload_id: str, *, user_id: str, job_dir: Path) -> ClaimedUpload:
-    """Turn a finished transfer into a job's source video.
+async def claim_for_job(db, upload_id: str, *, user_id: str) -> ClaimedUpload:
+    """Take a finished transfer for a job, without yet moving its bytes.
 
     Raises `LookupError` when there is no such session for this person, which
     covers one already claimed - the row is gone either way, and a client that
     lost track deserves the same answer as one asking about nothing.
+
+    The bytes deliberately do *not* move here. This runs inside the request's
+    transaction, and removing the row is only flushed, so anything that raises
+    before the caller commits rolls it back and the upload is resumable again.
+    A rename cannot be rolled back with it - the filesystem knows nothing about
+    the transaction - so moving the file here would leave a restored session
+    row insisting the transfer is resumable while its bytes sat somewhere else
+    entirely, under a job that was never created and which nothing sweeps.
+    The caller commits, then calls `place_source`.
     """
     async with _lock_for(upload_id):
         session = (
@@ -224,14 +238,25 @@ async def claim_for_job(db, upload_id: str, *, user_id: str, job_dir: Path) -> C
         # not per retry, which is what ADR 0005 rules out.
         source_key = await asyncio.to_thread(digest_file, path)
 
-        # The row goes before the bytes move, so a crash mid-rename leaves an
-        # unowned file the sweep collects rather than a session pointing at
-        # somewhere it no longer is.
         await db.delete(session)
         await db.flush()
 
-        await asyncio.to_thread(_move_into_place, path, job_dir / "source.mp4")
-        return ClaimedUpload(source_key=source_key, filename=filename)
+        return ClaimedUpload(
+            source_key=source_key, filename=filename, staged_path=path
+        )
+
+
+async def place_source(staged: Path, destination: Path) -> None:
+    """Move a claimed upload's bytes to where the job expects to find them.
+
+    Called *after* the job is committed, so the two states either side of this
+    are both consistent: before it, the session row is intact and the bytes are
+    still staged, so the transfer is resumable; after it, the job exists and
+    its source is where the pipeline looks. The window between the commit and
+    this is the one place a failure leaves a job with no source, and such a job
+    is marked failed by `fail_stranded_jobs` at the next restart.
+    """
+    await asyncio.to_thread(_move_into_place, staged, destination)
 
 
 def _move_into_place(part: Path, destination: Path) -> None:

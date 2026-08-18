@@ -28,6 +28,7 @@ from app.services.upload_session import (
     begin_upload,
     claim_for_job,
     discard_upload,
+    place_source,
     received_offset,
     staged_path,
     sweep_abandoned_uploads,
@@ -71,7 +72,8 @@ async def test_a_video_sent_in_pieces_is_the_same_video(db, tmp_path):
     await _send_all(db, session, payload, piece=4096)
     job_dir = tmp_path / "job"
     job_dir.mkdir()
-    claimed = await claim_for_job(db, session.id, user_id="user-1", job_dir=job_dir)
+    claimed = await claim_for_job(db, session.id, user_id="user-1")
+    await place_source(claimed.staged_path, job_dir / "source.mp4")
 
     assert claimed.source_key == f"sha256:{hashlib.sha256(payload).hexdigest()}"
     assert (job_dir / "source.mp4").read_bytes() == payload
@@ -87,11 +89,7 @@ async def test_the_same_bytes_split_differently_are_one_video(db, tmp_path):
     for index, piece in enumerate((1024, 7919)):
         session = await _begin(db, await _project(db, f"p{index}"), size=len(payload))
         await _send_all(db, session, payload, piece=piece)
-        job_dir = tmp_path / f"job{index}"
-        job_dir.mkdir()
-        keys.append(
-            (await claim_for_job(db, session.id, user_id="user-1", job_dir=job_dir)).source_key
-        )
+        keys.append((await claim_for_job(db, session.id, user_id="user-1")).source_key)
 
     assert keys[0] == keys[1]
 
@@ -166,7 +164,7 @@ async def test_an_unfinished_upload_cannot_become_a_job(db, tmp_path):
     await append_chunk(db, session, offset=0, chunk=b"w" * 60)
 
     with pytest.raises(UploadRefused):
-        await claim_for_job(db, session.id, user_id="user-1", job_dir=tmp_path)
+        await claim_for_job(db, session.id, user_id="user-1")
 
 
 @pytest.mark.asyncio
@@ -175,14 +173,10 @@ async def test_an_upload_can_only_become_one_job(db, tmp_path):
     payload = b"once" * 100
     session = await _begin(db, await _project(db), size=len(payload))
     await _send_all(db, session, payload, piece=len(payload))
-    first = tmp_path / "first"
-    first.mkdir()
-    await claim_for_job(db, session.id, user_id="user-1", job_dir=first)
+    await claim_for_job(db, session.id, user_id="user-1")
 
-    second = tmp_path / "second"
-    second.mkdir()
     with pytest.raises(LookupError):
-        await claim_for_job(db, session.id, user_id="user-1", job_dir=second)
+        await claim_for_job(db, session.id, user_id="user-1")
 
 
 @pytest.mark.asyncio
@@ -192,9 +186,13 @@ async def test_claiming_leaves_nothing_staged_behind(db, tmp_path):
     await _send_all(db, session, payload, piece=len(payload))
     part = staged_path(session.id)
 
-    await claim_for_job(db, session.id, user_id="user-1", job_dir=tmp_path)
+    claimed = await claim_for_job(db, session.id, user_id="user-1")
+    # Still staged: the bytes wait for the job to be durable before they move.
+    assert part.exists()
+    await place_source(claimed.staged_path, tmp_path / "source.mp4")
 
     assert not part.exists()
+    assert (tmp_path / "source.mp4").read_bytes() == payload
 
 
 @pytest.mark.asyncio
@@ -204,7 +202,7 @@ async def test_only_the_person_who_began_an_upload_may_use_it(db, tmp_path):
     await _send_all(db, session, payload, piece=len(payload))
 
     with pytest.raises(LookupError):
-        await claim_for_job(db, session.id, user_id="someone-else", job_dir=tmp_path)
+        await claim_for_job(db, session.id, user_id="someone-else")
 
 
 @pytest.mark.asyncio

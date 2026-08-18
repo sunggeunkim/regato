@@ -226,3 +226,40 @@ async def test_a_rejected_job_leaves_no_orphan_directory(user_client, db):
     await user_client.post("/api/jobs", data={"project_id": project_id, "upload_id": upload_id})
 
     assert set((settings.data_dir / "jobs").glob("*")) == before
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_claiming_leaves_the_upload_resumable(
+    user_client, db, monkeypatch
+):
+    """The staged file must not move until the job is durable.
+
+    `get_db` commits at the end of the request and rolls back on any
+    exception, so a `db.delete` that has only been flushed comes back. A
+    rename does not: the filesystem knows nothing about the transaction. Move
+    the bytes first and a rollback leaves a session row insisting the upload is
+    resumable while its bytes sit somewhere else entirely, under a job that was
+    never created and which nothing sweeps.
+    """
+    from app.routes import jobs as jobs_route
+
+    payload = b"survives" * 50
+    project_id = await _project(db)
+    upload_id = (await _begin(user_client, project_id, size=len(payload))).json()["upload_id"]
+    await user_client.put(f"/api/uploads/{upload_id}?offset=0", content=payload)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("anything at all, after the claim")
+
+    monkeypatch.setattr(jobs_route, "create_job", _boom)
+
+    with pytest.raises(RuntimeError):
+        await user_client.post(
+            "/api/jobs", data={"project_id": project_id, "upload_id": upload_id}
+        )
+
+    # The session is still there, and so are its bytes, exactly as they were.
+    state = await user_client.get(f"/api/uploads/{upload_id}")
+    assert state.status_code == 200
+    assert state.json()["received_bytes"] == len(payload)
+    assert staged_path(upload_id).read_bytes() == payload
