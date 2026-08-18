@@ -8,6 +8,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
+# A JavaScript runtime, for yt-dlp rather than for us.
+#
+# YouTube's player is JavaScript, and yt-dlp has to run part of it to work out
+# the URLs of the good formats. Without a runtime it says so - "YouTube
+# extraction without a JS runtime has been deprecated" - and falls back to a
+# restricted client that YouTube is steadily closing off, which is how this
+# image ended up seeing exactly one format for a video that has seven, and that
+# one 360p. Deno is the runtime yt-dlp enables by default.
+#
+# Copied from the published binary image rather than installed, the same way
+# uv is above: one pinned version, no install script, no extra layers.
+COPY --from=denoland/deno:bin-2.9.5 /deno /usr/local/bin/deno
+
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
