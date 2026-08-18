@@ -85,6 +85,19 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
         # the real video will then reuse - would be named after a video these
         # bytes are not of. See ADR 0005 and ADR 0006.
         "noplaylist": True,
+        # Let yt-dlp fetch the JavaScript that unlocks YouTube's media URLs.
+        #
+        # YouTube signs those URLs, and the signature is computed by JavaScript
+        # in its player. yt-dlp runs that with deno (installed in the image),
+        # but the *solver* it runs is shipped separately and is not fetched
+        # unless this says so. Without it the signature is not solved, the URLs
+        # are handed to the downloader unsigned, and every one of them comes
+        # back "HTTP Error 403: Forbidden" - after extraction has apparently
+        # succeeded, which is what makes it so confusing to read.
+        #
+        # Both halves are needed and neither is enough alone: verified against
+        # production, where deno alone still 403s and this alone downloads.
+        "remote_components": ["ejs:github"],
     }
 
     if settings.ytdlp_cookies_from_browser:
