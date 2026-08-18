@@ -320,3 +320,53 @@ async def test_a_claim_that_loses_a_race_reads_as_already_used(db, monkeypatch):
 
     with pytest.raises(LookupError):
         await claim_for_job(db, session.id, user_id="user-1")
+
+
+@pytest.mark.asyncio
+async def test_giving_up_never_removes_bytes_it_could_not_release(db, monkeypatch):
+    """The ordering that keeps a claim in flight safe.
+
+    A claim releases its per-upload lock before its transaction commits, so a
+    discard can acquire that lock while the claim is still in the air. If the
+    file went first, the discard would delete bytes a job about to be committed
+    still needs - leaving a job with no source video and nothing to run.
+
+    So the row goes first. Failing to take the row means somebody else already
+    has this upload, and its bytes are no longer ours to remove.
+    """
+    from sqlalchemy.orm.exc import StaleDataError
+
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"keep" * 10)
+    part = staged_path(session.id)
+
+    async def _row_already_taken():
+        raise StaleDataError("0 were matched")
+
+    monkeypatch.setattr(db, "flush", _row_already_taken)
+
+    with pytest.raises(LookupError):
+        await discard_upload(db, session)
+
+    assert part.exists(), "bytes of an upload somebody else claimed were deleted"
+
+
+@pytest.mark.asyncio
+async def test_an_overrun_never_removes_bytes_it_could_not_release(db, monkeypatch):
+    """Same ordering, same reason, on the path that gives up on an upload for
+    sending more than it declared."""
+    from sqlalchemy.orm.exc import StaleDataError
+
+    session = await _begin(db, await _project(db), size=50)
+    await append_chunk(db, session, offset=0, chunk=b"a" * 10)
+    part = staged_path(session.id)
+
+    async def _row_already_taken():
+        raise StaleDataError("0 were matched")
+
+    monkeypatch.setattr(db, "flush", _row_already_taken)
+
+    with pytest.raises(LookupError):
+        await append_chunk(db, session, offset=10, chunk=b"b" * 100)
+
+    assert part.exists()

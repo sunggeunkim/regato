@@ -69,6 +69,25 @@ class UploadRefused(Exception):
     """The upload cannot be accepted as asked - too large, or not finished."""
 
 
+async def _release_row(db, session: UploadSession) -> None:
+    """Give up this upload's row, or say it was never ours to give up.
+
+    Always before its bytes are touched. A claim releases its per-upload lock
+    before its transaction commits, so a give-up can hold that lock while a
+    claim is still in the air; removing the file first would delete bytes a job
+    about to be committed still needs, leaving a job with no source video and
+    nothing to run. Taking the row first means the loser blocks on the row and
+    finds out before it has removed anything.
+    """
+    try:
+        await db.delete(session)
+        await db.flush()
+    except StaleDataError as taken:
+        # The row went between reading it and removing it: somebody else has
+        # this upload. Its bytes are no longer ours to remove.
+        raise LookupError("upload not found or already used") from taken
+
+
 class OffsetMismatch(Exception):
     """A chunk arrived somewhere other than where the file currently ends.
 
@@ -169,9 +188,8 @@ async def append_chunk(db, session: UploadSession, *, offset: int, chunk: bytes)
             # rather than truncating: a client that overran its own declared
             # size has lost the plot, and leaving a half file for it to resume
             # into is worse than making it start again.
+            await _release_row(db, session)
             await _remove_staged(session.id)
-            await db.delete(session)
-            await db.flush()
             raise UploadRefused(f"File exceeds {settings.upload_max_size_mb} MB limit")
 
         await asyncio.to_thread(_write_at, path, offset, chunk)
@@ -248,15 +266,7 @@ async def claim_for_job(db, upload_id: str, *, user_id: str) -> ClaimedUpload:
         # not per retry, which is what ADR 0005 rules out.
         source_key = await asyncio.to_thread(digest_file, path)
 
-        try:
-            await db.delete(session)
-            await db.flush()
-        except StaleDataError as lost:
-            # The row went between reading it and removing it, which means
-            # another request claimed this upload first. That is an ordinary
-            # outcome with an ordinary answer - the same one an upload that
-            # never existed gets - rather than a crash.
-            raise LookupError("upload not found or already used") from lost
+        await _release_row(db, session)
 
         return ClaimedUpload(
             source_key=source_key, filename=filename, staged_path=path
@@ -304,9 +314,8 @@ def _move_into_place(part: Path, destination: Path) -> None:
 async def discard_upload(db, session: UploadSession) -> None:
     """Give up on a transfer and take its bytes with it."""
     async with _lock_for(session.id):
+        await _release_row(db, session)
         await _remove_staged(session.id)
-        await db.delete(session)
-        await db.flush()
 
 
 async def sweep_abandoned_uploads(db) -> int:
@@ -328,8 +337,11 @@ async def sweep_abandoned_uploads(db) -> int:
         if touched > cutoff:
             live_ids.add(session.id)
             continue
-        await _remove_staged(session.id)
+        # Row then bytes, as everywhere else. Nothing races a startup sweep,
+        # but a file that disagreed with the rule stated above would read as a
+        # second opinion about it.
         await db.delete(session)
+        await _remove_staged(session.id)
         swept += 1
     await db.flush()
 

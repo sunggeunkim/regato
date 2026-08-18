@@ -121,6 +121,11 @@ async def append_chunk_endpoint(
         received = await upload_session.append_chunk(
             db, session, offset=offset, chunk=bytes(chunk)
         )
+    except LookupError:
+        # Claimed by another request while this chunk was arriving, so there is
+        # no longer an upload here to add to.
+        await db.commit()
+        raise HTTPException(status_code=404, detail="Upload not found")
     except upload_session.OffsetMismatch as mismatch:
         await db.commit()
         return JSONResponse(
@@ -163,6 +168,11 @@ async def discard_upload_endpoint(
 ):
     """Give up on a transfer now rather than leaving it for the sweep."""
     session = await _own_session(db, upload_id, user)
-    await upload_session.discard_upload(db, session)
+    try:
+        await upload_session.discard_upload(db, session)
+    except LookupError:
+        # Claimed while this was being asked for. Its bytes belong to a job
+        # now, so there is nothing here to give up on.
+        raise HTTPException(status_code=404, detail="Upload not found")
     await db.commit()
     return Response(status_code=204)
