@@ -29,6 +29,7 @@ import yt_dlp
 
 BACKEND = Path(__file__).resolve().parents[1]
 DOCKERFILE = BACKEND / "Dockerfile"
+DOWNLOADER = BACKEND / "app" / "services" / "downloader.py"
 
 #: Where YouTube extraction was last known good, as (year, month, day).
 #:
@@ -93,3 +94,26 @@ def test_the_runtime_is_pinned_rather_than_floating():
         assert ":" in image and not image.endswith(":latest"), (
             f"{image} is not pinned to a version"
         )
+
+
+def test_the_downloader_lets_ytdlp_fetch_the_challenge_solver():
+    """The other half of running YouTube's JavaScript, and the one not in the
+    image at all.
+
+    A runtime with nothing to run gets you no further: the solver yt-dlp
+    executes ships separately and is not fetched unless asked. Without it the
+    URL signature is never solved, the downloader is handed unsigned URLs, and
+    every one returns 403 - *after* extraction has apparently succeeded, which
+    is what made this so hard to read. Verified against production: deno alone
+    still 403s, and this turns the same request into a completed download.
+
+    Read as text because the options are built inside the download call and
+    there is nothing to import; the Dockerfile above is read the same way.
+    """
+    source = DOWNLOADER.read_text()
+
+    assert "remote_components" in source, (
+        "yt-dlp is not allowed to fetch its challenge solver, so YouTube URLs "
+        "will be unsigned and every download will 403"
+    )
+    assert "ejs" in source
