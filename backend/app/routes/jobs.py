@@ -23,7 +23,7 @@ from app.services.pipeline import (
     request_cancel,
 )
 from app.services.source_cache import SourceDigest, source_key_for_url
-from app.services import storage_keys
+from app.services import storage_keys, upload_session
 from app.services.storage import (
     copy_in_thread,
     delete_prefix_in_thread,
@@ -97,6 +97,10 @@ def _strip_copy_marker(title: str) -> str:
 async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
     file: UploadFile | None = File(default=None),
+    # A video that arrived in chunks and is waiting to be claimed. This is how
+    # every upload arrives from the browser; `file` is the older single-request
+    # form, which cannot cross a proxy that caps a body at 100 MB.
+    upload_id: str | None = Form(default=None),
     project_id: str | None = Form(default=None),
     title: str | None = Form(default=None),
     platforms: str | None = Form(default=None),
@@ -120,8 +124,10 @@ async def create_job_endpoint(
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
 ):
-    if not youtube_url and not file:
-        raise HTTPException(status_code=400, detail="Provide youtube_url or file")
+    if not youtube_url and not file and not upload_id:
+        raise HTTPException(
+            status_code=400, detail="Provide youtube_url, upload_id or file"
+        )
 
     if youtube_url:
         from app.services.downloader import validate_url
@@ -303,8 +309,6 @@ async def create_job_endpoint(
 
     job_id = str(uuid.uuid4())
     job_dir = settings.data_dir / "jobs" / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / "clips").mkdir(exist_ok=True)
 
     if youtube_url:
         source_type = "youtube"
@@ -353,10 +357,34 @@ async def create_job_endpoint(
                     # the prefix baked into it and drops this request's own.
                     title = f"{marker} - {base_title}"
                     title_prefix = None
+    elif upload_id:
+        # The bytes are already here; this is where they become a job. Nothing
+        # is created until the claim succeeds, so a refusal below leaves the
+        # upload intact and resumable rather than making somebody send a
+        # gigabyte again to fix a form field.
+        source_type = "upload"
+        source_url = None
+        try:
+            claimed = await upload_session.claim_for_job(
+                db, upload_id, user_id=user.id, job_dir=job_dir
+            )
+        except LookupError as missing:
+            raise HTTPException(status_code=400, detail=str(missing))
+        except upload_session.UploadRefused as refusal:
+            raise HTTPException(status_code=400, detail=str(refusal))
+
+        source_filename = claimed.filename
+        source_key = claimed.source_key
+        video_path = job_dir / "source.mp4"
+        await upload_in_thread(
+            get_storage_backend(), video_path, storage_keys.job_source(job_id)
+        )
+        source = str(video_path)
     else:
         source_type = "upload"
         source_url = None
         source_filename = file.filename
+        job_dir.mkdir(parents=True, exist_ok=True)
         video_path = job_dir / "source.mp4"
 
         # Stream file to disk while enforcing size limit
@@ -389,6 +417,9 @@ async def create_job_endpoint(
         source_key = digest.key()
         await upload_in_thread(get_storage_backend(), video_path, storage_keys.job_source(job_id))
         source = str(video_path)
+
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "clips").mkdir(exist_ok=True)
 
     if not title and source_type == "upload":
         title = source_filename

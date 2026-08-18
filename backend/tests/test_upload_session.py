@@ -1,0 +1,295 @@
+"""A video arriving in pieces, before any job exists for it.
+
+Cloudflare refuses a request body over 100 MB at its own edge, so a source
+video cannot be sent in one piece over the public site at all. It is staged
+instead: a session is begun, chunks are appended to one file in order, and the
+finished file is claimed into a job.
+
+The invariant that matters most here is that a video split into pieces is still
+the same video. A key built from chunks has to equal the key built from the
+same bytes in one lump, or the transcript store would file one recording under
+two identities.
+"""
+
+import asyncio
+import hashlib
+import os
+import time
+
+import pytest
+
+from app.config import settings
+from app.db_models import Project, UploadSession
+from app.services import upload_session
+from app.services.upload_session import (
+    OffsetMismatch,
+    UploadRefused,
+    append_chunk,
+    begin_upload,
+    claim_for_job,
+    discard_upload,
+    received_offset,
+    staged_path,
+    sweep_abandoned_uploads,
+)
+
+
+async def _project(db, name="Uploads"):
+    project = Project(user_id="user-1", name=name)
+    db.add(project)
+    await db.flush()
+    return project.id
+
+
+async def _begin(db, project_id, *, size, filename="sermon.mp4", user_id="user-1"):
+    session = await begin_upload(
+        db,
+        user_id=user_id,
+        project_id=project_id,
+        filename=filename,
+        size_bytes=size,
+    )
+    await db.flush()
+    return session
+
+
+async def _send_all(db, session, payload, *, piece=7):
+    """Append the whole payload the way a browser would, in order."""
+    offset = 0
+    while offset < len(payload):
+        chunk = payload[offset : offset + piece]
+        offset = await append_chunk(db, session, offset=offset, chunk=chunk)
+    return offset
+
+
+@pytest.mark.asyncio
+async def test_a_video_sent_in_pieces_is_the_same_video(db, tmp_path):
+    """The whole point: chunking must not change the identity of the bytes."""
+    payload = bytes(range(256)) * 9_000
+    session = await _begin(db, await _project(db), size=len(payload))
+
+    await _send_all(db, session, payload, piece=4096)
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    claimed = await claim_for_job(db, session.id, user_id="user-1", job_dir=job_dir)
+
+    assert claimed.source_key == f"sha256:{hashlib.sha256(payload).hexdigest()}"
+    assert (job_dir / "source.mp4").read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_the_same_bytes_split_differently_are_one_video(db, tmp_path):
+    """Two browsers, two chunk sizes, one recording. Nothing about how it was
+    carried may reach the key."""
+    payload = b"a sermon, in bytes" * 5_000
+    keys = []
+
+    for index, piece in enumerate((1024, 7919)):
+        session = await _begin(db, await _project(db, f"p{index}"), size=len(payload))
+        await _send_all(db, session, payload, piece=piece)
+        job_dir = tmp_path / f"job{index}"
+        job_dir.mkdir()
+        keys.append(
+            (await claim_for_job(db, session.id, user_id="user-1", job_dir=job_dir)).source_key
+        )
+
+    assert keys[0] == keys[1]
+
+
+@pytest.mark.asyncio
+async def test_the_offset_is_the_staged_files_own_size(db):
+    """Not a column. The bytes on disk are the only record of how far we got,
+    so nothing can drift from them."""
+    payload = b"x" * 5_000
+    session = await _begin(db, await _project(db), size=len(payload))
+
+    assert await received_offset(session.id) == 0
+    await append_chunk(db, session, offset=0, chunk=payload[:2_000])
+
+    assert await received_offset(session.id) == 2_000
+    assert staged_path(session.id).stat().st_size == 2_000
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_at_the_wrong_offset_is_refused_and_says_where_to_carry_on(db):
+    """A refusal carries the true offset, so one round trip re-syncs a client
+    that lost an answer rather than a guessing game."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"y" * 30)
+
+    with pytest.raises(OffsetMismatch) as refusal:
+        await append_chunk(db, session, offset=99, chunk=b"y" * 10)
+
+    assert refusal.value.received == 30
+    # And nothing was written: a rejected chunk must not move the offset.
+    assert await received_offset(session.id) == 30
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_sent_twice_does_not_land_twice(db):
+    """The lost-answer case. The server appended, the reply never arrived, the
+    client sends it again - the file must not grow by it twice."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"z" * 40)
+
+    with pytest.raises(OffsetMismatch) as refusal:
+        await append_chunk(db, session, offset=0, chunk=b"z" * 40)
+
+    assert refusal.value.received == 40
+    assert await received_offset(session.id) == 40
+
+
+@pytest.mark.asyncio
+async def test_bytes_beyond_the_declared_size_are_refused(db):
+    session = await _begin(db, await _project(db), size=50)
+
+    with pytest.raises(UploadRefused):
+        await append_chunk(db, session, offset=0, chunk=b"q" * 51)
+
+    assert await received_offset(session.id) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_size_beyond_the_limit_is_refused_before_a_byte_is_sent(db, monkeypatch):
+    """Refused up front, so nobody spends an hour uploading something that was
+    never going to be accepted."""
+    monkeypatch.setattr(settings, "upload_max_size_mb", 1)
+    project_id = await _project(db)
+
+    with pytest.raises(UploadRefused):
+        await _begin(db, project_id, size=2 * 1024 * 1024)
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_upload_cannot_become_a_job(db, tmp_path):
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"w" * 60)
+
+    with pytest.raises(UploadRefused):
+        await claim_for_job(db, session.id, user_id="user-1", job_dir=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_an_upload_can_only_become_one_job(db, tmp_path):
+    """Claiming deletes the row, so the database picks the single winner."""
+    payload = b"once" * 100
+    session = await _begin(db, await _project(db), size=len(payload))
+    await _send_all(db, session, payload, piece=len(payload))
+    first = tmp_path / "first"
+    first.mkdir()
+    await claim_for_job(db, session.id, user_id="user-1", job_dir=first)
+
+    second = tmp_path / "second"
+    second.mkdir()
+    with pytest.raises(LookupError):
+        await claim_for_job(db, session.id, user_id="user-1", job_dir=second)
+
+
+@pytest.mark.asyncio
+async def test_claiming_leaves_nothing_staged_behind(db, tmp_path):
+    payload = b"gone" * 50
+    session = await _begin(db, await _project(db), size=len(payload))
+    await _send_all(db, session, payload, piece=len(payload))
+    part = staged_path(session.id)
+
+    await claim_for_job(db, session.id, user_id="user-1", job_dir=tmp_path)
+
+    assert not part.exists()
+
+
+@pytest.mark.asyncio
+async def test_only_the_person_who_began_an_upload_may_use_it(db, tmp_path):
+    payload = b"mine" * 50
+    session = await _begin(db, await _project(db), size=len(payload))
+    await _send_all(db, session, payload, piece=len(payload))
+
+    with pytest.raises(LookupError):
+        await claim_for_job(db, session.id, user_id="someone-else", job_dir=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_giving_up_removes_the_staged_bytes(db):
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"bye" * 10)
+    part = staged_path(session.id)
+
+    await discard_upload(db, session)
+
+    assert not part.exists()
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_upload_is_swept_with_its_bytes(db):
+    """A day-old transfer nobody came back to. Not an error, just rubbish."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"old" * 10)
+    await db.commit()
+    part = staged_path(session.id)
+    stale = time.time() - (25 * 3600)
+    os.utime(part, (stale, stale))
+
+    swept = await sweep_abandoned_uploads(db)
+
+    assert swept == 1
+    assert not part.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_upload_survives_the_sweep(db):
+    """Someone mid-transfer across a restart keeps their bytes."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"new" * 10)
+    await db.commit()
+
+    assert await sweep_abandoned_uploads(db) == 0
+    assert staged_path(session.id).exists()
+
+
+@pytest.mark.asyncio
+async def test_staged_bytes_with_no_session_are_swept(db):
+    """A crash between writing the file and committing the row leaves a file
+    nothing owns, and nothing else would ever collect it."""
+    orphan = settings.data_dir / "uploads" / "orphan-test-id.part"
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    orphan.write_bytes(b"nobody's")
+    stale = time.time() - (25 * 3600)
+    os.utime(orphan, (stale, stale))
+
+    await sweep_abandoned_uploads(db)
+
+    assert not orphan.exists()
+
+
+@pytest.mark.asyncio
+async def test_appending_does_not_block_the_event_loop(db):
+    """A chunk is megabytes and the writes are blocking, so they belong in a
+    thread. The loop kept serving today's single-request upload badly enough
+    that it wrote the whole file inline."""
+    session = await _begin(db, await _project(db), size=4 * 1024 * 1024)
+    ticks = 0
+
+    async def ticking():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.001)
+            ticks += 1
+
+    ticker = asyncio.create_task(ticking())
+    try:
+        await append_chunk(db, session, offset=0, chunk=b"m" * (4 * 1024 * 1024))
+    finally:
+        ticker.cancel()
+
+    assert ticks > 0, "the loop was frozen for the whole write"
+
+
+def test_the_chunk_size_fits_through_the_proxy():
+    """Cross-layer, and load-bearing precisely because it is invisible.
+
+    A chunk travels over the public site, so it has to fit under two ceilings
+    it cannot see: Cloudflare's 100 MB edge limit, which is the whole reason
+    this feature exists, and the `client_max_body_size` nginx applies to the
+    API. Raising CHUNK_SIZE past either would break uploading again, with a
+    413 from a machine that keeps no log we can read.
+    """
+    assert upload_session.CHUNK_SIZE <= 32 * 1024 * 1024

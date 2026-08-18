@@ -568,6 +568,44 @@ def _index_name(table_name: str, column_name: str) -> str:
     return f"ix_{table_name}_{column_name}"
 
 
+class UploadSession(Base):
+    """A video on its way to the server, before any job exists for it.
+
+    A source video is far too large to arrive in one request - Cloudflare
+    refuses a body over 100 MB at its edge - so the browser sends it in pieces
+    and they are appended to one staged file at
+    ``data_dir/uploads/{id}.part``. This row is what says whose that file is
+    and how big it is meant to get.
+
+    There is deliberately no ``received_bytes`` column. The staged file's own
+    size is how much has landed, so that fact has exactly one copy and cannot
+    drift from the bytes on disk - and a process killed mid-chunk leaves a file
+    whose size is honestly whatever arrived, which is precisely what resuming
+    needs to know. It also means a gigabyte upload writes to the database
+    twice, not once per chunk.
+
+    There is no status column either, because claiming an upload deletes the
+    row: "already used" and "never existed" are then the same answer, which is
+    also the right one to give a client that has lost track.
+    """
+
+    __tablename__ = "upload_sessions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    # What the browser called it. Becomes the job's title when none is given,
+    # exactly as the filename of a single-request upload used to.
+    filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # How large the whole video is said to be, declared up front so an upload
+    # that could never be accepted is refused before a byte is sent.
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
 def index_foreign_keys(metadata: MetaData) -> list[Index]:
     """Give every foreign-key column an index of its own, unless one already
     leads with it.

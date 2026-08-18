@@ -13,9 +13,10 @@ from app.database import AsyncSessionLocal, Base, engine
 from app.routes import (
     admin, auth, audio, clip_library, clips, health, jobs,
     notifications, overlays, projects, prompts, social, tags, templates, tenants,
-    tts, watermarks,
+    tts, uploads, watermarks,
 )
 from app.seed import ensure_admin
+from app.services.upload_session import sweep_abandoned_uploads
 
 
 logger = logging.getLogger(__name__)
@@ -135,12 +136,19 @@ async def lifespan(app: FastAPI):
     async with AsyncSessionLocal() as db:
         await ensure_admin(db)
         stranded = await fail_stranded_jobs(db)
+        # Same reasoning as the line above: what is left over from before this
+        # process started is nobody's work in progress. A half-sent video has
+        # no user waiting on it and nothing to report, so it is removed rather
+        # than marked.
+        swept = await sweep_abandoned_uploads(db)
         await db.commit()
         if stranded:
             logger.info(
                 "Marked %d job(s) as failed after a restart interrupted them",
                 stranded,
             )
+        if swept:
+            logger.info("Swept %d abandoned upload(s)", swept)
     yield
 
 
@@ -164,6 +172,7 @@ app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
+app.include_router(uploads.router, prefix="/api")
 app.include_router(clips.router, prefix="/api")
 app.include_router(clip_library.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")

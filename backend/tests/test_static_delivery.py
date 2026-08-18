@@ -273,6 +273,55 @@ def test_the_video_upload_location_proxies_in_its_own_right(directives):
     assert _values(directives, "proxy_pass", JOB_UPLOADS) == ["http://backend:8000"]
 
 
+#: Where a chunk of a video is sent. Its own block because a chunk is larger
+#: than any other body the API takes and smaller than a whole video.
+API_UPLOADS = ("server", "location /api/", "location /api/uploads")
+
+
+def test_the_chunk_upload_location_proxies_in_its_own_right(directives):
+    """The same trap as the block above, and it has already been sprung once.
+
+    nginx inherits headers and timeouts into a nested location but never the
+    content handler, so a nested block without its own `proxy_pass` is not a
+    reverse proxy at all - it falls through to the static root and answers 404.
+    Nothing about the config looks wrong when that happens.
+    """
+    assert _values(directives, "proxy_pass", API_UPLOADS) == ["http://backend:8000"]
+
+
+def test_a_chunk_is_large_enough_to_fit_but_still_bounded(directives):
+    """The cross-layer number, and the reason this test is on the backend side.
+
+    A chunk has to fit through the proxy or uploading breaks again, and the
+    size it has to fit is a backend constant - so it is read from there rather
+    than typed here, the same way this file takes its media types from
+    `JSONResponse` rather than from a string.
+
+    Bounded, unlike `/api/jobs`, because under the chunked design no single
+    request ever carries a whole video.
+    """
+    from app.services.upload_session import CHUNK_SIZE
+
+    ceiling = _values(directives, "client_max_body_size", API_UPLOADS)
+    assert ceiling, "the chunk location must state its own ceiling"
+    assert ceiling[0] != "0", "a chunk is bounded; only a whole video was not"
+    assert _as_bytes(ceiling[0]) >= CHUNK_SIZE
+
+
+def test_a_chunk_streams_through_rather_than_spooling(directives):
+    """Same argument as for a whole video, just smaller: bytes forwarded as
+    they arrive rather than written to this container's disk first."""
+    assert _values(directives, "proxy_request_buffering", API_UPLOADS) == ["off"]
+
+
+def _as_bytes(size: str) -> int:
+    """nginx's size shorthand: a bare number is bytes, `k` and `m` scale it."""
+    units = {"k": 1024, "m": 1024 * 1024, "g": 1024 * 1024 * 1024}
+    if size[-1].lower() in units:
+        return int(size[:-1]) * units[size[-1].lower()]
+    return int(size)
+
+
 def test_the_rest_of_the_api_keeps_a_ceiling(directives):
     """Lifting the ceiling is for the one route that can survive it.
 
