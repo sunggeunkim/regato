@@ -40,18 +40,34 @@ async def test_a_job_from_a_youtube_url_records_the_video_it_is_about(user_clien
     assert await _source_key(db, res.json()["job_id"]) == "youtube:dQw4w9WgXcQ"
 
 
+async def _upload(client, project_id, payload, *, filename="holiday.mp4", piece=8192):
+    """Send a video the way the browser does, in pieces, and return the job."""
+    begun = await client.post(
+        "/api/uploads",
+        json={"project_id": project_id, "filename": filename, "size_bytes": len(payload)},
+    )
+    assert begun.status_code == 201, begun.text
+    upload_id = begun.json()["upload_id"]
+
+    offset = 0
+    while offset < len(payload):
+        res = await client.put(
+            f"/api/uploads/{upload_id}?offset={offset}", content=payload[offset : offset + piece]
+        )
+        assert res.status_code == 200, res.text
+        offset = res.json()["received_bytes"]
+
+    return await client.post(
+        "/api/jobs", data={"project_id": project_id, "upload_id": upload_id}
+    )
+
+
 @pytest.mark.asyncio
 async def test_an_uploaded_job_records_the_digest_of_the_bytes_received(user_client, db):
     project_id = await _project(user_client)
-    # Bigger than the 1 MB chunk the route reads in, so the digest has to be
-    # built across several chunks rather than from one lump.
     payload = bytes(range(256)) * 12_000
 
-    res = await user_client.post(
-        "/api/jobs",
-        data={"project_id": project_id},
-        files={"file": ("holiday.mp4", payload, "video/mp4")},
-    )
+    res = await _upload(user_client, project_id, payload)
     assert res.status_code == 200, res.text
 
     expected = f"sha256:{hashlib.sha256(payload).hexdigest()}"
@@ -59,37 +75,25 @@ async def test_an_uploaded_job_records_the_digest_of_the_bytes_received(user_cli
 
 
 @pytest.mark.asyncio
-async def test_the_upload_is_hashed_as_it_streams_past_not_read_back_afterwards(
-    user_client, db, monkeypatch
-):
-    """A source video can be gigabytes. It goes past once, in chunks, on its
-    way to disk - so it is hashed there. Reading it back afterwards to hash it
-    would double the I/O of every upload, which is why this pins the chunks
-    rather than only the answer."""
-    from app.routes import jobs as jobs_route
+async def test_how_a_video_was_carried_never_reaches_its_key(user_client, db):
+    """The invariant chunking has to preserve, and one nothing could express
+    while an upload was a single request.
 
-    fed: list[int] = []
-    real_digest = jobs_route.SourceDigest
+    How a video was cut up is a property of the connection that carried it,
+    not of the recording. Two browsers choosing different chunk sizes must
+    arrive at one video, or the transcript store would file the same sermon
+    under two identities and transcribe it twice.
+    """
+    project_id = await _project(user_client, "Splitting")
+    payload = bytes(range(256)) * 400
 
-    class SpyDigest(real_digest):
-        def update(self, chunk: bytes) -> None:
-            fed.append(len(chunk))
-            super().update(chunk)
+    keys = []
+    for piece in (1024, 7919, len(payload)):
+        res = await _upload(user_client, project_id, payload, piece=piece)
+        assert res.status_code == 200, res.text
+        keys.append(await _source_key(db, res.json()["job_id"]))
 
-    monkeypatch.setattr(jobs_route, "SourceDigest", SpyDigest)
-
-    project_id = await _project(user_client, "Streaming")
-    payload = bytes(range(256)) * 12_000  # ~3 MB, several chunks
-
-    res = await user_client.post(
-        "/api/jobs",
-        data={"project_id": project_id},
-        files={"file": ("big.mp4", payload, "video/mp4")},
-    )
-    assert res.status_code == 200, res.text
-
-    assert len(fed) > 1, "the file was hashed in one lump, not as it streamed"
-    assert sum(fed) == len(payload)
+    assert len(set(keys)) == 1
 
 
 @pytest.mark.asyncio
@@ -99,11 +103,7 @@ async def test_two_uploads_of_the_same_bytes_are_the_same_video(user_client, db)
 
     keys = []
     for filename in ("first.mp4", "second.mp4"):
-        res = await user_client.post(
-            "/api/jobs",
-            data={"project_id": project_id},
-            files={"file": (filename, payload, "video/mp4")},
-        )
+        res = await _upload(user_client, project_id, payload, filename=filename)
         assert res.status_code == 200, res.text
         keys.append(await _source_key(db, res.json()["job_id"]))
 

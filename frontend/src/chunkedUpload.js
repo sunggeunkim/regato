@@ -1,0 +1,127 @@
+// Sending a video to the server in pieces.
+//
+// A whole video cannot cross the public site in one request: Cloudflare
+// refuses a body over 100 MB at its own edge and answers the browser itself,
+// so for anything real the bytes never arrive at all. The file is sliced here
+// and sent a chunk at a time.
+//
+// Everything that touches the outside world is injected - the transport as
+// `api`, the browser's memory as `store` - so this whole module is ordinary
+// functions over ordinary values, and the tests need no browser.
+
+/** Used only until the server says what it wants, which it does immediately. */
+const FALLBACK_CHUNK_SIZE = 8 * 1024 * 1024;
+
+/** The next piece to send, or null once the whole file has gone. */
+export function nextChunk({ size, offset, chunkSize }) {
+  if (offset >= size) return null;
+  return { start: offset, end: Math.min(offset + chunkSize, size) };
+}
+
+/**
+ * What decides that a re-picked file is the one we were already sending.
+ *
+ * A page that reloads cannot re-open a File on its own - browsers keep no
+ * persistent handle - so the user picks it again and this recognises it from
+ * what the browser will still say about it. The project is in the key because
+ * the same recording uploaded to two projects is two transfers.
+ */
+export function resumeKey(file, projectId) {
+  return `regato.upload:${projectId}:${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function abortError() {
+  return new DOMException("The upload was cancelled.", "AbortError");
+}
+
+/**
+ * Send a file in chunks, resuming an earlier attempt at it when there is one.
+ *
+ * Resolves with the upload's id, which is what turns into a job. Rejects with
+ * an AbortError if cancelled, leaving the transfer where it stopped so it can
+ * be picked up again - cancelling is a pause, not a discard. Throwing away the
+ * bytes is what `api.discard` is for, and the caller decides when.
+ */
+export async function runChunkedUpload(
+  file,
+  { projectId, api, store, onProgress, signal, chunkSize = FALLBACK_CHUNK_SIZE } = {}
+) {
+  if (signal?.aborted) throw abortError();
+
+  const key = resumeKey(file, projectId);
+  let uploadId = null;
+  let offset = 0;
+
+  const remembered = store?.get(key);
+  if (remembered?.uploadId) {
+    try {
+      const state = await api.probe(remembered.uploadId);
+      // The server is the authority on how far it got; the browser only
+      // remembered which transfer to ask about. The size has to agree, or a
+      // stale entry would splice two different recordings together.
+      if (state.size_bytes === file.size) {
+        uploadId = remembered.uploadId;
+        offset = state.received_bytes;
+        chunkSize = state.chunk_size || chunkSize;
+      }
+    } catch {
+      // Swept, discarded, or never there. Starting again is always safe.
+    }
+    if (!uploadId) store?.remove(key);
+  }
+
+  if (!uploadId) {
+    const started = await api.begin({
+      project_id: projectId,
+      filename: file.name,
+      size_bytes: file.size,
+    });
+    uploadId = started.upload_id;
+    offset = started.received_bytes ?? 0;
+    chunkSize = started.chunk_size || chunkSize;
+    store?.set(key, { uploadId, size: file.size });
+  }
+
+  // Never let the bar move backwards: a chunk that is retried restarts its own
+  // fraction, and a bar that jumps back reads as something having gone wrong.
+  let furthest = 0;
+  const report = (bytes) => {
+    if (!onProgress || !file.size) return;
+    furthest = Math.max(furthest, Math.min(bytes / file.size, 1));
+    onProgress(furthest);
+  };
+  report(offset);
+
+  while (offset < file.size) {
+    if (signal?.aborted) throw abortError();
+
+    const piece = nextChunk({ size: file.size, offset, chunkSize });
+    const length = piece.end - piece.start;
+    const sending = offset;
+
+    try {
+      const state = await api.send(uploadId, offset, file.slice(piece.start, piece.end), {
+        onProgress: (fraction) => report(sending + fraction * length),
+        signal,
+      });
+      offset = state.received_bytes;
+    } catch (err) {
+      const saidOffset = err?.status === 409 ? err.body?.received_bytes : undefined;
+      if (typeof saidOffset !== "number") throw err;
+      // The server disagrees about where we are, and says where it is. That is
+      // the whole recovery story: a chunk whose answer went missing has
+      // already landed, and one that never arrived has not, and both are
+      // answered by carrying on from the number it gave.
+      if (saidOffset === offset) {
+        // It disagreed but named the offset we just used, so trying again
+        // would ask the identical question forever.
+        throw err;
+      }
+      offset = saidOffset;
+    }
+    report(offset);
+  }
+
+  store?.remove(key);
+  return { uploadId };
+}

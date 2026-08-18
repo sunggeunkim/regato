@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 0008](0008-an-upload-arrives-in-chunks.md), which moves *where* an upload's digest is computed - now once, when its chunks are assembled - and leaves the key itself unchanged.
 
 ## Context
 

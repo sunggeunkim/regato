@@ -1,6 +1,6 @@
 const API_BASE = "/api";
 
-import { postFormWithProgress, refusalError } from "./uploadRequest";
+import { putBlobWithProgress, refusalError } from "./uploadRequest";
 
 // --- Auth ---
 
@@ -22,9 +22,15 @@ export async function getUserStats() {
 
 // --- Jobs ---
 
-export async function createJobFromURL(url, projectId = null, title = null, platforms = null, options = {}) {
+/**
+ * The fields every job carries, whatever its video came from.
+ *
+ * A job made from a link and a job made from an upload differ in one field and
+ * agree on the other fifteen, so they share the form rather than each keeping
+ * their own copy of the list for one of them to fall behind on.
+ */
+function jobForm(projectId, title, platforms, options = {}) {
   const form = new FormData();
-  form.append("youtube_url", url);
   if (projectId) form.append("project_id", projectId);
   if (title) form.append("title", title);
   if (platforms) form.append("platforms", platforms);
@@ -40,6 +46,10 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   if (options.story_config) form.append("story_config", options.story_config);
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
   if (options.force_transcribe) form.append("force_transcribe", "true");
+  return form;
+}
+
+async function postJob(form) {
   const res = await fetch(`${API_BASE}/jobs`, { method: "POST", body: form });
   // A refusal here used to be returned as if it were a job, so the caller
   // navigated to a job id of `undefined` and the user saw no reason why.
@@ -47,29 +57,58 @@ export async function createJobFromURL(url, projectId = null, title = null, plat
   return res.json();
 }
 
-// Uploads go through XMLHttpRequest rather than fetch: a video is minutes on
-// the wire, and fetch can neither report upload progress nor show which is
-// which between "working" and "hung". `onProgress` gets the fraction sent,
-// `signal` cancels mid-transfer.
-export async function createJobFromFile(file, projectId = null, title = null, platforms = null, options = {}, { onProgress, signal } = {}) {
-  const form = new FormData();
-  form.append("file", file);
-  if (projectId) form.append("project_id", projectId);
-  if (title) form.append("title", title);
-  if (platforms) form.append("platforms", platforms);
-  if (options.mode) form.append("mode", options.mode);
-  if (options.manual_segments) form.append("manual_segments", JSON.stringify(options.manual_segments));
-  if (options.system_prompt) form.append("system_prompt", options.system_prompt);
-  if (options.user_prompt) form.append("user_prompt", options.user_prompt);
-  if (options.min_clip_duration != null) form.append("min_clip_duration", options.min_clip_duration);
-  if (options.max_clip_duration != null) form.append("max_clip_duration", options.max_clip_duration);
-  if (options.caption_style) form.append("caption_style", options.caption_style);
-  if (options.audio_config) form.append("audio_config", options.audio_config);
-  if (options.overlay_config) form.append("overlay_config", options.overlay_config);
-  if (options.story_config) form.append("story_config", options.story_config);
-  if (options.title_prefix) form.append("title_prefix", options.title_prefix);
-  if (options.force_transcribe) form.append("force_transcribe", "true");
-  return postFormWithProgress(`${API_BASE}/jobs`, form, { onProgress, signal });
+export async function createJobFromURL(url, projectId = null, title = null, platforms = null, options = {}) {
+  const form = jobForm(projectId, title, platforms, options);
+  form.append("youtube_url", url);
+  return postJob(form);
+}
+
+/**
+ * Turn a video already uploaded in chunks into a job.
+ *
+ * No progress to report here: the bytes went up during the upload, and this
+ * request carries nothing but the id of what is already on the server.
+ */
+export async function createJobFromUpload(uploadId, projectId = null, title = null, platforms = null, options = {}) {
+  const form = jobForm(projectId, title, platforms, options);
+  form.append("upload_id", uploadId);
+  return postJob(form);
+}
+
+// --- Uploading a video in chunks ---
+//
+// A whole video cannot be sent in one request over the public site: Cloudflare
+// refuses a body over 100 MB at its own edge. These four are the transport the
+// chunking in `chunkedUpload.js` drives.
+
+async function uploadJson(path, init) {
+  const res = await fetch(`${API_BASE}${path}`, init);
+  if (!res.ok) throw refusalError(res.status, await res.text());
+  return res.status === 204 ? null : res.json();
+}
+
+export async function beginUpload(meta) {
+  return uploadJson("/uploads", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(meta),
+  });
+}
+
+export async function probeUpload(uploadId) {
+  return uploadJson(`/uploads/${uploadId}`, { method: "GET" });
+}
+
+export async function sendUploadChunk(uploadId, offset, blob, { onProgress, signal } = {}) {
+  return putBlobWithProgress(
+    `${API_BASE}/uploads/${uploadId}?offset=${offset}`,
+    blob,
+    { onProgress, signal },
+  );
+}
+
+export async function discardUpload(uploadId) {
+  return uploadJson(`/uploads/${uploadId}`, { method: "DELETE" });
 }
 
 export async function getJob(jobId) {

@@ -3,7 +3,7 @@ import json
 import re
 import uuid
 
-from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Body, Depends, HTTPException, Form
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -22,7 +22,7 @@ from app.services.pipeline import (
     release_pipeline,
     request_cancel,
 )
-from app.services.source_cache import SourceDigest, source_key_for_url
+from app.services.source_cache import source_key_for_url
 from app.services import storage_keys, upload_session
 from app.services.storage import (
     copy_in_thread,
@@ -96,10 +96,9 @@ def _strip_copy_marker(title: str) -> str:
 @router.post("/jobs")
 async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
-    file: UploadFile | None = File(default=None),
-    # A video that arrived in chunks and is waiting to be claimed. This is how
-    # every upload arrives from the browser; `file` is the older single-request
-    # form, which cannot cross a proxy that caps a body at 100 MB.
+    # A video that arrived in chunks and is waiting to be claimed. Uploads
+    # cannot arrive any other way: a whole video in one request is refused by
+    # the proxy in front of this app long before it gets here.
     upload_id: str | None = Form(default=None),
     project_id: str | None = Form(default=None),
     title: str | None = Form(default=None),
@@ -124,10 +123,8 @@ async def create_job_endpoint(
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
 ):
-    if not youtube_url and not file and not upload_id:
-        raise HTTPException(
-            status_code=400, detail="Provide youtube_url, upload_id or file"
-        )
+    if not youtube_url and not upload_id:
+        raise HTTPException(status_code=400, detail="Provide youtube_url or upload_id")
 
     if youtube_url:
         from app.services.downloader import validate_url
@@ -380,44 +377,6 @@ async def create_job_endpoint(
             get_storage_backend(), video_path, storage_keys.job_source(job_id)
         )
         source = str(video_path)
-    else:
-        source_type = "upload"
-        source_url = None
-        source_filename = file.filename
-        job_dir.mkdir(parents=True, exist_ok=True)
-        video_path = job_dir / "source.mp4"
-
-        # Stream file to disk while enforcing size limit
-        MAX_UPLOAD_BYTES = settings.upload_max_size_mb * 1024 * 1024
-        total_written = 0
-        CHUNK_SIZE = 1024 * 1024  # 1 MB chunks
-        # Which video this is, worked out from the bytes on their way past. An
-        # upload has no URL to name it by, so the content is the only identity
-        # it has - and this is the one moment the whole file goes through our
-        # hands. Hashing it later would mean reading gigabytes back off disk on
-        # every run and every retry.
-        digest = SourceDigest()
-
-        with open(video_path, "wb") as f:
-            while True:
-                chunk = await file.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                digest.update(chunk)
-                total_written += len(chunk)
-                if total_written > MAX_UPLOAD_BYTES:
-                    # Clean up partial file
-                    video_path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"File exceeds {settings.upload_max_size_mb} MB limit"
-                    )
-                f.write(chunk)
-
-        source_key = digest.key()
-        await upload_in_thread(get_storage_backend(), video_path, storage_keys.job_source(job_id))
-        source = str(video_path)
-
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / "clips").mkdir(exist_ok=True)
 
