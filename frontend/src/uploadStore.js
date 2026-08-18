@@ -23,13 +23,20 @@ function backing() {
 export const uploadStore = {
   get(key) {
     const store = backing();
-    if (!store) return memory.get(key);
-    try {
-      const raw = store.getItem(key);
-      return raw ? JSON.parse(raw) : undefined;
-    } catch {
-      return undefined;
+    if (store) {
+      try {
+        const raw = store.getItem(key);
+        if (raw) return JSON.parse(raw);
+      } catch {
+        // Unreadable or not JSON. Fall through: memory may still have it.
+      }
     }
+    // Also consulted when the browser *has* localStorage but refused the
+    // write - a full quota, or private browsing. Reading only from the store
+    // in that case would make the fallback write-only, and a resume in the
+    // same page session would start a second upload of a file already on its
+    // way up.
+    return memory.get(key);
   },
 
   set(key, value) {

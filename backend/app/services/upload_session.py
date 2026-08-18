@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.config import settings
 from app.db_models import UploadSession
@@ -215,10 +216,19 @@ async def claim_for_job(db, upload_id: str, *, user_id: str) -> ClaimedUpload:
     async with _lock_for(upload_id):
         session = (
             await db.execute(
-                select(UploadSession).where(
+                select(UploadSession)
+                .where(
                     UploadSession.id == upload_id,
                     UploadSession.user_id == user_id,
                 )
+                # Locked for the length of the transaction, not just of the
+                # lock above. That one is released when this returns, while the
+                # row's removal stays uncommitted until the caller commits - so
+                # without this a second request reads the row as still there,
+                # spends the hash on it, and only finds out when its own delete
+                # matches nothing. Ignored by SQLite, which serialises writes
+                # anyway.
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if session is None:
@@ -238,8 +248,15 @@ async def claim_for_job(db, upload_id: str, *, user_id: str) -> ClaimedUpload:
         # not per retry, which is what ADR 0005 rules out.
         source_key = await asyncio.to_thread(digest_file, path)
 
-        await db.delete(session)
-        await db.flush()
+        try:
+            await db.delete(session)
+            await db.flush()
+        except StaleDataError as lost:
+            # The row went between reading it and removing it, which means
+            # another request claimed this upload first. That is an ordinary
+            # outcome with an ordinary answer - the same one an upload that
+            # never existed gets - rather than a crash.
+            raise LookupError("upload not found or already used") from lost
 
         return ClaimedUpload(
             source_key=source_key, filename=filename, staged_path=path

@@ -125,6 +125,13 @@ async def create_job_endpoint(
 ):
     if not youtube_url and not upload_id:
         raise HTTPException(status_code=400, detail="Provide youtube_url or upload_id")
+    if youtube_url and upload_id:
+        # A link and an upload are two different videos, and only the caller
+        # knows which was meant. Picking one silently would either leave the
+        # uploaded bytes unclaimed or fetch a video nobody asked for.
+        raise HTTPException(
+            status_code=400, detail="Provide youtube_url or upload_id, not both"
+        )
 
     if youtube_url:
         from app.services.downloader import validate_url
@@ -409,7 +416,12 @@ async def create_job_endpoint(
     )
     await db.commit()
 
-    if upload_id:
+    if source_type == "upload":
+        # Keyed on the source this job actually took, not on a form field: the
+        # two agree today only because a request naming both is refused above,
+        # and this block reaching for a `claimed` the branch never set would be
+        # a 500 *after* the commit, leaving a job nothing ever runs.
+        #
         # Durable now, so the bytes can move to where the pipeline looks for
         # them - and the store gets its copy once they are there.
         await upload_session.place_source(claimed.staged_path, video_path)

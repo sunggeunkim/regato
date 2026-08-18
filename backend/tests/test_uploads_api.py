@@ -263,3 +263,31 @@ async def test_a_failure_after_claiming_leaves_the_upload_resumable(
     assert state.status_code == 200
     assert state.json()["received_bytes"] == len(payload)
     assert staged_path(upload_id).read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_a_job_cannot_name_two_different_videos(user_client, db):
+    """A link and an upload are two different videos, and the request has to
+    say which. Taking the link and ignoring the upload would leave the bytes
+    unclaimed; the reverse would fetch a video nobody asked for.
+    """
+    payload = b"both" * 50
+    project_id = await _project(db)
+    upload_id = (await _begin(user_client, project_id, size=len(payload))).json()["upload_id"]
+    await user_client.put(f"/api/uploads/{upload_id}?offset=0", content=payload)
+    before = set((settings.data_dir / "jobs").glob("*"))
+
+    res = await user_client.post(
+        "/api/jobs",
+        data={
+            "project_id": project_id,
+            "upload_id": upload_id,
+            "youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        },
+    )
+
+    assert res.status_code == 400
+    # Nothing half-made: no job row committed and left with no run behind it,
+    # and the upload is still there to be used properly.
+    assert set((settings.data_dir / "jobs").glob("*")) == before
+    assert (await user_client.get(f"/api/uploads/{upload_id}")).json()["received_bytes"] == len(payload)

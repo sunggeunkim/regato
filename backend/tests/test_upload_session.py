@@ -291,3 +291,32 @@ def test_the_chunk_size_fits_through_the_proxy():
     413 from a machine that keeps no log we can read.
     """
     assert upload_session.CHUNK_SIZE <= 32 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_loses_a_race_reads_as_already_used(db, monkeypatch):
+    """Two requests for one upload: one wins, and the other must hear the
+    ordinary answer rather than crash.
+
+    The per-upload lock is released when this function returns, while removing
+    the row stays uncommitted until the caller commits - so a second request
+    can read the row as still there and only discover otherwise when its own
+    delete matches nothing. SQLAlchemy calls that a stale-data error; to a
+    person it is simply an upload that has already been used.
+    """
+    from sqlalchemy.orm.exc import StaleDataError
+
+    payload = b"race" * 50
+    session = await _begin(db, await _project(db), size=len(payload))
+    await _send_all(db, session, payload, piece=len(payload))
+
+    async def _row_already_gone():
+        raise StaleDataError(
+            "DELETE statement on table 'upload_sessions' expected to delete "
+            "1 row(s); 0 were matched."
+        )
+
+    monkeypatch.setattr(db, "flush", _row_already_gone)
+
+    with pytest.raises(LookupError):
+        await claim_for_job(db, session.id, user_id="user-1")
