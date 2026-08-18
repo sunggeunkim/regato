@@ -95,9 +95,25 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
         # back "HTTP Error 403: Forbidden" - after extraction has apparently
         # succeeded, which is what makes it so confusing to read.
         #
-        # Both halves are needed and neither is enough alone: verified against
-        # production, where deno alone still 403s and this alone downloads.
+        # Needed, but on its own it is not enough - see the client list below.
         "remote_components": ["ejs:github"],
+        # Which of YouTube's own apps to ask for the video, in order.
+        #
+        # yt-dlp's first choice is `android_vr`, and YouTube now hands that
+        # client URLs it then refuses: *every* format comes back 403, including
+        # the plain muxed 360p one that needs no merging at all. So this is not
+        # about which resolution is asked for - the simplest possible request
+        # fails too. Nor is it this video or this server: the same request
+        # fails from a laptop on a different connection, and an unrelated video
+        # fails the same way.
+        #
+        # `android` and `web_embedded` are both still served normally, so ask
+        # them first, and leave the default at the end as a fallback for the
+        # day this flips again. Verified against production with exactly the
+        # format string above: 224 MiB at 1280x720, where the default 403s.
+        "extractor_args": {
+            "youtube": {"player_client": ["android", "web_embedded", "default"]}
+        },
     }
 
     if settings.ytdlp_cookies_from_browser:
@@ -126,6 +142,13 @@ def get_video_metadata(url: str) -> dict:
         # for a link carrying a playlist is the one in "v=" and not the
         # playlist's first entry. See download_video.
         "noplaylist": True,
+        # Asked of the same clients the download will use, so a link that
+        # previews cleanly is one that can actually be fetched. Reading
+        # metadata off a client that will refuse the bytes would promise a
+        # video the job then fails to get.
+        "extractor_args": {
+            "youtube": {"player_client": ["android", "web_embedded", "default"]}
+        },
     }
 
     if settings.ytdlp_cookies_from_browser:
