@@ -17,6 +17,8 @@ import os
 import time
 
 import pytest
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import select
 
 from app.config import settings
 from app.db_models import Project, UploadSession
@@ -294,56 +296,44 @@ def test_the_chunk_size_fits_through_the_proxy():
 
 
 @pytest.mark.asyncio
-async def test_a_claim_that_loses_a_race_reads_as_already_used(db, monkeypatch):
+async def test_a_claim_that_loses_a_race_says_the_upload_is_gone(db):
     """Two requests for one upload: one wins, and the other must hear the
-    ordinary answer rather than crash.
+    ordinary answer rather than take bytes it does not own.
 
-    The per-upload lock is released when this function returns, while removing
-    the row stays uncommitted until the caller commits - so a second request
-    can read the row as still there and only discover otherwise when its own
-    delete matches nothing. SQLAlchemy calls that a stale-data error; to a
-    person it is simply an upload that has already been used.
+    The row is removed out of band here, exactly as the winning request's
+    commit would remove it, leaving this caller holding an ORM object that
+    still looks live. Nothing is stubbed: a stale delete is genuinely silent -
+    SQLAlchemy warns "expected to delete 1 row(s); 0 were matched" and carries
+    on - so the only thing that can catch this is asking the database how many
+    rows the removal actually took.
     """
-    from sqlalchemy.orm.exc import StaleDataError
-
     payload = b"race" * 50
     session = await _begin(db, await _project(db), size=len(payload))
     await _send_all(db, session, payload, piece=len(payload))
+    await db.commit()
 
-    async def _row_already_gone():
-        raise StaleDataError(
-            "DELETE statement on table 'upload_sessions' expected to delete "
-            "1 row(s); 0 were matched."
-        )
-
-    monkeypatch.setattr(db, "flush", _row_already_gone)
+    # Somebody else claims it.
+    await db.execute(sa_delete(UploadSession).where(UploadSession.id == session.id))
 
     with pytest.raises(LookupError):
         await claim_for_job(db, session.id, user_id="user-1")
 
 
 @pytest.mark.asyncio
-async def test_giving_up_never_removes_bytes_it_could_not_release(db, monkeypatch):
+async def test_giving_up_never_removes_bytes_it_could_not_release(db):
     """The ordering that keeps a claim in flight safe.
 
     A claim releases its per-upload lock before its transaction commits, so a
-    discard can acquire that lock while the claim is still in the air. If the
-    file went first, the discard would delete bytes a job about to be committed
-    still needs - leaving a job with no source video and nothing to run.
-
-    So the row goes first. Failing to take the row means somebody else already
-    has this upload, and its bytes are no longer ours to remove.
+    discard can hold that lock while the claim is still in the air. If the file
+    went first, the discard would delete bytes a job about to be committed
+    still needs, leaving a job with no source video and nothing to run.
     """
-    from sqlalchemy.orm.exc import StaleDataError
-
     session = await _begin(db, await _project(db), size=100)
     await append_chunk(db, session, offset=0, chunk=b"keep" * 10)
+    await db.commit()
     part = staged_path(session.id)
 
-    async def _row_already_taken():
-        raise StaleDataError("0 were matched")
-
-    monkeypatch.setattr(db, "flush", _row_already_taken)
+    await db.execute(sa_delete(UploadSession).where(UploadSession.id == session.id))
 
     with pytest.raises(LookupError):
         await discard_upload(db, session)
@@ -352,21 +342,61 @@ async def test_giving_up_never_removes_bytes_it_could_not_release(db, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_an_overrun_never_removes_bytes_it_could_not_release(db, monkeypatch):
+async def test_an_overrun_never_removes_bytes_it_could_not_release(db):
     """Same ordering, same reason, on the path that gives up on an upload for
     sending more than it declared."""
-    from sqlalchemy.orm.exc import StaleDataError
-
     session = await _begin(db, await _project(db), size=50)
     await append_chunk(db, session, offset=0, chunk=b"a" * 10)
+    await db.commit()
     part = staged_path(session.id)
 
-    async def _row_already_taken():
-        raise StaleDataError("0 were matched")
-
-    monkeypatch.setattr(db, "flush", _row_already_taken)
+    await db.execute(sa_delete(UploadSession).where(UploadSession.id == session.id))
 
     with pytest.raises(LookupError):
         await append_chunk(db, session, offset=10, chunk=b"b" * 100)
 
     assert part.exists()
+
+
+@pytest.mark.asyncio
+async def test_releasing_a_row_that_is_really_there_succeeds(db):
+    """The other half, so the guard above cannot pass by refusing everything."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"ok" * 10)
+    await db.commit()
+
+    await discard_upload(db, session)
+
+    assert not staged_path(session.id).exists()
+    remaining = (
+        await db.execute(select(UploadSession).where(UploadSession.id == session.id))
+    ).scalar_one_or_none()
+    assert remaining is None
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_of_nothing_is_refused(db):
+    """An empty chunk passes every other check and answers with the offset
+    unchanged, which a client reads as "carry on from where you were" - so it
+    asks again, and again. A body-stripping middlebox produces exactly this."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"x" * 10)
+
+    with pytest.raises(UploadRefused):
+        await append_chunk(db, session, offset=10, chunk=b"")
+
+    assert await received_offset(session.id) == 10
+
+
+@pytest.mark.asyncio
+async def test_appending_does_not_write_the_row(db):
+    """A gigabyte is about a hundred chunks, and the module, the model and the
+    ADR all say that costs two database writes rather than a hundred. Stamping
+    the row per chunk would also take a lock a concurrent claim waits on."""
+    session = await _begin(db, await _project(db), size=100)
+    await db.commit()
+    before = session.updated_at
+
+    await append_chunk(db, session, offset=0, chunk=b"y" * 10)
+
+    assert session.updated_at == before

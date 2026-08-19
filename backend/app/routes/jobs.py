@@ -1,7 +1,9 @@
 import asyncio
 import json
+import logging
 import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Form
 from sqlalchemy import func, select
@@ -32,6 +34,8 @@ from app.services.storage import (
     rmtree_in_thread,
     upload_in_thread,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -424,10 +428,30 @@ async def create_job_endpoint(
         #
         # Durable now, so the bytes can move to where the pipeline looks for
         # them - and the store gets its copy once they are there.
-        await upload_session.place_source(claimed.staged_path, video_path)
-        await upload_in_thread(
-            get_storage_backend(), video_path, storage_keys.job_source(job_id)
-        )
+        #
+        # Anything failing here is past the point of no return: the job row is
+        # committed and its upload is gone, so there is nothing to roll back
+        # to. Say so on the job rather than leaving it sitting at 0% with no
+        # error and no run behind it - `fail_stranded_jobs` would only rescue
+        # it at the next restart, which on a long-lived process is never.
+        try:
+            await upload_session.place_source(claimed.staged_path, video_path)
+            await upload_in_thread(
+                get_storage_backend(), video_path, storage_keys.job_source(job_id)
+            )
+        except Exception as failed:
+            logger.exception("Could not place the source video for job %s", job_id)
+            await update_job(
+                db,
+                job_id,
+                status="failed",
+                error="The uploaded video could not be stored. Please upload it again.",
+                finished_at=datetime.now(timezone.utc),
+            )
+            await db.commit()
+            raise HTTPException(
+                status_code=500, detail="The uploaded video could not be stored"
+            ) from failed
 
     from app.services.pipeline import run_pipeline
     _launch(run_pipeline(job.id, source, deps=_pipeline_deps(session_maker)))

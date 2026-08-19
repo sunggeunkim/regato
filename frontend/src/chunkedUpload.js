@@ -67,8 +67,15 @@ export async function runChunkedUpload(
         offset = state.received_bytes;
         chunkSize = state.chunk_size || chunkSize;
       }
-    } catch {
-      // Swept, discarded, or never there. Starting again is always safe.
+    } catch (err) {
+      // Only a 404 means the transfer is genuinely gone - swept, discarded, or
+      // never there - and only then is starting again the right answer. A 500
+      // or a dropped connection says nothing about whether the bytes are still
+      // on the server, and treating it as "gone" would re-send an 800 MB
+      // upload that was almost finished, leaving the old one to sit out its
+      // full day on disk. Better to fail and let the user press the button
+      // again, which is the one action that costs nothing.
+      if (err?.status !== 404) throw err;
     }
     if (!uploadId) store?.remove(key);
   }
@@ -107,6 +114,13 @@ export async function runChunkedUpload(
         onProgress: (fraction) => report(sending + fraction * length),
         signal,
       });
+      // An answer that leaves the offset where it was is not progress, and
+      // sending the same chunk again would get the same answer forever. The
+      // 409 path below guards against this; so must the accepted path, because
+      // a 200 saying nothing moved is just as much of a standstill.
+      if (state.received_bytes <= offset) {
+        throw new Error("The upload stopped making progress on the server.");
+      }
       offset = state.received_bytes;
     } catch (err) {
       const saidOffset = err?.status === 409 ? err.body?.received_bytes : undefined;

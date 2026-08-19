@@ -262,3 +262,36 @@ describe("stopping", () => {
     expect(api.begin).not.toHaveBeenCalled();
   });
 });
+
+describe("refusing to spin", () => {
+  it("stops when the server accepts a chunk but the offset does not move", async () => {
+    // A 200 that leaves the offset where it was is not progress, and sending
+    // the same chunk again would get the same answer forever.
+    const api = fakeApi({ chunkSize: 10 });
+    api.send = vi.fn(async () => ({ received_bytes: 0 }));
+
+    await expect(
+      runChunkedUpload(fileOf(30), { projectId: "p", api, store: storeOf() })
+    ).rejects.toThrow();
+    expect(api.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the remembered upload when the probe fails for any reason but 404", async () => {
+    // A 500 or a dropped connection says nothing about whether the bytes are
+    // still there. Starting again would re-send the whole file.
+    const api = fakeApi({ chunkSize: 10 });
+    api.probe = vi.fn(async () => {
+      throw Object.assign(new Error("server fell over"), { status: 500 });
+    });
+    const file = fileOf(30);
+    const key = resumeKey(file, "p");
+    const store = storeOf({ [key]: { uploadId: "u-1", size: 30 } });
+
+    await expect(
+      runChunkedUpload(file, { projectId: "p", api, store })
+    ).rejects.toThrow("server fell over");
+
+    expect(api.begin).not.toHaveBeenCalled();
+    expect(store.get(key)).toMatchObject({ uploadId: "u-1" });
+  });
+});

@@ -37,8 +37,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
-from sqlalchemy.orm.exc import StaleDataError
 
 from app.config import settings
 from app.db_models import UploadSession
@@ -76,16 +76,28 @@ async def _release_row(db, session: UploadSession) -> None:
     before its transaction commits, so a give-up can hold that lock while a
     claim is still in the air; removing the file first would delete bytes a job
     about to be committed still needs, leaving a job with no source video and
-    nothing to run. Taking the row first means the loser blocks on the row and
-    finds out before it has removed anything.
+    nothing to run. Taking the row first means the loser finds out before it
+    has removed anything.
+
+    The removal is a statement rather than `db.delete`, because only the
+    statement reports how many rows it took. A stale ORM delete does not raise:
+    it emits a warning - "expected to delete 1 row(s); 0 were matched" - and
+    carries on, so a guard written around an exception here catches nothing and
+    every caller quietly believes it holds the upload. `rowcount` is the
+    database's own answer to "was it mine to take", and one winner is exactly
+    what it says.
     """
-    try:
-        await db.delete(session)
-        await db.flush()
-    except StaleDataError as taken:
-        # The row went between reading it and removing it: somebody else has
-        # this upload. Its bytes are no longer ours to remove.
-        raise LookupError("upload not found or already used") from taken
+    taken = await db.execute(
+        sql_delete(UploadSession).where(UploadSession.id == session.id)
+    )
+    if taken.rowcount != 1:
+        # Somebody else has this upload. Its bytes are no longer ours to remove.
+        raise LookupError("upload not found or already used")
+    # The row is gone; drop the stale object so nothing reads it as live, and
+    # the lock with it - this upload will never be spoken about again, and a
+    # process that runs for weeks should not accumulate one per video it took.
+    db.expunge(session)
+    _locks.pop(session.id, None)
 
 
 class OffsetMismatch(Exception):
@@ -176,6 +188,13 @@ async def append_chunk(db, session: UploadSession, *, offset: int, chunk: bytes)
     hole, and a file whose size claims bytes that never arrived would tell a
     resuming client to skip them.
     """
+    if not chunk:
+        # A chunk of nothing would pass every check below and answer 200 with
+        # the offset unchanged, which a client reads as "carry on from where
+        # you already were" - and it asks again, forever. Cheap to send by
+        # accident too: any middlebox that strips a body produces exactly this.
+        raise UploadRefused("A chunk must carry some bytes")
+
     async with _lock_for(session.id):
         path = staged_path(session.id)
         landed = await asyncio.to_thread(_size_on_disk, path)
@@ -193,8 +212,11 @@ async def append_chunk(db, session: UploadSession, *, offset: int, chunk: bytes)
             raise UploadRefused(f"File exceeds {settings.upload_max_size_mb} MB limit")
 
         await asyncio.to_thread(_write_at, path, offset, chunk)
-        session.updated_at = _now()
-        await db.flush()
+        # The row is deliberately not touched here. Stamping `updated_at` per
+        # chunk would be a database write - and a row lock a concurrent claim
+        # or discard then waits on - about a hundred times for one video, to
+        # record something the file already says: the sweep reads the staged
+        # file's modification time, which every chunk moves for free.
         return landed + len(chunk)
 
 
