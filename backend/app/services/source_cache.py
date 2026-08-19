@@ -15,6 +15,7 @@ keyed on the video.
 
 import hashlib
 import re
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 # YouTube paths whose next segment is the video id.
@@ -132,3 +133,36 @@ class SourceDigest:
 
     def key(self) -> str:
         return f"sha256:{self._hash.hexdigest()}"
+
+
+#: How much of a file to read at a time when hashing it. One piece is the
+#: whole memory cost, however large the file.
+_READ_SIZE = 1024 * 1024
+
+
+def digest_file(path: Path) -> str:
+    """The key for a file already on disk, read once in bounded pieces.
+
+    Blocking, and the file is allowed to be gigabytes, so callers reach it
+    through ``asyncio.to_thread`` rather than awaiting it on the loop.
+
+    This is for an upload that arrived in chunks across several requests. A
+    ``SourceDigest`` cannot span those: it holds a live hashlib object, which
+    neither pickles nor copies, so there is no way to carry a half-finished
+    digest from one request to the next. The assembled file is hashed once
+    instead, at the moment it becomes a job - not on every run and not on every
+    retry, which is what ADR 0005 rules out. A retry still inherits the key
+    rather than recomputing it.
+
+    Built on ``SourceDigest`` rather than on hashlib directly, so the
+    ``sha256:{hex}`` format has exactly one definition and the two ways of
+    arriving at a key cannot drift apart.
+    """
+    digest = SourceDigest()
+    with open(path, "rb") as f:
+        while True:
+            piece = f.read(_READ_SIZE)
+            if not piece:
+                break
+            digest.update(piece)
+    return digest.key()

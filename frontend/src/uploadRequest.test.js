@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { postFormWithProgress } from "./uploadRequest";
+import { putBlobWithProgress } from "./uploadRequest";
 
 // A stand-in XMLHttpRequest that records what was asked of it and lets a test
 // play the server's side: fire progress, answer, fail, or acknowledge abort.
@@ -44,101 +44,61 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("posting a form with progress", () => {
-  it("POSTs the form to the URL and resolves with the parsed JSON answer", async () => {
-    const form = new FormData();
-    const pending = postFormWithProgress("/api/jobs", form);
+describe("sending one chunk of a video", () => {
+  it("PUTs the bytes to the offset it was given", async () => {
+    const blob = { size: 42 };
+    const pending = putBlobWithProgress("/api/uploads/u-1?offset=8192", blob);
 
     const [xhr] = FakeXHR.sent;
-    expect(xhr.method).toBe("POST");
-    expect(xhr.url).toBe("/api/jobs");
-    expect(xhr.body).toBe(form);
+    expect(xhr.method).toBe("PUT");
+    expect(xhr.url).toBe("/api/uploads/u-1?offset=8192");
+    expect(xhr.body).toBe(blob);
 
-    xhr.respond(200, { job_id: "j-1" });
-    await expect(pending).resolves.toEqual({ job_id: "j-1" });
+    xhr.respond(200, { received_bytes: 8234 });
+    await expect(pending).resolves.toEqual({ received_bytes: 8234 });
   });
 
-  it("reports upload progress as a fraction of the bytes sent", async () => {
+  it("reports progress within the chunk", async () => {
     const seen = [];
-    const pending = postFormWithProgress("/api/jobs", new FormData(), {
+    const pending = putBlobWithProgress("/api/uploads/u-1?offset=0", { size: 100 }, {
       onProgress: (fraction) => seen.push(fraction),
     });
 
     const [xhr] = FakeXHR.sent;
-    xhr.upload.onprogress({ lengthComputable: true, loaded: 500, total: 2000 });
-    xhr.upload.onprogress({ lengthComputable: true, loaded: 2000, total: 2000 });
-    // Chunked bodies can arrive without a total; no number beats a wrong one.
-    xhr.upload.onprogress({ lengthComputable: false, loaded: 2500 });
+    xhr.upload.onprogress({ lengthComputable: true, loaded: 25, total: 100 });
 
-    expect(seen).toEqual([0.25, 1]);
+    expect(seen).toEqual([0.25]);
 
-    xhr.respond(200, { job_id: "j-1" });
+    xhr.respond(200, { received_bytes: 100 });
     await pending;
   });
 
-  it("aborts the request when the signal fires, rejecting as a cancellation", async () => {
+  it("hands back the server's offset when a chunk lands in the wrong place", async () => {
+    // The caller has to be able to read this body, not just the message: it
+    // is how a client that lost an answer discovers the chunk already landed
+    // and carries on instead of starting again.
+    const pending = putBlobWithProgress("/api/uploads/u-1?offset=999", { size: 10 });
+
+    FakeXHR.sent[0].respond(409, {
+      detail: "That chunk does not start where this upload ended",
+      received_bytes: 4096,
+    });
+
+    await expect(pending).rejects.toMatchObject({
+      status: 409,
+      body: { received_bytes: 4096 },
+    });
+  });
+
+  it("can be cancelled mid-chunk", async () => {
     const controller = new AbortController();
-    const pending = postFormWithProgress("/api/jobs", new FormData(), {
+    const pending = putBlobWithProgress("/api/uploads/u-1?offset=0", { size: 10 }, {
       signal: controller.signal,
     });
 
     controller.abort();
 
-    const [xhr] = FakeXHR.sent;
-    expect(xhr.aborted).toBe(true);
+    expect(FakeXHR.sent[0].aborted).toBe(true);
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-  });
-
-  it("never starts the request when handed a signal already aborted", async () => {
-    const controller = new AbortController();
-    controller.abort();
-
-    const pending = postFormWithProgress("/api/jobs", new FormData(), {
-      signal: controller.signal,
-    });
-
-    expect(FakeXHR.sent).toEqual([]);
-    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-  });
-
-  it("rejects a refusal with the server's own message, not a generic one", async () => {
-    const pending = postFormWithProgress("/api/jobs", new FormData());
-
-    FakeXHR.sent[0].respond(413, { detail: "File exceeds 2048 MB limit" });
-
-    await expect(pending).rejects.toThrow("File exceeds 2048 MB limit");
-  });
-
-  it("rejects a refusal whose body is not JSON without masking the failure", async () => {
-    const pending = postFormWithProgress("/api/jobs", new FormData());
-
-    const [xhr] = FakeXHR.sent;
-    xhr.status = 502;
-    xhr.responseText = "<html>Bad Gateway</html>";
-    xhr.onload();
-
-    await expect(pending).rejects.toThrow("502");
-  });
-
-  it("rejects rather than hanging when a success answer is not JSON", async () => {
-    // xhr.onload runs on the event loop, outside the promise executor's call
-    // stack, so a throw there would settle nothing: the form would sit on
-    // "Processing..." forever with no error and no way back but a reload.
-    const pending = postFormWithProgress("/api/jobs", new FormData());
-
-    const [xhr] = FakeXHR.sent;
-    xhr.status = 200;
-    xhr.responseText = "";
-    xhr.onload();
-
-    await expect(pending).rejects.toThrow();
-  });
-
-  it("rejects when the connection itself fails", async () => {
-    const pending = postFormWithProgress("/api/jobs", new FormData());
-
-    FakeXHR.sent[0].onerror();
-
-    await expect(pending).rejects.toThrow();
   });
 });

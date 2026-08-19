@@ -1,9 +1,11 @@
 import asyncio
 import json
+import logging
 import re
 import uuid
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Body, Depends, HTTPException, Form
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -22,8 +24,8 @@ from app.services.pipeline import (
     release_pipeline,
     request_cancel,
 )
-from app.services.source_cache import SourceDigest, source_key_for_url
-from app.services import storage_keys
+from app.services.source_cache import source_key_for_url
+from app.services import storage_keys, upload_session
 from app.services.storage import (
     copy_in_thread,
     delete_prefix_in_thread,
@@ -32,6 +34,8 @@ from app.services.storage import (
     rmtree_in_thread,
     upload_in_thread,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -96,7 +100,10 @@ def _strip_copy_marker(title: str) -> str:
 @router.post("/jobs")
 async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
-    file: UploadFile | None = File(default=None),
+    # A video that arrived in chunks and is waiting to be claimed. Uploads
+    # cannot arrive any other way: a whole video in one request is refused by
+    # the proxy in front of this app long before it gets here.
+    upload_id: str | None = Form(default=None),
     project_id: str | None = Form(default=None),
     title: str | None = Form(default=None),
     platforms: str | None = Form(default=None),
@@ -120,8 +127,15 @@ async def create_job_endpoint(
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
 ):
-    if not youtube_url and not file:
-        raise HTTPException(status_code=400, detail="Provide youtube_url or file")
+    if not youtube_url and not upload_id:
+        raise HTTPException(status_code=400, detail="Provide youtube_url or upload_id")
+    if youtube_url and upload_id:
+        # A link and an upload are two different videos, and only the caller
+        # knows which was meant. Picking one silently would either leave the
+        # uploaded bytes unclaimed or fetch a video nobody asked for.
+        raise HTTPException(
+            status_code=400, detail="Provide youtube_url or upload_id, not both"
+        )
 
     if youtube_url:
         from app.services.downloader import validate_url
@@ -303,8 +317,6 @@ async def create_job_endpoint(
 
     job_id = str(uuid.uuid4())
     job_dir = settings.data_dir / "jobs" / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / "clips").mkdir(exist_ok=True)
 
     if youtube_url:
         source_type = "youtube"
@@ -353,42 +365,29 @@ async def create_job_endpoint(
                     # the prefix baked into it and drops this request's own.
                     title = f"{marker} - {base_title}"
                     title_prefix = None
-    else:
+    elif upload_id:
+        # The bytes are already here; this is where they become a job. Nothing
+        # is created until the claim succeeds, so a refusal below leaves the
+        # upload intact and resumable rather than making somebody send a
+        # gigabyte again to fix a form field.
         source_type = "upload"
         source_url = None
-        source_filename = file.filename
+        try:
+            claimed = await upload_session.claim_for_job(db, upload_id, user_id=user.id)
+        except LookupError as missing:
+            raise HTTPException(status_code=400, detail=str(missing))
+        except upload_session.UploadRefused as refusal:
+            raise HTTPException(status_code=400, detail=str(refusal))
+
+        source_filename = claimed.filename
+        source_key = claimed.source_key
         video_path = job_dir / "source.mp4"
-
-        # Stream file to disk while enforcing size limit
-        MAX_UPLOAD_BYTES = settings.upload_max_size_mb * 1024 * 1024
-        total_written = 0
-        CHUNK_SIZE = 1024 * 1024  # 1 MB chunks
-        # Which video this is, worked out from the bytes on their way past. An
-        # upload has no URL to name it by, so the content is the only identity
-        # it has - and this is the one moment the whole file goes through our
-        # hands. Hashing it later would mean reading gigabytes back off disk on
-        # every run and every retry.
-        digest = SourceDigest()
-
-        with open(video_path, "wb") as f:
-            while True:
-                chunk = await file.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                digest.update(chunk)
-                total_written += len(chunk)
-                if total_written > MAX_UPLOAD_BYTES:
-                    # Clean up partial file
-                    video_path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"File exceeds {settings.upload_max_size_mb} MB limit"
-                    )
-                f.write(chunk)
-
-        source_key = digest.key()
-        await upload_in_thread(get_storage_backend(), video_path, storage_keys.job_source(job_id))
         source = str(video_path)
+        # The bytes stay staged until this job is committed, below. Moving them
+        # now would survive a rollback that put the session row back, leaving
+        # an upload that says it is resumable and has nothing behind it.
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "clips").mkdir(exist_ok=True)
 
     if not title and source_type == "upload":
         title = source_filename
@@ -420,6 +419,39 @@ async def create_job_endpoint(
         force_transcribe=force_transcribe,
     )
     await db.commit()
+
+    if source_type == "upload":
+        # Keyed on the source this job actually took, not on a form field: the
+        # two agree today only because a request naming both is refused above,
+        # and this block reaching for a `claimed` the branch never set would be
+        # a 500 *after* the commit, leaving a job nothing ever runs.
+        #
+        # Durable now, so the bytes can move to where the pipeline looks for
+        # them - and the store gets its copy once they are there.
+        #
+        # Anything failing here is past the point of no return: the job row is
+        # committed and its upload is gone, so there is nothing to roll back
+        # to. Say so on the job rather than leaving it sitting at 0% with no
+        # error and no run behind it - `fail_stranded_jobs` would only rescue
+        # it at the next restart, which on a long-lived process is never.
+        try:
+            await upload_session.place_source(claimed.staged_path, video_path)
+            await upload_in_thread(
+                get_storage_backend(), video_path, storage_keys.job_source(job_id)
+            )
+        except Exception as failed:
+            logger.exception("Could not place the source video for job %s", job_id)
+            await update_job(
+                db,
+                job_id,
+                status="failed",
+                error="The uploaded video could not be stored. Please upload it again.",
+                finished_at=datetime.now(timezone.utc),
+            )
+            await db.commit()
+            raise HTTPException(
+                status_code=500, detail="The uploaded video could not be stored"
+            ) from failed
 
     from app.services.pipeline import run_pipeline
     _launch(run_pipeline(job.id, source, deps=_pipeline_deps(session_maker)))

@@ -159,6 +159,21 @@ async def approved_user(db):
 
 
 @pytest_asyncio.fixture
+async def other_approved_user(db):
+    """A second approved account, for proving one person's work is not another's."""
+    user = User(
+        id="user-2",
+        email="other@test.com",
+        name="Other User",
+        google_id="google-other",
+        role="approved",
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+@pytest_asyncio.fixture
 async def pending_user(db):
     user = User(
         id="pending-1",
@@ -201,6 +216,17 @@ async def admin_client(admin_user, db):
 @pytest_asyncio.fixture
 async def user_client(approved_user, db):
     token = await _create_session_for(db, approved_user.id)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        cookies={"session_id": token},
+    ) as client:
+        yield client
+
+
+@pytest_asyncio.fixture
+async def other_user_client(other_approved_user, db):
+    token = await _create_session_for(db, other_approved_user.id)
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",

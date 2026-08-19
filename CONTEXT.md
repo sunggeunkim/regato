@@ -24,6 +24,28 @@ Avoid "cache key" too - what a source key names is an identity, and several diff
 Note that `routes/clips.py` uses `source_key` as a local variable for an *object storage key*.
 That is a different concept that happens to share a name.
 
+## Uploading a video
+
+**Upload session** - a video on its way to the server, before any job exists for it, identified by an `upload_id`.
+Its bytes accumulate in one staged file at `data_dir/uploads/{upload_id}.part`.
+It belongs to the person who began it and to nobody else; it becomes shared when it becomes a job.
+A whole video cannot be sent in one request over the public site - Cloudflare refuses a body over 100 MB at its own edge - so this is how every upload arrives.
+
+**Received offset** - how much of an upload session has landed.
+There is exactly one copy of this number and it is the size of the staged file.
+Nothing mirrors it in a column, so nothing can disagree with the bytes.
+
+**Claiming an upload** - turning a finished session into a job: the row is removed, the bytes are hashed into a source key, and the file is renamed into the job's directory.
+An upload can be claimed once.
+Say "claim", not "finalize" or "commit", when the distinction from merely finishing the transfer matters: the bytes can all be there without a job existing, and a job creation that is refused leaves them exactly as they were, still resumable.
+
+**Abandoned upload** - a session nothing has added to for 24 hours.
+Swept at startup, with its bytes.
+Not an error and not reported to anybody.
+
+The source key of an upload is minted at claim time rather than while the bytes stream past, because a digest cannot cross an HTTP request; see [ADR 0008](docs/adr/0008-an-upload-arrives-in-chunks.md).
+The key itself is unchanged - the same recording split any two ways is one video.
+
 ## Transcripts
 
 **Job transcript** - the transcript belonging to one job, at `data_dir/jobs/{job_id}/transcript.json`.

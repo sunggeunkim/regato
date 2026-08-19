@@ -1,7 +1,11 @@
 import { useState, useRef, useEffect } from "react";
 import {
   createJobFromURL,
-  createJobFromFile,
+  createJobFromUpload,
+  beginUpload,
+  probeUpload,
+  sendUploadChunk,
+  discardUpload,
   getLatestPrompt,
   listPromptVersions,
   listPromptPresets,
@@ -12,6 +16,8 @@ import {
   listTemplates,
   createTemplate,
 } from "../api";
+import { runChunkedUpload, resumeKey, forgetUpload } from "../chunkedUpload";
+import { uploadStore } from "../uploadStore";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import TemplateSelector from "./TemplateSelector";
 import {
@@ -24,6 +30,15 @@ import {
   withFile,
   withoutFile,
 } from "../uploadSource";
+
+//: How the chunking reaches the server. Named here rather than inside the
+//: component so it is one object rather than a new one per render.
+const UPLOAD_TRANSPORT = {
+  begin: beginUpload,
+  probe: probeUpload,
+  send: sendUploadChunk,
+  discard: discardUpload,
+};
 
 const ALL_PLATFORMS = [
   { key: "instagram", label: "Instagram" },
@@ -237,10 +252,20 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
         const controller = new AbortController();
         abortRef.current = controller;
         setUploadProgress(0);
-        result = await createJobFromFile(source.file, projectId, title.trim() || null, platformsStr, buildOptions(), {
+        // The video goes up in pieces: a whole one cannot cross the public
+        // site in a single request. Only once every byte is on the server does
+        // it become a job.
+        const { uploadId } = await runChunkedUpload(source.file, {
+          projectId,
+          api: UPLOAD_TRANSPORT,
+          store: uploadStore,
           onProgress: setUploadProgress,
           signal: controller.signal,
         });
+        result = await createJobFromUpload(uploadId, projectId, title.trim() || null, platformsStr, buildOptions());
+        // Only now is the transfer over. Forgetting it any earlier would make
+        // a job creation that failed cost the whole upload again.
+        forgetUpload(source.file, projectId, uploadStore);
       } else {
         result = await createJobFromURL(source.url.trim(), projectId, title.trim() || null, platformsStr, buildOptions());
       }
@@ -248,7 +273,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       setSource(emptySource());
       setTitle("");
     } catch (err) {
-      // A cancelled upload is the user changing their mind, not a failure.
+      // A paused upload is the user changing their mind, not a failure. The
+      // bytes already sent stay on the server, so pressing Create Clips again
+      // carries on rather than starting over.
       if (err?.name !== "AbortError") {
         console.error("Failed to create job:", err);
         setError(err?.message || "Failed to create job");
@@ -269,6 +296,18 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     // reads as the page being broken.
     setError(refusal);
     if (!refusal) setSource((prev) => withFile(prev, file));
+  };
+
+  // Removing the chosen file gives up on its transfer too: the bytes on the
+  // server are of a video nobody is uploading any more.
+  const forgetFile = () => {
+    const remembered = source.file && uploadStore.get(resumeKey(source.file, projectId));
+    if (remembered?.uploadId) {
+      uploadStore.remove(resumeKey(source.file, projectId));
+      discardUpload(remembered.uploadId).catch(() => {});
+    }
+    setSource(withoutFile(source));
+    setError(null);
   };
 
   const handleDrop = (e) => {
@@ -440,7 +479,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
                 </button>
               </div>
             ) : (
-              <button type="button" onClick={() => setSource(withoutFile(source))} className="ml-auto text-gray-400 hover:text-red-500" title="Remove file">
+              <button type="button" onClick={() => forgetFile()} className="ml-auto text-gray-400 hover:text-red-500" title="Remove file">
                 ✕
               </button>
             )}

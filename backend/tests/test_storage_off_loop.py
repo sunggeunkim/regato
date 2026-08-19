@@ -281,16 +281,27 @@ def recording_backend():
 async def test_an_upload_endpoint_stores_the_video_off_the_loop(
     user_client, recording_backend
 ):
-    """The largest transfer in the app happens in a request, not a job: POST
-    /api/jobs hands the store a file that is allowed to be two gigabytes."""
+    """The largest transfer in the app happens in a request, not a job: a
+    source video is allowed to be two gigabytes, and claiming one hands the
+    whole of it to the store while a request is waiting."""
     project = await user_client.post("/api/projects", json={"name": "Off loop"})
     assert project.status_code in (200, 201), project.text
+    project_id = project.json()["id"]
+    payload = b"video bytes"
     loop_thread = threading.current_thread().name
+
+    begun = await user_client.post(
+        "/api/uploads",
+        json={"project_id": project_id, "filename": "video.mp4", "size_bytes": len(payload)},
+    )
+    assert begun.status_code == 201, begun.text
+    upload_id = begun.json()["upload_id"]
+    chunk = await user_client.put(f"/api/uploads/{upload_id}?offset=0", content=payload)
+    assert chunk.status_code == 200, chunk.text
 
     res = await user_client.post(
         "/api/jobs",
-        data={"project_id": project.json()["id"]},
-        files={"file": ("video.mp4", b"video bytes", "video/mp4")},
+        data={"project_id": project_id, "upload_id": upload_id},
     )
     assert res.status_code == 200, res.text
 

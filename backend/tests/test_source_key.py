@@ -9,8 +9,10 @@ import hashlib
 
 import pytest
 
+from app.services import source_cache
 from app.services.source_cache import (
     SourceDigest,
+    digest_file,
     source_key_for_url,
     source_key_path,
 )
@@ -194,3 +196,62 @@ def test_an_uploaded_file_is_keyed_on_its_bytes():
     for start in range(0, len(payload), 7):
         digest.update(payload[start:start + 7])
     assert digest.key() == f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+
+class TestDigestFile:
+    """Hashing a file that arrived in pieces.
+
+    A chunked upload cannot carry a running digest between requests: a
+    ``SourceDigest`` holds a live hashlib object, which neither pickles nor
+    copies. So the assembled file is hashed once, at the moment it becomes a
+    job. The key it produces must be indistinguishable from one built by
+    feeding the same bytes in as they streamed.
+    """
+
+    def test_a_file_hashes_to_the_key_of_its_bytes(self, tmp_path):
+        payload = bytes(range(256)) * 5_000
+        path = tmp_path / "source.mp4"
+        path.write_bytes(payload)
+
+        assert digest_file(path) == f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+    def test_it_agrees_with_a_digest_fed_as_the_bytes_streamed(self, tmp_path):
+        """The two ways of arriving at a key must never disagree, or the same
+        video uploaded two ways would be two videos."""
+        payload = b"a sermon, in bytes" * 10_000
+        path = tmp_path / "source.mp4"
+        path.write_bytes(payload)
+
+        streamed = SourceDigest()
+        for start in range(0, len(payload), 7):
+            streamed.update(payload[start : start + 7])
+
+        assert digest_file(path) == streamed.key()
+
+    def test_an_empty_file_still_has_a_key(self, tmp_path):
+        path = tmp_path / "empty.mp4"
+        path.write_bytes(b"")
+
+        assert digest_file(path) == f"sha256:{hashlib.sha256(b'').hexdigest()}"
+
+    def test_it_never_holds_the_whole_file_in_memory(self, tmp_path, monkeypatch):
+        """The file it is handed is allowed to be two gigabytes, so it has to
+        read in bounded pieces rather than one lump."""
+        payload = b"x" * (3 * 1024 * 1024 + 17)  # over the read size, ragged
+        path = tmp_path / "big.mp4"
+        path.write_bytes(payload)
+        fed = []
+
+        real = SourceDigest
+
+        class SpyDigest(real):
+            def update(self, chunk: bytes) -> None:
+                fed.append(len(chunk))
+                super().update(chunk)
+
+        monkeypatch.setattr(source_cache, "SourceDigest", SpyDigest)
+
+        assert digest_file(path) == f"sha256:{hashlib.sha256(payload).hexdigest()}"
+        assert len(fed) > 1, "the file was read in one lump"
+        assert max(fed) <= 1024 * 1024
+        assert sum(fed) == len(payload)
