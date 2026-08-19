@@ -11,7 +11,6 @@ same bytes in one lump, or the transcript store would file one recording under
 two identities.
 """
 
-import asyncio
 import hashlib
 import os
 import time
@@ -261,26 +260,33 @@ async def test_staged_bytes_with_no_session_are_swept(db):
 
 
 @pytest.mark.asyncio
-async def test_appending_does_not_block_the_event_loop(db):
+async def test_appending_does_not_write_on_the_event_loop_thread(db, monkeypatch):
     """A chunk is megabytes and the writes are blocking, so they belong in a
     thread. The loop kept serving today's single-request upload badly enough
-    that it wrote the whole file inline."""
+    that it wrote the whole file inline.
+
+    Pinned by recording the thread the write runs on, not by timing: an
+    earlier version counted event-loop ticks during the write and flaked in
+    CI when a fast disk finished the whole 4 MB before the ticker's first
+    1 ms sleep had elapsed - zero ticks with nothing wrong."""
+    import threading
+
     session = await _begin(db, await _project(db), size=4 * 1024 * 1024)
-    ticks = 0
 
-    async def ticking():
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.001)
-            ticks += 1
+    write_threads = []
+    real_write_at = upload_session._write_at
 
-    ticker = asyncio.create_task(ticking())
-    try:
-        await append_chunk(db, session, offset=0, chunk=b"m" * (4 * 1024 * 1024))
-    finally:
-        ticker.cancel()
+    def recording_write_at(path, offset, chunk):
+        write_threads.append(threading.get_ident())
+        real_write_at(path, offset, chunk)
 
-    assert ticks > 0, "the loop was frozen for the whole write"
+    monkeypatch.setattr(upload_session, "_write_at", recording_write_at)
+    await append_chunk(db, session, offset=0, chunk=b"m" * (4 * 1024 * 1024))
+
+    assert write_threads, "the write never happened"
+    assert threading.get_ident() not in write_threads, (
+        "the chunk was written on the event loop thread"
+    )
 
 
 def test_the_chunk_size_fits_through_the_proxy():
