@@ -14,9 +14,18 @@ Rules:
 5. Look for: storytelling moments, surprising facts, emotional peaks, humor, actionable advice, controversial takes
 6. Return 3-5 clips, ranked by virality_score (10 = highest potential)
 7. Provide reasoning for each selection
-8. Write the title, description, and reasoning in the same language as the transcript
 
 Timestamps in the transcript are in seconds from the start of the video."""
+
+
+# Appended to every system prompt, saved custom ones included. Most projects
+# carry a saved prompt version that is a frozen copy of an old default, so a
+# rule that only lives in the default text never reaches them.
+TRANSCRIPT_LANGUAGE_RULE = (
+    "Unless the instructions above say otherwise, write the title, "
+    "description, reasoning, and any other user-facing text in the same "
+    "language as the transcript."
+)
 
 
 class AnalysisResponse(BaseModel):
@@ -31,12 +40,13 @@ def _build_system_prompt(
     """Build the final system prompt with duration values injected."""
     prompt = template or DEFAULT_SYSTEM_PROMPT
     try:
-        return prompt.format(min_duration=min_duration, max_duration=max_duration)
+        prompt = prompt.format(min_duration=min_duration, max_duration=max_duration)
     except KeyError:
         # User prompt has other {placeholders} — fall back to simple replace
-        return prompt.replace("{min_duration}", str(min_duration)).replace(
+        prompt = prompt.replace("{min_duration}", str(min_duration)).replace(
             "{max_duration}", str(max_duration)
         )
+    return f"{prompt}\n\n{TRANSCRIPT_LANGUAGE_RULE}"
 
 
 MAX_USER_PROMPT_LENGTH = 2000
@@ -89,8 +99,7 @@ Rules:
 4. Prefer scenes with: strong hooks, emotional peaks, humor, actionable advice, surprising facts
 5. Return 3-5 clips, ranked by virality_score (10 = highest potential)
 6. Provide reasoning for each selection
-7. Clip start_time and end_time should align with scene boundaries when possible
-8. Write the title, description, and reasoning in the same language as the transcript excerpts"""
+7. Clip start_time and end_time should align with scene boundaries when possible"""
 
 
 def analyze_scenes(
@@ -173,7 +182,6 @@ Rules:
 7. Set transition to "crossfade" for non-contiguous segments or "cut" for contiguous ones
 8. Return 1-3 stories, ranked by virality_score (10 = highest potential)
 9. Avoid cutting mid-sentence. Snap to natural sentence boundaries.
-10. Write the title, description, and segment descriptions in the same language as the transcript
 
 Timestamps in the transcript are in seconds from the start of the video."""
 

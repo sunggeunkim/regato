@@ -61,7 +61,7 @@ class TestBuildSystemPrompt:
         """Custom template with {min_duration} and {max_duration} placeholders."""
         template = "Make clips between {min_duration} and {max_duration} seconds."
         result = _build_system_prompt(template, 10, 45)
-        assert result == "Make clips between 10 and 45 seconds."
+        assert result.startswith("Make clips between 10 and 45 seconds.")
 
     def test_custom_template_with_extra_braces(self):
         """Template with other braces should not crash, falls back to str.replace."""
@@ -71,10 +71,11 @@ class TestBuildSystemPrompt:
         assert "50" in result
 
     def test_custom_template_no_placeholders(self):
-        """Template without duration placeholders should be returned as-is."""
+        """Template without duration placeholders passes through unchanged,
+        apart from the always-appended language rule."""
         template = "Just do your best."
         result = _build_system_prompt(template, 15, 60)
-        assert result == "Just do your best."
+        assert result.startswith("Just do your best.")
 
 
 # ===========================================================================
@@ -559,18 +560,77 @@ def test_max_user_prompt_length_constant():
 
 
 # ===========================================================================
-# Default prompts: output language follows the transcript
+# Output language follows the transcript, whatever the prompt
 # ===========================================================================
 
-def test_default_prompts_pin_output_language_to_transcript():
-    """Every built-in analyzer prompt must tell the model to answer in the
-    transcript's language. Without it, a Korean video gets English clip
-    titles and descriptions, because the instructions and schema are all
-    in English and that is what the model defaults to."""
-    from app.services.analyzer import SCENE_SYSTEM_PROMPT, STORY_SYSTEM_PROMPT
+class TestTranscriptLanguageRule:
+    """Every analyzer call must tell the model to answer in the transcript's
+    language. Without it, a Korean video gets English clip titles and
+    descriptions, because the instructions and schema are all in English and
+    that is what the model defaults to.
 
-    for prompt in (DEFAULT_SYSTEM_PROMPT, SCENE_SYSTEM_PROMPT, STORY_SYSTEM_PROMPT):
-        assert "same language as the transcript" in prompt
+    The rule is appended outside the editable template, because most projects
+    carry a saved prompt version that is a frozen copy of an old default
+    (prod job fbffa4b1: default-looking prompt, English titles on a Korean
+    sermon). A rule that only lives in the default text never reaches them.
+    """
 
-    # The rule must survive duration injection into the final prompt.
-    assert "same language as the transcript" in _build_system_prompt(None, 30, 60)
+    def test_appended_to_the_default_prompt(self):
+        from app.services.analyzer import TRANSCRIPT_LANGUAGE_RULE
+
+        assert _build_system_prompt(None, 30, 60).endswith(TRANSCRIPT_LANGUAGE_RULE)
+
+    def test_appended_to_saved_custom_prompts_too(self):
+        """A frozen copy of the old default is the case that motivated this.
+        DEFAULT_SYSTEM_PROMPT passed as an explicit template is exactly what
+        such a saved prompt version holds."""
+        from app.services.analyzer import TRANSCRIPT_LANGUAGE_RULE
+
+        for template in (DEFAULT_SYSTEM_PROMPT, "Find the funniest moments."):
+            built = _build_system_prompt(template, 30, 60)
+            assert built.endswith(TRANSCRIPT_LANGUAGE_RULE)
+
+    def test_rule_comes_after_the_custom_text(self):
+        """The rule yields to explicit instructions, so it must sit below
+        them - it reads "unless the instructions above say otherwise"."""
+        from app.services.analyzer import TRANSCRIPT_LANGUAGE_RULE
+
+        built = _build_system_prompt("Always write titles in English.", 30, 60)
+        assert built.index("Always write titles in English.") < built.index(
+            TRANSCRIPT_LANGUAGE_RULE
+        )
+
+    def test_every_analyze_entry_point_sends_the_rule(self):
+        """analyze_transcript, analyze_scenes and analyze_story must all put
+        the rule in the system message they send."""
+        from unittest.mock import MagicMock, patch
+        from app.services.analyzer import (
+            TRANSCRIPT_LANGUAGE_RULE,
+            analyze_scenes,
+            analyze_story,
+        )
+
+        transcript = _make_transcript()
+        scenes = [{"index": 0, "start_time": 0.0, "end_time": 30.0, "duration": 30.0}]
+
+        with patch("app.services.analyzer.OpenAI") as mock_openai_cls:
+            mock_client = MagicMock()
+            mock_openai_cls.return_value = mock_client
+            mock_parsed = MagicMock()
+            mock_parsed.clips = []
+            mock_parsed.stories = []
+            mock_response = MagicMock()
+            mock_response.choices = [MagicMock()]
+            mock_response.choices[0].message.parsed = mock_parsed
+            mock_client.beta.chat.completions.parse.return_value = mock_response
+
+            analyze_transcript(transcript)
+            analyze_scenes(scenes, transcript)
+            analyze_story(transcript)
+
+            calls = mock_client.beta.chat.completions.parse.call_args_list
+            assert len(calls) == 3
+            for call in calls:
+                system_message = call.kwargs["messages"][0]
+                assert system_message["role"] == "system"
+                assert TRANSCRIPT_LANGUAGE_RULE in system_message["content"]
