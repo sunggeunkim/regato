@@ -33,6 +33,7 @@ import logging
 import os
 import shutil
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,11 +94,10 @@ async def _release_row(db, session: UploadSession) -> None:
     if taken.rowcount != 1:
         # Somebody else has this upload. Its bytes are no longer ours to remove.
         raise LookupError("upload not found or already used")
-    # The row is gone; drop the stale object so nothing reads it as live, and
-    # the lock with it - this upload will never be spoken about again, and a
-    # process that runs for weeks should not accumulate one per video it took.
+    # The row is gone; drop the stale object so nothing reads it as live. The
+    # lock is not removed here - `_guard` does that when the last caller lets
+    # go, which also covers the ones that never get this far.
     db.expunge(session)
-    _locks.pop(session.id, None)
 
 
 class OffsetMismatch(Exception):
@@ -195,7 +195,7 @@ async def append_chunk(db, session: UploadSession, *, offset: int, chunk: bytes)
         # accident too: any middlebox that strips a body produces exactly this.
         raise UploadRefused("A chunk must carry some bytes")
 
-    async with _lock_for(session.id):
+    async with _guard(session.id):
         path = staged_path(session.id)
         landed = await asyncio.to_thread(_size_on_disk, path)
         if offset != landed:
@@ -253,7 +253,7 @@ async def claim_for_job(db, upload_id: str, *, user_id: str) -> ClaimedUpload:
     entirely, under a job that was never created and which nothing sweeps.
     The caller commits, then calls `place_source`.
     """
-    async with _lock_for(upload_id):
+    async with _guard(upload_id):
         session = (
             await db.execute(
                 select(UploadSession)
@@ -335,7 +335,7 @@ def _move_into_place(part: Path, destination: Path) -> None:
 
 async def discard_upload(db, session: UploadSession) -> None:
     """Give up on a transfer and take its bytes with it."""
-    async with _lock_for(session.id):
+    async with _guard(session.id):
         await _release_row(db, session)
         await _remove_staged(session.id)
 
@@ -419,15 +419,41 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+@dataclass
+class _Guard:
+    """A transfer's lock, and how many callers currently want it."""
+
+    lock: asyncio.Lock
+    wanted: int = 0
+
+
 #: One lock per transfer, so two chunks of the same upload cannot interleave
 #: between reading the offset and writing at it. Process-local, which holds
 #: because this app runs a single worker; `os.pwrite` and the strict offset
 #: check are what keep the file correct even if that ever stops being true.
-_locks: dict[str, asyncio.Lock] = {}
+#:
+#: Kept only while somebody holds or is queued for it. Removing them on the
+#: success path instead would leak: the id is supplied by the caller and its
+#: lock is taken before the row is looked up, so every request naming an upload
+#: that does not exist - an ordinary 400 that any account can send in a loop -
+#: would leave one behind for the life of the process. So would an upload that
+#: is begun, receives a chunk, and is then abandoned to the sweep.
+_locks: dict[str, _Guard] = {}
 
 
-def _lock_for(upload_id: str) -> asyncio.Lock:
-    lock = _locks.get(upload_id)
-    if lock is None:
-        lock = _locks.setdefault(upload_id, asyncio.Lock())
-    return lock
+@asynccontextmanager
+async def _guard(upload_id: str):
+    """Hold this transfer's lock, and forget it once nobody wants it."""
+    entry = _locks.get(upload_id)
+    if entry is None:
+        entry = _locks[upload_id] = _Guard(lock=asyncio.Lock())
+    entry.wanted += 1
+    try:
+        async with entry.lock:
+            yield
+    finally:
+        entry.wanted -= 1
+        # The last one out takes it with them, however they are leaving -
+        # returned, refused, or raised.
+        if entry.wanted == 0:
+            _locks.pop(upload_id, None)

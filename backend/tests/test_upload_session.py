@@ -400,3 +400,37 @@ async def test_appending_does_not_write_the_row(db):
     await append_chunk(db, session, offset=0, chunk=b"y" * 10)
 
     assert session.updated_at == before
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_leaves_no_lock_behind(db, tmp_path):
+    """The per-upload locks are held in a module-level dict, so anything that
+    adds one without removing it grows for the life of the process."""
+    payload = b"tidy" * 50
+    session = await _begin(db, await _project(db), size=len(payload))
+    await _send_all(db, session, payload, piece=len(payload))
+    claimed = await claim_for_job(db, session.id, user_id="user-1")
+    await place_source(claimed.staged_path, tmp_path / "source.mp4")
+
+    assert upload_session._locks == {}
+
+
+@pytest.mark.asyncio
+async def test_claiming_an_upload_that_never_existed_leaves_no_lock(db):
+    """The id comes from the caller and its lock is taken before the row is
+    looked up, so a request naming nothing - an ordinary refusal any account
+    can send in a loop - must not leave one behind."""
+    with pytest.raises(LookupError):
+        await claim_for_job(db, "no-such-upload", user_id="user-1")
+
+    assert upload_session._locks == {}
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_transfer_leaves_no_lock(db):
+    """Begun, sent a chunk, then never claimed or discarded. The sweep takes
+    the row and the bytes a day later but knows nothing about locks."""
+    session = await _begin(db, await _project(db), size=100)
+    await append_chunk(db, session, offset=0, chunk=b"z" * 10)
+
+    assert upload_session._locks == {}
