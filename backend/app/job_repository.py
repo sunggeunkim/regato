@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import tenant_scope
+from app.analysis_model import to_record
 from app.db_models import ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
 
 
@@ -27,7 +28,14 @@ async def create_job(
     story_config: str | None = None,
     title_prefix: str | None = None,
     force_transcribe: bool = False,
+    analysis_model: str | None = None,
 ) -> JobRecord:
+    # Settled here rather than by each route, so that a route added later can
+    # neither leave the column empty nor file a model against a job that never
+    # analyses. Empty has to keep meaning "made before the choice existed" and
+    # nothing else; a second meaning would make the two indistinguishable.
+    # See ADR 0009.
+    analysis_model = to_record(mode, analysis_model)
     job = JobRecord(
         id=job_id,
         user_id=user_id,
@@ -47,6 +55,7 @@ async def create_job(
         overlay_config=overlay_config,
         story_config=story_config,
         title_prefix=title_prefix,
+        analysis_model=analysis_model,
         force_transcribe=force_transcribe,
     )
     db.add(job)

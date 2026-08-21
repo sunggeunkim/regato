@@ -188,7 +188,7 @@ def test_analyze_scenes_basic(mock_openai_cls):
         {"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0},
         {"index": 1, "start_time": 10.0, "end_time": 20.0, "duration": 10.0},
     ]
-    result = analyze_scenes(scenes)
+    result = analyze_scenes(scenes, model="gpt-5.4-nano")
     assert isinstance(result, list)
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
@@ -216,7 +216,7 @@ def test_analyze_scenes_with_transcript(mock_openai_cls):
         language="en", duration=20.0,
     )
     scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
-    analyze_scenes(scenes, transcript=transcript)
+    analyze_scenes(scenes, transcript=transcript, model="gpt-5.4-nano")
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     user_msg = messages[1]["content"]
@@ -235,7 +235,7 @@ def test_analyze_scenes_with_user_prompt(mock_openai_cls):
     mock_response.choices[0].message.parsed = mock_parsed
     mock_client.beta.chat.completions.parse.return_value = mock_response
     scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
-    analyze_scenes(scenes, user_prompt="Focus on action scenes")
+    analyze_scenes(scenes, user_prompt="Focus on action scenes", model="gpt-5.4-nano")
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     user_msg = messages[1]["content"]
@@ -255,7 +255,7 @@ def test_analyze_scenes_uses_scene_system_prompt(mock_openai_cls):
     mock_response.choices[0].message.parsed = mock_parsed
     mock_client.beta.chat.completions.parse.return_value = mock_response
     scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
-    analyze_scenes(scenes)
+    analyze_scenes(scenes, model="gpt-5.4-nano")
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     system_msg = messages[0]["content"]
@@ -495,7 +495,7 @@ def test_analyze_scenes_custom_durations(mock_openai_cls):
     mock_response.choices[0].message.parsed = mock_parsed
     mock_client.beta.chat.completions.parse.return_value = mock_response
     scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
-    analyze_scenes(scenes, min_clip_duration=20, max_clip_duration=90)
+    analyze_scenes(scenes, min_clip_duration=20, max_clip_duration=90, model="gpt-5.4-nano")
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     system_msg = messages[0]["content"]
@@ -515,7 +515,7 @@ def test_analyze_scenes_custom_system_prompt(mock_openai_cls):
     mock_response.choices[0].message.parsed = mock_parsed
     mock_client.beta.chat.completions.parse.return_value = mock_response
     scenes = [{"index": 0, "start_time": 0.0, "end_time": 10.0, "duration": 10.0}]
-    analyze_scenes(scenes, system_prompt="My custom prompt {min_duration}-{max_duration}")
+    analyze_scenes(scenes, system_prompt="My custom prompt {min_duration}-{max_duration}", model="gpt-5.4-nano")
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
     system_msg = messages[0]["content"]

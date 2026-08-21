@@ -64,7 +64,7 @@ class CountingTranscriber:
 
 
 class FakeAnalyzer:
-    def analyze_transcript(self, transcript, system_prompt, min_dur, max_dur, user_prompt):
+    def analyze_transcript(self, transcript, system_prompt, min_dur, max_dur, user_prompt, *, model):
         return [
             ClipSuggestion(
                 start_time=0.0, end_time=1.0, title="First Clip",
@@ -111,12 +111,12 @@ class FakeFfmpegService:
         return self._touch(output_path)
 
 
-async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
+async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None, **kwargs):
     if check_cancelled is not None:
         check_cancelled()
     if on_started is not None:
         await on_started()
-    return func(*args)
+    return func(*args, **kwargs)
 
 
 def _deps(tmp_path: Path, transcriber=None, **overrides) -> PipelineDeps:

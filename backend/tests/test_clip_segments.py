@@ -79,7 +79,7 @@ class _StoryAnalyzer:
 
     segments = [(10.0, 20.0), (50.0, 65.0), (100.0, 110.0)]
 
-    def analyze_story(self, transcript, system_prompt, min_dur, max_dur, user_prompt):
+    def analyze_story(self, transcript, system_prompt, min_dur, max_dur, user_prompt, *, model):
         return [
             StorySuggestion(
                 segments=[
@@ -95,10 +95,10 @@ class _StoryAnalyzer:
         ]
 
 
-async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
+async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None, **kwargs):
     if on_started is not None:
         await on_started()
-    return func(*args)
+    return func(*args, **kwargs)
 
 
 def _story_deps(tmp_path, session_maker):

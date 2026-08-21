@@ -9,6 +9,7 @@ import {
   getLatestPrompt,
   listPromptVersions,
   listPromptPresets,
+  listAnalysisModels,
   createPromptPreset,
   deletePromptPreset,
   listAudio,
@@ -16,6 +17,7 @@ import {
   listTemplates,
   createTemplate,
 } from "../api";
+import { pickerStartsOn } from "../analysisModel";
 import { runChunkedUpload, resumeKey, forgetUpload } from "../chunkedUpload";
 import { uploadStore } from "../uploadStore";
 import CaptionStyleEditor from "./CaptionStyleEditor";
@@ -72,6 +74,15 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   const [promptVersions, setPromptVersions] = useState([]);
   const [showPromptEditor, setShowPromptEditor] = useState(false);
 
+  // Which model reads the transcript and picks the clips. The catalogue comes
+  // from the server rather than being listed here, so there is only ever one
+  // list and one default.
+  const [analysisModels, setAnalysisModels] = useState([]);
+  const [analysisModel, setAnalysisModel] = useState("");
+  // Kept because a template applied later has to be checked against the same
+  // catalogue, and the mount effect has long since run by then.
+  const [catalogueDefault, setCatalogueDefault] = useState("");
+
   // Prompt presets
   const [promptPresets, setPromptPresets] = useState([]);
   const [showPresets, setShowPresets] = useState(false);
@@ -123,6 +134,20 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   useEffect(() => {
     listPromptPresets()
       .then((data) => setPromptPresets(data.presets || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    listAnalysisModels()
+      .then((data) => {
+        setAnalysisModels(data.models || []);
+        setCatalogueDefault(data.default || "");
+        // Whatever has already been chosen wins - a template may have loaded
+        // before this resolved - but only if the catalogue still offers it.
+        setAnalysisModel((current) =>
+          pickerStartsOn(current, data.models || [], data.default),
+        );
+      })
       .catch(() => {});
   }, []);
 
@@ -186,7 +211,12 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
           end: parseFloat(s.end),
           title: s.title || undefined,
         }));
-    } else if (mode === "ai" || mode === "scene") {
+    }
+    // Manual mode runs no analysis, so it sends no model.
+    if (mode !== "manual" && analysisModel) {
+      options.analysis_model = analysisModel;
+    }
+    if (mode === "ai" || mode === "scene") {
       options.system_prompt = systemPrompt;
       options.min_clip_duration = minDuration;
       options.max_clip_duration = maxDuration;
@@ -339,6 +369,15 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     }
     if (template.mode) setMode(template.mode);
     if (template.min_clip_duration) setMinDuration(template.min_clip_duration);
+    // Through the same check, because a template outlives the catalogue it was
+    // saved against. Taking a withdrawn id at face value would leave the box
+    // showing one model and the form holding another, and the refusal would
+    // only arrive after the whole upload had finished.
+    if (template.analysis_model) {
+      setAnalysisModel(
+        pickerStartsOn(template.analysis_model, analysisModels, catalogueDefault),
+      );
+    }
     if (template.max_clip_duration) setMaxDuration(template.max_clip_duration);
     if (template.caption_style) {
       if (template.caption_style.disabled) setCaptionMode("none");
@@ -382,10 +421,39 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     let cs = captionMode === "custom" ? JSON.stringify(captionStyle) : captionMode === "none" ? JSON.stringify({ disabled: true }) : null;
     let ac = audioTrackId ? JSON.stringify({ audio_track_id: audioTrackId, volume: audioVolume / 100, fade_in_seconds: audioFadeIn, fade_out_seconds: audioFadeOut }) : null;
     let oc = (introOverlayId || outroOverlayId) ? JSON.stringify({ intro_overlay_id: introOverlayId || null, intro_duration: introDuration, outro_overlay_id: outroOverlayId || null, outro_duration: outroDuration }) : null;
-    await createTemplate(projectId, { name: name.trim(), platforms: platforms.join(","), mode, caption_style: cs, audio_config: ac, overlay_config: oc, min_clip_duration: minDuration, max_clip_duration: maxDuration });
+    await createTemplate(projectId, { name: name.trim(), platforms: platforms.join(","), mode, caption_style: cs, audio_config: ac, overlay_config: oc, min_clip_duration: minDuration, max_clip_duration: maxDuration, analysis_model: analysisModel || undefined });
     setSavingTemplate(false);
     setTemplateSaved(true);
     setTimeout(() => setTemplateSaved(false), 3000);
+  };
+
+  // Called from the AI, scene and story blocks alike. Scene mode has no prompt
+  // editor to hide this in, and one choice is meant to cover all three modes,
+  // so it sits at the top level rather than behind a toggle.
+  const renderModelPicker = () => {
+    if (!analysisModels.length) return null;
+    const chosen = analysisModels.find((m) => m.id === analysisModel);
+    return (
+      <div className="space-y-1">
+        <div className="flex items-center gap-3">
+          <label htmlFor="analysis-model" className="text-sm text-gray-500">
+            AI model:
+          </label>
+          <select
+            id="analysis-model"
+            value={analysisModel}
+            onChange={(e) => setAnalysisModel(e.target.value)}
+            disabled={loading || disabled}
+            className="bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+          >
+            {analysisModels.map((m) => (
+              <option key={m.id} value={m.id}>{m.label}</option>
+            ))}
+          </select>
+        </div>
+        {chosen && <p className="text-xs text-gray-400">{chosen.blurb}</p>}
+      </div>
+    );
   };
 
   const renderCustomInstructions = () => (
@@ -545,6 +613,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
                 <p className="text-xs text-gray-400">Use {"{min_duration}"} and {"{max_duration}"} as placeholders for clip duration values.</p>
               </div>
             )}
+            {renderModelPicker()}
             {renderCustomInstructions()}
           </div>
         )}
@@ -562,6 +631,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
               <input type="number" value={maxDuration} onChange={(e) => setMaxDuration(parseInt(e.target.value) || 0)} min="10" max="600" disabled={loading || disabled} className="w-20 bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-teal-500 disabled:opacity-50" />
               <span className="text-sm text-gray-400">seconds</span>
             </div>
+            {renderModelPicker()}
             {renderCustomInstructions()}
           </div>
         )}
@@ -597,6 +667,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
                 <p className="text-xs text-gray-400">Use {"{min_duration}"} and {"{max_duration}"} as placeholders for story duration values.</p>
               </div>
             )}
+            {renderModelPicker()}
             {renderCustomInstructions()}
           </div>
         )}

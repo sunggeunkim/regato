@@ -71,10 +71,10 @@ class _FakeTranscriber:
         )
 
 
-async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
+async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None, **kwargs):
     if on_started is not None:
         await on_started()
-    return func(*args)
+    return func(*args, **kwargs)
 
 
 def _deps(tmp_path, session_maker):

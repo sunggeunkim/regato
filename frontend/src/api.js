@@ -46,6 +46,7 @@ function jobForm(projectId, title, platforms, options = {}) {
   if (options.story_config) form.append("story_config", options.story_config);
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
   if (options.force_transcribe) form.append("force_transcribe", "true");
+  if (options.analysis_model) form.append("analysis_model", options.analysis_model);
   return form;
 }
 
@@ -149,12 +150,35 @@ export async function deleteJob(jobId) {
   return res.json();
 }
 
-export async function retryJob(jobId) {
-  const res = await fetch(`${API_BASE}/jobs/${jobId}/retry`, { method: "POST" });
+/**
+ * Re-run a job as it was, or on a different analysis model.
+ *
+ * One call for both, because re-running a job in place is one behaviour and
+ * the model is a parameter of it. With no model the job keeps the one it
+ * recorded, and the server refuses if that model has since been withdrawn.
+ */
+export async function retryJob(jobId, analysisModel = null) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/retry`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(analysisModel ? { analysis_model: analysisModel } : {}),
+  });
   if (!res.ok) {
     const error = await res.json().catch(() => ({}));
     throw new Error(error.detail || `Failed to retry job: ${res.status}`);
   }
+  return res.json();
+}
+
+/**
+ * The models a job may be analysed with, and which one is the default.
+ *
+ * Fetched rather than listed here: a second copy would have to agree with the
+ * server's, and this is the copy nobody would test.
+ */
+export async function listAnalysisModels() {
+  const res = await fetch(`${API_BASE}/analysis-models`);
+  if (!res.ok) throw new Error(`Failed to load analysis models: ${res.status}`);
   return res.json();
 }
 

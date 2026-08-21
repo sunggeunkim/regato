@@ -100,6 +100,7 @@ class TestAnalyzeTranscriptUserPrompt:
         analyze_transcript(
             transcript,
             user_prompt="Focus on humor and funny moments only",
+            model="gpt-5.4-nano",
         )
 
         # Verify the call was made
@@ -125,7 +126,7 @@ class TestAnalyzeTranscriptUserPrompt:
         mock_client.beta.chat.completions.parse.return_value = mock_response
 
         transcript = _make_transcript()
-        analyze_transcript(transcript, user_prompt=None)
+        analyze_transcript(transcript, user_prompt=None, model="gpt-5.4-nano")
 
         call_args = mock_client.beta.chat.completions.parse.call_args
         messages = call_args.kwargs["messages"]
@@ -147,7 +148,7 @@ class TestAnalyzeTranscriptUserPrompt:
         mock_client.beta.chat.completions.parse.return_value = mock_response
 
         transcript = _make_transcript()
-        analyze_transcript(transcript, user_prompt="")
+        analyze_transcript(transcript, user_prompt="", model="gpt-5.4-nano")
 
         call_args = mock_client.beta.chat.completions.parse.call_args
         messages = call_args.kwargs["messages"]

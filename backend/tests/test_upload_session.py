@@ -271,7 +271,13 @@ async def test_appending_does_not_block_the_event_loop(db):
     async def ticking():
         nonlocal ticks
         while True:
-            await asyncio.sleep(0.001)
+            # Yield without a delay. The question is whether the loop gets
+            # control at all during the write, not whether it gets it for a
+            # particular length of time - and 4 MB into the page cache can
+            # finish inside a millisecond, which used to read as a frozen loop
+            # about two runs in three. A write done inline yields nothing and
+            # still leaves this at zero.
+            await asyncio.sleep(0)
             ticks += 1
 
     ticker = asyncio.create_task(ticking())

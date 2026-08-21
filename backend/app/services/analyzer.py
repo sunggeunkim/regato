@@ -48,8 +48,15 @@ def analyze_transcript(
     min_clip_duration: int = 30,
     max_clip_duration: int = 60,
     user_prompt: str | None = None,
+    *,
+    model: str,
 ) -> list[ClipSuggestion]:
-    """Use OpenAI to identify the most engaging clip segments."""
+    """Use OpenAI to identify the most engaging clip segments.
+
+    ``model`` is the job's analysis model, settled by ``analysis_model`` and
+    passed in rather than read from configuration here, so that what a run
+    analysed with is a property of the job rather than of the deployment.
+    """
     client = OpenAI(api_key=settings.openai_api_key)
 
     final_prompt = _build_system_prompt(system_prompt, min_clip_duration, max_clip_duration)
@@ -59,7 +66,7 @@ def analyze_transcript(
         user_content += f"\n\nAdditional instructions from the user:\n{user_prompt}"
 
     response = client.beta.chat.completions.parse(
-        model=settings.openai_model,
+        model=model,
         messages=[
             {"role": "system", "content": final_prompt},
             {
@@ -100,6 +107,8 @@ def analyze_scenes(
     min_clip_duration: int = 30,
     max_clip_duration: int = 60,
     user_prompt: str | None = None,
+    *,
+    model: str,
 ) -> list[ClipSuggestion]:
     """Use OpenAI to select the best scenes for clips.
 
@@ -147,7 +156,7 @@ def analyze_scenes(
         user_content += f"\n\nAdditional instructions from the user:\n{user_prompt}"
 
     response = client.beta.chat.completions.parse(
-        model=settings.openai_model,
+        model=model,
         messages=[
             {"role": "system", "content": final_prompt},
             {"role": "user", "content": user_content},
@@ -184,6 +193,8 @@ def analyze_story(
     min_duration: int = 60,
     max_duration: int = 180,
     user_prompt: str | None = None,
+    *,
+    model: str,
 ) -> list[StorySuggestion]:
     """Use OpenAI to identify story arcs for long-form reels."""
     client = OpenAI(api_key=settings.openai_api_key)
@@ -197,7 +208,7 @@ def analyze_story(
         user_content += f"\n\nAdditional instructions from the user:\n{user_prompt}"
 
     response = client.beta.chat.completions.parse(
-        model=settings.openai_model,
+        model=model,
         messages=[
             {"role": "system", "content": final_prompt},
             {"role": "user", "content": user_content},

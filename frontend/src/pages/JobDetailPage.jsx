@@ -18,11 +18,13 @@ import {
   removeTagFromJob,
   createTag,
   retryJob,
+  listAnalysisModels,
   updateJob,
   deleteJob,
   cancelJob,
   getJobPromptDetails,
 } from "../api";
+import { analyses, pickerStartsOn } from "../analysisModel";
 
 const STATUS_TO_STEP = {
   downloading: "download",
@@ -90,7 +92,7 @@ export default function JobDetailPage() {
   }, [fetchJob, fetchTags, fetchProjects]);
 
   useEffect(() => {
-    if (job && (job.mode === "ai" || job.mode === "scene" || job.mode === "story")) {
+    if (job && analyses(job.mode)) {
       fetchPromptDetails();
     }
   }, [job?.id, job?.mode, fetchPromptDetails]);
@@ -139,13 +141,37 @@ export default function JobDetailPage() {
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(null);
+  // Offered on any finished job, never only when the failure looks like it was
+  // about the model. Deciding that would mean reading the wording of the error
+  // text, which would turn an error message into an interface.
+  const [analysisModels, setAnalysisModels] = useState([]);
+  const [rerunModel, setRerunModel] = useState("");
+
+  const [catalogueDefault, setCatalogueDefault] = useState("");
+
+  useEffect(() => {
+    listAnalysisModels()
+      .then((data) => {
+        setAnalysisModels(data.models || []);
+        setCatalogueDefault(data.default || "");
+      })
+      .catch(() => {});
+  }, []);
+
+  // Re-seeded whenever either half arrives, because the job and the catalogue
+  // are fetched separately and either can land first.
+  useEffect(() => {
+    setRerunModel(
+      pickerStartsOn(job?.analysis_model, analysisModels, catalogueDefault),
+    );
+  }, [job?.analysis_model, analysisModels, catalogueDefault]);
 
   const handleCancel = async () => { setCancelling(true); await cancelJob(jobId); await fetchJob(); setCancelling(false); };
-  const handleRetry = async () => {
+  const handleRetry = async (analysisModel = null) => {
     setRetrying(true);
     setRetryError(null);
     try {
-      await retryJob(jobId);
+      await retryJob(jobId, analysisModel);
       await fetchJob();
     } catch (err) {
       setRetryError(err.message);
@@ -198,6 +224,19 @@ export default function JobDetailPage() {
                   <span className="text-xs">Prompt v{job.prompt_version.version} ({job.prompt_version.min_clip_duration}-{job.prompt_version.max_clip_duration}s)</span>
                 </>
               )}
+              {job.analysis_model && (
+                <>
+                  <span>&middot;</span>
+                  {/* The recorded id, not a label looked up in the catalogue:
+                      a job may name a model that is no longer offered, and
+                      that is still what analysed it. */}
+                  <span className="text-xs">
+                    Analysed with{" "}
+                    {analysisModels.find((m) => m.id === job.analysis_model)?.label
+                      || job.analysis_model}
+                  </span>
+                </>
+              )}
               {job.user_prompt && (
                 <>
                   <span>&middot;</span>
@@ -229,7 +268,7 @@ export default function JobDetailPage() {
                   {cancelling ? "Cancelling..." : "Cancel job"}
                 </button>
                 {canRetryIntermediate && (
-                  <button onClick={handleRetry} disabled={retrying} className="text-sm text-orange-600 hover:text-orange-700 disabled:opacity-50" title="Retry if job is stuck">
+                  <button onClick={() => handleRetry()} disabled={retrying} className="text-sm text-orange-600 hover:text-orange-700 disabled:opacity-50" title="Retry if job is stuck">
                     {retrying ? "Retrying..." : "Retry"}
                   </button>
                 )}
@@ -237,7 +276,7 @@ export default function JobDetailPage() {
             )}
             {(isComplete || isFailed || isCancelled) && (
               <>
-                <button onClick={handleRetry} disabled={retrying} className="text-sm text-blue-600 hover:text-blue-700 disabled:opacity-50">
+                <button onClick={() => handleRetry()} disabled={retrying} className="text-sm text-blue-600 hover:text-blue-700 disabled:opacity-50">
                   {retrying ? "Retrying..." : "Retry"}
                 </button>
                 <button onClick={handleDelete} className="text-sm text-red-500 hover:text-red-600">Delete job</button>
@@ -255,6 +294,41 @@ export default function JobDetailPage() {
           </div>
         )}
 
+        {(isComplete || isFailed || isCancelled) && analyses(job.mode) && analysisModels.length > 0 && (
+          <div className="mb-6 border border-gray-200 rounded-lg p-4">
+            <p className="text-sm font-medium text-gray-900">Try a different AI model</p>
+            <p className="text-xs text-gray-500 mt-1">
+              Re-runs this job from the analysis step. The video and its transcript
+              are already here, so nothing is downloaded or transcribed again.
+            </p>
+            <div className="flex items-center gap-3 mt-3">
+              <select
+                value={rerunModel}
+                onChange={(e) => setRerunModel(e.target.value)}
+                disabled={retrying}
+                aria-label="AI model"
+                className="bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+              >
+                {analysisModels.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+              <button
+                onClick={() => handleRetry(rerunModel)}
+                disabled={retrying || !rerunModel}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
+              >
+                {retrying ? "Starting..." : "Re-run with this model"}
+              </button>
+            </div>
+            {analysisModels.find((m) => m.id === rerunModel) && (
+              <p className="text-xs text-gray-400 mt-2">
+                {analysisModels.find((m) => m.id === rerunModel).blurb}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="mb-6">
           <TagManager jobId={jobId} jobTags={job.tags || []} allTags={allTags} onAdd={handleAddTag} onRemove={handleRemoveTag} onCreate={handleCreateTag} />
         </div>
@@ -268,7 +342,7 @@ export default function JobDetailPage() {
 
         {/* Prompt Editor */}
         {(isComplete || isFailed || isCancelled) &&
-         (job.mode === "ai" || job.mode === "scene" || job.mode === "story") &&
+         analyses(job.mode) &&
          promptDetails && (
           <PromptEditor
             jobId={jobId}
@@ -305,7 +379,7 @@ export default function JobDetailPage() {
           <div className="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg text-yellow-800">
             <p className="font-semibold">Cancelled</p>
             <p className="text-sm mt-1">This job was cancelled.</p>
-            <button onClick={handleRetry} disabled={retrying} className="mt-3 px-4 py-2 bg-yellow-600 hover:bg-yellow-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
+            <button onClick={() => handleRetry()} disabled={retrying} className="mt-3 px-4 py-2 bg-yellow-600 hover:bg-yellow-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
               {retrying ? "Retrying..." : "Retry"}
             </button>
           </div>
@@ -315,7 +389,7 @@ export default function JobDetailPage() {
           <div className="mt-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-800">
             <p className="font-semibold">Error</p>
             <p className="text-sm mt-1">{job.error || error}</p>
-            <button onClick={handleRetry} disabled={retrying} className="mt-3 px-4 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
+            <button onClick={() => handleRetry()} disabled={retrying} className="mt-3 px-4 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors">
               {retrying ? "Retrying..." : "Retry"}
             </button>
           </div>

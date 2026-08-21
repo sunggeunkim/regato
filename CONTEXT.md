@@ -3,7 +3,7 @@
 The words this codebase uses for the things it deals with, and what they are agreed to mean.
 
 This file grows as decisions land, so it does not cover the whole product.
-It covers the terms that have actually been settled - today, the ones about which video a job is about and what may be reused between two jobs about the same one.
+It covers the terms that have actually been settled - today, the ones about which video a job is about, what may be reused between two jobs about the same one, and which model reads a transcript to pick the clips.
 The reasoning behind each is in `docs/adr/`; this is the vocabulary, not the argument.
 
 ## Which video is this
@@ -94,3 +94,26 @@ Changing `WHISPER_MODEL_SIZE` remains the way to retire *every* entry; there is 
 
 See `docs/adr/0005-a-source-key-names-the-video-behind-a-job.md` and
 `docs/adr/0006-a-transcript-is-stored-per-video-model-and-audience.md`.
+
+## Analysing a transcript
+
+**Analysis model** - the OpenAI model that reads a transcript and picks the segments that become clips.
+Chosen per job and recorded on `JobRecord.analysis_model`; the one home for what it means is `analysis_model.py`.
+
+Never call it just "the model".
+This pipeline runs two, one per stage, and the other already has a name: the **model size** above is the Whisper model that produced the transcript.
+Avoid "LLM" and "AI model" too, which name the vendor's category rather than the job this one does here.
+
+**Catalogue** - the analysis models this app will run, held in code rather than in the database, because a model only becomes offerable once someone has checked it answers in the shape the pipeline parses.
+One entry is the default, and it is the catalogue that says which.
+
+**Retired model** - one taken out of the catalogue, usually because OpenAI switched it off.
+A job that recorded a retired model keeps saying so, because that is what analysed it.
+It simply cannot be chosen again, and a plain retry of such a job is refused rather than quietly run on something else.
+
+**Unset analysis model** - a `NULL` column, meaning a job made before the choice existed.
+Such a job runs on `OPENAI_MODEL`, which is what it really ran on.
+Every job created since is written with a real name by `create_job`, so `NULL` never comes to mean anything else.
+A job in a mode that analyses nothing is not one of these: manual mode defines its own segments, and a clip-merge job stitches finished clips together, so neither ever asks a model anything.
+For those the question has no answer rather than a default one, and the mode is what tells them apart from a job that predates the choice.
+`analysis_model.ANALYSING_MODES` is the list, and it names what a mode *does* rather than excluding manual by name, so a mode added later records nothing until somebody says it should.

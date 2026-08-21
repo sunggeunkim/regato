@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
+from app import analysis_model
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db, get_session_maker
@@ -97,6 +98,22 @@ def _strip_copy_marker(title: str) -> str:
     return _COPY_MARKER.sub("", title, count=1)
 
 
+@router.get("/analysis-models")
+async def list_analysis_models(user: User = Depends(require_approved)):
+    """The models a job may be analysed with, and which one is the default.
+
+    Served rather than mirrored in the browser: a second copy of this list
+    would have to agree with this one, and it is the copy nobody tests.
+    """
+    return {
+        "models": [
+            {"id": m.id, "label": m.label, "blurb": m.blurb}
+            for m in analysis_model.CATALOGUE
+        ],
+        "default": analysis_model.DEFAULT,
+    }
+
+
 @router.post("/jobs")
 async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
@@ -123,6 +140,10 @@ async def create_job_endpoint(
     # size and nothing else, so anyone re-transcribing the same video at the
     # same model produces an equally valid one.
     force_transcribe: bool = Form(default=False),
+    # Which model reads this job's transcript and picks its clips. Refused here
+    # rather than at the analyze stage, because that stage runs after the
+    # download and the transcription and a typo would cost both. See ADR 0009.
+    analysis_model_id: str | None = Form(default=None, alias="analysis_model"),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
@@ -253,6 +274,12 @@ async def create_job_endpoint(
     # Validate title_prefix length
     if title_prefix and len(title_prefix) > 200:
         raise HTTPException(status_code=400, detail="title_prefix must be 200 characters or fewer")
+
+    if analysis_model_id is not None:
+        try:
+            analysis_model.require_offerable(analysis_model_id)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     # Validate project access (owner or tenant member with write)
     if not await can_write_project(db, project_id, user):
@@ -411,6 +438,7 @@ async def create_job_endpoint(
         prompt_version_id=prompt_version_id,
         manual_segments=manual_segments if mode == "manual" else None,
         user_prompt=user_prompt if mode in ("ai", "scene", "story") else None,
+        analysis_model=analysis_model_id,
         caption_style=caption_style,
         audio_config=audio_config,
         overlay_config=overlay_config,
@@ -490,10 +518,17 @@ async def assign_orphan_jobs(
 @router.post("/jobs/{job_id}/retry")
 async def retry_job_endpoint(
     job_id: str,
+    body: dict | None = Body(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
 ):
+    """Re-run this job, optionally on a different analysis model.
+
+    Re-running a job in place is one behaviour, and which recipe it re-runs
+    with is a parameter of it. A second route would have to repeat the claim
+    below, whose correctness depends on where it sits. See ADR 0009.
+    """
     job = await get_job(db, job_id)
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Job not found")
@@ -501,6 +536,25 @@ async def retry_job_endpoint(
     # Allow retrying any job except queued/running
     if job.status == "queued":
         raise HTTPException(status_code=400, detail="Job is already queued")
+
+    chosen_model = (body or {}).get("analysis_model")
+    if chosen_model is not None:
+        try:
+            analysis_model.require_offerable(chosen_model)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    elif job.analysis_model is not None:
+        # Nothing chosen, so this re-runs the recipe the job recorded - which
+        # it cannot do if that model has since been withdrawn. Say so, rather
+        # than substituting: a different model picks different clips, and a
+        # silent swap leaves somebody unable to explain the change.
+        try:
+            analysis_model.require_offerable(job.analysis_model)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{e}. Choose a different model to re-run this job.",
+            )
 
     retryable_statuses = ("complete", "failed", "cancelled", "downloading", "waiting_for_gpu",
                           "transcribing", "analyzing",
@@ -537,8 +591,7 @@ async def retry_job_endpoint(
         await clear_clips(db, job_id)
 
         # Reset job state and timestamps
-        await update_job(
-            db, job_id,
+        fields = dict(
             status="queued",
             error=None,
             progress_percent=0,
@@ -546,6 +599,14 @@ async def retry_job_endpoint(
             started_at=None,
             finished_at=None,
         )
+        if chosen_model is not None:
+            # Through the same rule every other write path uses. This is a
+            # write like any other, and the mode decides what may be recorded:
+            # filing a model against a job that never runs the analyzer would
+            # make its page claim it had been analysed, and would make the job
+            # refuse to retry at all once that model was withdrawn.
+            fields["analysis_model"] = analysis_model.to_record(job.mode, chosen_model)
+        await update_job(db, job_id, **fields)
 
         # Everything that can fail happens before the job is committed as
         # queued. Committing first would leave a job sitting at queued with no
@@ -648,6 +709,17 @@ async def retry_job_with_prompt(
     # Taken only as a real JSON boolean: this body is untyped, and coercing
     # would read the string "false" as true, which is the opposite of what the
     # caller asked for and costs them a whole transcription.
+    # Asked for on this retry rather than inherited, the same as
+    # force_transcribe below: this panel's form shows what the new run will
+    # use, so the answer belongs to the form. Left out, the job being retried
+    # keeps its model, which is what somebody rewording a prompt expects.
+    chosen_model = body.get("analysis_model") or job.analysis_model
+    if chosen_model is not None:
+        try:
+            analysis_model.require_offerable(chosen_model)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     force_transcribe = body.get("force_transcribe", False)
     if not isinstance(force_transcribe, bool):
         raise HTTPException(
@@ -725,6 +797,14 @@ async def retry_job_with_prompt(
         prompt_version_id = pv.id
         new_version = pv.version
 
+    # Supplying a prompt is asking for the video to be analysed, and this route
+    # already drops the manual segments a manual job was built from. Left in
+    # manual mode the new job would have nothing manual about it, the
+    # pipeline's dispatch would fall through to the AI path anyway, and the
+    # mode would still say it records no model - handing the stage that
+    # requires one a job that has none. Say what it now is instead.
+    new_mode = job.mode if job.mode in analysis_model.ANALYSING_MODES else "ai"
+
     # Generate new job ID and title
     new_job_id = str(uuid.uuid4())
     new_title = title_override or generate_version_title(job.title, new_version)
@@ -789,7 +869,7 @@ async def retry_job_with_prompt(
         source_key=job.source_key or source_key_for_url(job.source_url),
         title=new_title,
         platforms=job.platforms,
-        mode=job.mode,
+        mode=new_mode,
         prompt_version_id=prompt_version_id,
         manual_segments=None,  # Don't copy manual segments for prompt editing
         user_prompt=user_prompt,
@@ -802,6 +882,7 @@ async def retry_job_with_prompt(
         # have forced already, and repeating that silently would re-transcribe
         # a video whose transcript is now the corrected one.
         force_transcribe=force_transcribe,
+        analysis_model=chosen_model,
     )
     await db.commit()
 
