@@ -204,6 +204,12 @@ class JobRecord(Base):
     # re-running the job forces again, which is what somebody who asked for it
     # deliberately wants.
     force_transcribe: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Which OpenAI model read this job's transcript and picked its clips.
+    # NULL means a job made before the choice existed, and nothing else: every
+    # job created since is written with a real name by ``create_job``. A
+    # manual-mode job records none either, because it runs no analysis at all -
+    # the mode is what tells those two apart. See ADR 0009.
+    analysis_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # How long each pipeline stage took, as JSON {stage: seconds}. Written as
     # stages finish rather than at the end, so a job that fails or is cancelled
     # keeps the timings for what it did complete.

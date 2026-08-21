@@ -1,4 +1,5 @@
 import asyncio
+import functools
 from concurrent.futures import ThreadPoolExecutor
 
 # Thread pool for CPU-bound operations (ffmpeg, scene detection, etc.)
@@ -37,10 +38,19 @@ def _gpu_lock() -> asyncio.Lock:
     return _transcription_lock
 
 
-async def run_in_thread(func, *args):
-    """Run a blocking function in the thread pool."""
+async def run_in_thread(func, *args, **kwargs):
+    """Run a blocking function in the thread pool.
+
+    Keyword arguments are bound before handing the call over, because
+    ``run_in_executor`` takes positional arguments only. Without that a caller
+    with a keyword-only parameter - the analyzer's ``model``, say - would have
+    to flatten it into a positional argument and sit it among four others of
+    the same shape.
+    """
     loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(_executor, func, *args)
+    return await loop.run_in_executor(
+        _executor, functools.partial(func, *args, **kwargs)
+    )
 
 
 async def run_transcription_in_thread(

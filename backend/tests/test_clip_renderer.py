@@ -92,8 +92,8 @@ class _FakeSessionMaker:
         return SimpleNamespace(scalar_one_or_none=lambda: self._row)
 
 
-async def _run_in_thread(func, *args):
-    return func(*args)
+async def _run_in_thread(func, *args, **kwargs):
+    return func(*args, **kwargs)
 
 
 def _deps(svc, storage, *, session_maker=None, data_dir=Path("/tmp")):

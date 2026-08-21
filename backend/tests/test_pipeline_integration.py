@@ -69,7 +69,7 @@ class FakeAnalyzer:
     def __init__(self):
         self.analyze_transcript_calls: list[tuple] = []
 
-    def analyze_transcript(self, transcript, system_prompt, min_dur, max_dur, user_prompt):
+    def analyze_transcript(self, transcript, system_prompt, min_dur, max_dur, user_prompt, *, model):
         self.analyze_transcript_calls.append(
             (transcript, system_prompt, min_dur, max_dur, user_prompt)
         )
@@ -172,7 +172,7 @@ class FakeFfmpegService:
         return self._touch(output_path)
 
 
-async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None):
+async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_started=None, **kwargs):
     """Synchronous shim for run_in_thread: just call the function inline.
 
     Mirrors run_transcription_in_thread's contract: if a cancellation check is
@@ -183,7 +183,7 @@ async def _run_in_thread(func, *args, check_cancelled=None, on_queued=None, on_s
         check_cancelled()
     if on_started is not None:
         await on_started()
-    return func(*args)
+    return func(*args, **kwargs)
 
 
 # ---- fixtures ----
@@ -583,7 +583,7 @@ async def test_waiting_for_gpu_is_saved_before_transcribing(
             )
 
     async def queued_then_started(
-        func, *args, check_cancelled=None, on_queued=None, on_started=None
+        func, *args, check_cancelled=None, on_queued=None, on_started=None, **kwargs
     ):
         """Stands in for a GPU that is busy when this job asks for it."""
         await on_queued()
@@ -592,7 +592,7 @@ async def test_waiting_for_gpu_is_saved_before_transcribing(
             check_cancelled()
         await on_started()
         await _snapshot()
-        return func(*args)
+        return func(*args, **kwargs)
 
     deps = dataclasses.replace(deps, run_transcription_in_thread=queued_then_started)
 

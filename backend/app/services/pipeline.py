@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import select
 
+from app import analysis_model
 from app.models import ClipSuggestion, StorySuggestion, Transcript
 from app.services.pipeline_runner import (
     JobCancelledError,
@@ -294,6 +295,10 @@ class PipelineContext:
     # stored with the result. See ``JobRecord.force_transcribe``.
     force_transcribe: bool = False
     job_mode: str = "ai"
+    # Which model the analyze stage asks. ``None`` for a manual job, which asks
+    # nothing. Settled by ``analysis_model.for_job``; the pipeline reads the
+    # row and asks rather than deciding anything itself.
+    analysis_model: str | None = None
     manual_segments_raw: str | None = None
     prompt_version_id: str | None = None
     job_user_prompt: str | None = None
@@ -447,6 +452,9 @@ async def _load_job_config(ctx: PipelineContext) -> None:
         ctx.job_tenant_id = job_record.project.tenant_id if job_record.project else None
         ctx.force_transcribe = bool(getattr(job_record, "force_transcribe", False))
         ctx.job_mode = getattr(job_record, "mode", None) or "ai"
+        ctx.analysis_model = analysis_model.for_job(
+            getattr(job_record, "analysis_model", None), mode=ctx.job_mode
+        )
         ctx.manual_segments_raw = getattr(job_record, "manual_segments", None)
         ctx.prompt_version_id = getattr(job_record, "prompt_version_id", None)
         ctx.job_user_prompt = getattr(job_record, "user_prompt", None)
@@ -795,6 +803,7 @@ class AnalyzeStage:
             ctx.min_clip_duration,
             ctx.max_clip_duration,
             ctx.custom_user_prompt,
+            model=ctx.analysis_model,
         )
         reporter.emit(
             "progress",
@@ -824,6 +833,7 @@ class AnalyzeStage:
             story_min,
             story_max,
             ctx.custom_user_prompt,
+            model=ctx.analysis_model,
         )
         reporter.emit(
             "progress",
@@ -846,6 +856,7 @@ class AnalyzeStage:
             ctx.min_clip_duration,
             ctx.max_clip_duration,
             ctx.custom_user_prompt,
+            model=ctx.analysis_model,
         )
         reporter.emit(
             "progress",

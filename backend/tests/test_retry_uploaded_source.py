@@ -73,7 +73,7 @@ class _Suggestion:
         self.reasoning = "because"
 
 
-def _mock_analyze(transcript, system_prompt, min_dur, max_dur, user_prompt):
+def _mock_analyze(transcript, system_prompt, min_dur, max_dur, user_prompt, *, model):
     return [_Suggestion()]
 
 

@@ -71,6 +71,7 @@ def test_analyze_with_user_prompt(mock_openai_cls):
     analyze_transcript(
         transcript,
         user_prompt="Focus on funny moments only",
+        model="gpt-5.4-nano",
     )
 
     # Check that the user message includes the user_prompt
@@ -97,7 +98,7 @@ def test_analyze_without_user_prompt(mock_openai_cls):
     mock_client.beta.chat.completions.parse.return_value = mock_response
 
     transcript = _make_transcript()
-    analyze_transcript(transcript)
+    analyze_transcript(transcript, model="gpt-5.4-nano")
 
     call_kwargs = mock_client.beta.chat.completions.parse.call_args
     messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")

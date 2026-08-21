@@ -124,8 +124,8 @@ class _FakeFfmpeg:
         return self._touch(output_path)
 
 
-async def _run_in_thread(func, *args):
-    return func(*args)
+async def _run_in_thread(func, *args, **kwargs):
+    return func(*args, **kwargs)
 
 
 def _deps(storage):

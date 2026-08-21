@@ -27,6 +27,7 @@ async def create_job(
     story_config: str | None = None,
     title_prefix: str | None = None,
     force_transcribe: bool = False,
+    analysis_model: str | None = None,
 ) -> JobRecord:
     job = JobRecord(
         id=job_id,
@@ -47,6 +48,7 @@ async def create_job(
         overlay_config=overlay_config,
         story_config=story_config,
         title_prefix=title_prefix,
+        analysis_model=analysis_model,
         force_transcribe=force_transcribe,
     )
     db.add(job)

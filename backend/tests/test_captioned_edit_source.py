@@ -339,12 +339,12 @@ async def test_a_story_clip_is_captioned_from_the_video_its_pipeline_run_made(
 
     svc = _RecordingService()
 
-    async def _inline(func, *args, check_cancelled=None, on_queued=None, on_started=None):
+    async def _inline(func, *args, check_cancelled=None, on_queued=None, on_started=None, **kwargs):
         if check_cancelled is not None:
             check_cancelled()
         if on_started is not None:
             await on_started()
-        return func(*args)
+        return func(*args, **kwargs)
 
     deps = PipelineDeps(
         downloader=SimpleNamespace(
