@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import analysis_model
 from app.auth import can_access_project, can_write_project, require_approved
 from app.database import get_db
 from app.db_models import JobTemplate, User
@@ -22,6 +23,7 @@ class TemplateCreate(BaseModel):
     prompt_version_id: str | None = None
     min_clip_duration: int = 30
     max_clip_duration: int = 60
+    analysis_model: str | None = None
 
 
 class TemplateUpdate(BaseModel):
@@ -34,6 +36,7 @@ class TemplateUpdate(BaseModel):
     prompt_version_id: str | None = None
     min_clip_duration: int | None = None
     max_clip_duration: int | None = None
+    analysis_model: str | None = None
 
 
 def _template_to_dict(template: JobTemplate) -> dict:
@@ -49,6 +52,7 @@ def _template_to_dict(template: JobTemplate) -> dict:
         "prompt_version_id": template.prompt_version_id,
         "min_clip_duration": template.min_clip_duration,
         "max_clip_duration": template.max_clip_duration,
+        "analysis_model": template.analysis_model,
         "created_at": template.created_at.isoformat(),
     }
 
@@ -101,6 +105,15 @@ async def create_template(
         except (json.JSONDecodeError, TypeError):
             raise HTTPException(status_code=400, detail="overlay_config must be valid JSON")
 
+    # Through the same rule job creation uses, so a template cannot hold a
+    # model that fails on submit - the refusal would point at a choice made
+    # weeks ago rather than anything the user just did.
+    if body.analysis_model is not None:
+        try:
+            analysis_model.require_offerable(body.analysis_model)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     template = JobTemplate(
         user_id=user.id,
         project_id=project_id,
@@ -113,6 +126,7 @@ async def create_template(
         prompt_version_id=body.prompt_version_id,
         min_clip_duration=body.min_clip_duration,
         max_clip_duration=body.max_clip_duration,
+        analysis_model=body.analysis_model,
     )
     db.add(template)
     await db.commit()
@@ -208,6 +222,12 @@ async def update_template(
         except (json.JSONDecodeError, TypeError):
             raise HTTPException(status_code=400, detail="overlay_config must be valid JSON")
         template.overlay_config = body.overlay_config
+    if body.analysis_model is not None:
+        try:
+            analysis_model.require_offerable(body.analysis_model)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        template.analysis_model = body.analysis_model
     if body.prompt_version_id is not None:
         template.prompt_version_id = body.prompt_version_id
     if body.min_clip_duration is not None:

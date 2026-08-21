@@ -459,6 +459,10 @@ class JobTemplate(Base):
     )
     min_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     max_clip_duration: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    # Remembered alongside the durations, because the picker is a form field
+    # beside them and a template that forgot it would reset the choice every
+    # time somebody loaded their own setup.
+    analysis_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     project: Mapped["Project"] = relationship()

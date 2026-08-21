@@ -704,6 +704,17 @@ async def retry_job_with_prompt(
     # Taken only as a real JSON boolean: this body is untyped, and coercing
     # would read the string "false" as true, which is the opposite of what the
     # caller asked for and costs them a whole transcription.
+    # Asked for on this retry rather than inherited, the same as
+    # force_transcribe below: this panel's form shows what the new run will
+    # use, so the answer belongs to the form. Left out, the job being retried
+    # keeps its model, which is what somebody rewording a prompt expects.
+    chosen_model = body.get("analysis_model") or job.analysis_model
+    if chosen_model is not None:
+        try:
+            analysis_model.require_offerable(chosen_model)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     force_transcribe = body.get("force_transcribe", False)
     if not isinstance(force_transcribe, bool):
         raise HTTPException(
@@ -858,6 +869,7 @@ async def retry_job_with_prompt(
         # have forced already, and repeating that silently would re-transcribe
         # a video whose transcript is now the corrected one.
         force_transcribe=force_transcribe,
+        analysis_model=chosen_model,
     )
     await db.commit()
 

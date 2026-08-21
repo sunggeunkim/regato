@@ -547,3 +547,105 @@ def test_nothing_else_reads_the_configured_model():
     assert offenders == [], (
         "these name the configured model directly; ask `analysis_model` instead"
     )
+
+
+# ===========================================================================
+# Templates remember it
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_template_remembers_the_model_and_gives_it_back(
+    user_client, two_models,
+):
+    """A template exists to refill the form. The picker is a form field beside
+    the duration boxes, so a template that forgot it would quietly reset
+    somebody's choice every time they loaded their own setup."""
+    project_id = await _project_via_api(user_client, "Templating")
+
+    made = await user_client.post(f"/api/projects/{project_id}/templates", json={
+        "name": "My podcast",
+        "min_clip_duration": 20,
+        "analysis_model": "model-thorough",
+    })
+    assert made.status_code == 200, made.text
+
+    listed = await user_client.get(f"/api/projects/{project_id}/templates")
+    assert listed.status_code == 200, listed.text
+    template = listed.json()["templates"][0]
+    assert template["analysis_model"] == "model-thorough"
+
+
+@pytest.mark.asyncio
+async def test_a_template_cannot_hold_a_model_job_creation_would_refuse(
+    user_client, two_models,
+):
+    """Otherwise loading it hands you a form that fails on submit, with the
+    refusal pointing at a choice you did not make today."""
+    project_id = await _project_via_api(user_client, "BadTemplate")
+
+    res = await user_client.post(f"/api/projects/{project_id}/templates", json={
+        "name": "Broken", "analysis_model": "model-invented",
+    })
+
+    assert res.status_code == 400
+    assert "model-invented" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_editing_a_template_cannot_smuggle_in_a_model_either(
+    user_client, two_models,
+):
+    """Create and edit are two doors into the same row, and a rule enforced at
+    one of them is not enforced."""
+    project_id = await _project_via_api(user_client, "EditTemplate")
+    made = await user_client.post(f"/api/projects/{project_id}/templates", json={
+        "name": "Fine", "analysis_model": "model-quick",
+    })
+    template_id = made.json()["id"]
+
+    res = await user_client.patch(f"/api/templates/{template_id}", json={
+        "analysis_model": "model-invented",
+    })
+
+    assert res.status_code == 400
+    assert "model-invented" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_retrying_with_a_new_prompt_takes_the_model_from_the_form(
+    user_client, db, two_models, launches,
+):
+    """That panel builds a *new* job, and its form carries the picker. Asked
+    for rather than inherited, the same as the forced-transcription flag on
+    this path: the form shows what the new run will use, so the answer should
+    come from the form."""
+    await _finished_job(db, "reprompt-a", recorded="model-quick")
+
+    res = await user_client.post("/api/jobs/reprompt-a/retry-with-prompt", json={
+        "system_prompt": "Find the best bits.",
+        "analysis_model": "model-thorough",
+    })
+
+    assert res.status_code == 200, res.text
+    new_job = await get_job(db, res.json()["job_id"])
+    assert new_job.id != "reprompt-a"
+    assert new_job.analysis_model == "model-thorough"
+
+
+@pytest.mark.asyncio
+async def test_retrying_with_a_new_prompt_and_no_model_keeps_the_old_one(
+    user_client, db, two_models, launches,
+):
+    """Nothing said about the model means the recipe changed in other ways;
+    carrying the old one over is what somebody re-running the same video with
+    a reworded prompt expects."""
+    await _finished_job(db, "reprompt-b", recorded="model-thorough")
+
+    res = await user_client.post("/api/jobs/reprompt-b/retry-with-prompt", json={
+        "system_prompt": "Find the best bits.",
+    })
+
+    assert res.status_code == 200, res.text
+    new_job = await get_job(db, res.json()["job_id"])
+    assert new_job.analysis_model == "model-thorough"
