@@ -114,4 +114,6 @@ It simply cannot be chosen again, and a plain retry of such a job is refused rat
 **Unset analysis model** - a `NULL` column, meaning a job made before the choice existed.
 Such a job runs on `OPENAI_MODEL`, which is what it really ran on.
 Every job created since is written with a real name by `create_job`, so `NULL` never comes to mean anything else.
-A manual-mode job is not one of these: it runs no analysis at all, and the question of which model has no answer for it rather than a default one.
+A job in a mode that analyses nothing is not one of these: manual mode defines its own segments, and a clip-merge job stitches finished clips together, so neither ever asks a model anything.
+For those the question has no answer rather than a default one, and the mode is what tells them apart from a job that predates the choice.
+`analysis_model.ANALYSING_MODES` is the list, and it names what a mode *does* rather than excluding manual by name, so a mode added later records nothing until somebody says it should.

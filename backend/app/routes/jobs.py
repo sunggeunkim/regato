@@ -792,6 +792,14 @@ async def retry_job_with_prompt(
         prompt_version_id = pv.id
         new_version = pv.version
 
+    # Supplying a prompt is asking for the video to be analysed, and this route
+    # already drops the manual segments a manual job was built from. Left in
+    # manual mode the new job would have nothing manual about it, the
+    # pipeline's dispatch would fall through to the AI path anyway, and the
+    # mode would still say it records no model - handing the stage that
+    # requires one a job that has none. Say what it now is instead.
+    new_mode = job.mode if job.mode in analysis_model.ANALYSING_MODES else "ai"
+
     # Generate new job ID and title
     new_job_id = str(uuid.uuid4())
     new_title = title_override or generate_version_title(job.title, new_version)
@@ -856,7 +864,7 @@ async def retry_job_with_prompt(
         source_key=job.source_key or source_key_for_url(job.source_url),
         title=new_title,
         platforms=job.platforms,
-        mode=job.mode,
+        mode=new_mode,
         prompt_version_id=prompt_version_id,
         manual_segments=None,  # Don't copy manual segments for prompt editing
         user_prompt=user_prompt,

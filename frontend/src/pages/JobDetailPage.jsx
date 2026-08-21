@@ -24,6 +24,7 @@ import {
   cancelJob,
   getJobPromptDetails,
 } from "../api";
+import { pickerStartsOn } from "../analysisModel";
 
 const STATUS_TO_STEP = {
   downloading: "download",
@@ -146,15 +147,24 @@ export default function JobDetailPage() {
   const [analysisModels, setAnalysisModels] = useState([]);
   const [rerunModel, setRerunModel] = useState("");
 
+  const [catalogueDefault, setCatalogueDefault] = useState("");
+
   useEffect(() => {
     listAnalysisModels()
-      .then((data) => setAnalysisModels(data.models || []))
+      .then((data) => {
+        setAnalysisModels(data.models || []);
+        setCatalogueDefault(data.default || "");
+      })
       .catch(() => {});
   }, []);
 
+  // Re-seeded whenever either half arrives, because the job and the catalogue
+  // are fetched separately and either can land first.
   useEffect(() => {
-    if (job?.analysis_model) setRerunModel(job.analysis_model);
-  }, [job?.analysis_model]);
+    setRerunModel(
+      pickerStartsOn(job?.analysis_model, analysisModels, catalogueDefault),
+    );
+  }, [job?.analysis_model, analysisModels, catalogueDefault]);
 
   const handleCancel = async () => { setCancelling(true); await cancelJob(jobId); await fetchJob(); setCancelling(false); };
   const handleRetry = async (analysisModel = null) => {

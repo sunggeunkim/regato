@@ -679,3 +679,105 @@ async def test_a_job_reports_the_model_that_analysed_it(user_client, db, two_mod
         res = await user_client.get(f"/api/jobs/{job_id}")
         assert res.status_code == 200, res.text
         assert res.json()["analysis_model"] == expected
+
+
+@pytest.mark.parametrize("junk", [{}, [], 7, {"a": 1}, ["gpt-5.5"]], ids=str)
+def test_something_that_is_not_a_model_name_is_refused_not_crashed(junk):
+    """The retry routes take an untyped JSON body, so what arrives here need
+    not be a string at all. A membership test against a set raises on an
+    unhashable operand rather than answering False, which would leave the
+    route's `except ValueError` untouched and hand back a 500 with a stack
+    trace instead of the 400 it means to send."""
+    with pytest.raises(ValueError):
+        analysis_model.require_offerable(junk)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_body_carrying_junk_is_refused_politely(
+    user_client, db, two_models, launches,
+):
+    await _finished_job(db, "junk-a", recorded="model-quick")
+
+    res = await user_client.post("/api/jobs/junk-a/retry", json={"analysis_model": {"a": 1}})
+
+    assert res.status_code == 400
+    assert launches == []
+
+
+@pytest.mark.parametrize("mode", ["manual", "merge"])
+def test_a_mode_that_runs_no_analysis_has_no_model(mode):
+    """The rule is "modes that analyse", not "not manual".
+
+    A clip-merge job stitches finished clips together and never reaches the
+    analyze stage, exactly like a manual one. Keying on manual alone gave
+    every merge job a recorded model and made its page claim it was analysed.
+    """
+    assert analysis_model.to_record(mode) is None
+    assert analysis_model.to_record(mode, "model-quick") is None
+    assert analysis_model.for_job(None, mode=mode) is None
+    assert analysis_model.for_job("model-quick", mode=mode) is None
+
+
+@pytest.mark.parametrize("mode", ["ai", "scene", "story"])
+def test_every_mode_that_analyses_has_one(mode, two_models):
+    assert analysis_model.to_record(mode) == "model-quick"
+    assert analysis_model.to_record(mode, "model-thorough") == "model-thorough"
+    assert analysis_model.for_job("model-thorough", mode=mode) == "model-thorough"
+
+
+@pytest.mark.asyncio
+async def test_choosing_a_model_for_a_manual_job_records_nothing(
+    user_client, db, two_models,
+):
+    """The mode decides, not the caller. `POST /api/jobs` takes the field
+    whatever the mode, so a manual job could otherwise carry a model it will
+    never use - and its page would then claim it was analysed."""
+    project_id = await _project_via_api(user_client, "ManualChoice")
+
+    res = await user_client.post("/api/jobs", data={
+        "youtube_url": "https://www.youtube.com/watch?v=manualmodel",
+        "project_id": project_id,
+        "mode": "manual",
+        "manual_segments": json.dumps([{"start": 0, "end": 5}]),
+        "analysis_model": "model-thorough",
+    })
+
+    assert res.status_code == 200, res.text
+    job = await get_job(db, res.json()["job_id"])
+    assert job.analysis_model is None
+
+
+@pytest.mark.asyncio
+async def test_retrying_a_manual_job_with_a_prompt_produces_a_job_that_can_run(
+    user_client, db, two_models, launches,
+):
+    """Supplying a prompt is asking for the video to be analysed.
+
+    This route already drops the manual segments - "don't copy manual segments
+    for prompt editing" - so the new job has a manual mode and nothing manual
+    about it, and the pipeline's dispatch falls through to the AI path. That
+    left a job whose mode says it records no model being handed to the stage
+    that requires one, which failed only after the download and the
+    transcription had been paid for.
+    """
+    db.add(Project(id="manual-proj", user_id="user-1", name="Manual"))
+    await db.flush()
+    db.add(JobRecord(
+        id="manual-a", user_id="user-1", project_id="manual-proj",
+        source_type="youtube", source_url="https://youtube.com/watch?v=x",
+        status="complete", platforms="instagram", mode="manual", title="Hand-cut",
+        manual_segments=json.dumps([{"start": 0, "end": 5}]),
+    ))
+    await db.commit()
+
+    res = await user_client.post("/api/jobs/manual-a/retry-with-prompt", json={
+        "system_prompt": "Find the best bits.",
+        "analysis_model": "model-thorough",
+    })
+
+    assert res.status_code == 200, res.text
+    new_job = await get_job(db, res.json()["job_id"])
+    assert new_job.mode in analysis_model.ANALYSING_MODES, (
+        "a job asked to analyse must be in a mode that analyses"
+    )
+    assert new_job.analysis_model == "model-thorough"

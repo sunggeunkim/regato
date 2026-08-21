@@ -73,16 +73,27 @@ CATALOGUE: tuple[Offered, ...] = (
 DEFAULT = CATALOGUE[0].id
 
 
-def default_for(mode: str) -> str | None:
-    """What a job in this mode records when nobody chose.
+# The modes that reach the analyze stage. Named as a set rather than tested
+# against "manual", because that is not the only mode that analyses nothing: a
+# clip-merge job stitches finished clips together and never asks a model
+# anything either. Keying on what a mode *does* means a mode added later is
+# excluded until somebody says otherwise, which is the safe direction - a mode
+# wrongly given a model claims on its own page to have been analysed.
+ANALYSING_MODES = frozenset({"ai", "scene", "story"})
 
-    ``None`` for manual, which runs no analysis. Here rather than at the call
-    site so that "a manual job has no analysis model" has one home, the same
-    as every other rule about it.
+
+def to_record(mode: str, chosen: str | None = None) -> str | None:
+    """What a job in this mode should record, given what was chosen for it.
+
+    One question rather than two, because the two answers have to agree: a
+    caller that applied "the default is X" without also applying "this mode
+    records nothing" would file a model against a job that never analyses,
+    and its page would then say it had been analysed. Asking once is what
+    stops half the rule being applied.
     """
-    if mode == "manual":
+    if mode not in ANALYSING_MODES:
         return None
-    return DEFAULT
+    return chosen or DEFAULT
 
 
 def require_offerable(model_id: str) -> None:
@@ -93,6 +104,12 @@ def require_offerable(model_id: str) -> None:
     save. A ``ValueError`` rather than an HTTP error because no module outside
     the route layer knows this app is served over HTTP; routes translate.
     """
+    # What reaches here need not be a string: two retry routes take an untyped
+    # JSON body and hand over whatever was in it. A membership test raises on
+    # an unhashable operand rather than answering False, which would escape the
+    # `except ValueError` at every call site and become a 500.
+    if not isinstance(model_id, str):
+        raise ValueError(f"{model_id!r} is not a model this app can analyse with")
     if model_id not in {offered.id for offered in CATALOGUE}:
         raise ValueError(
             f"{model_id} is not a model this app can analyse with"
@@ -106,11 +123,12 @@ def for_job(recorded: str | None, *, mode: str) -> str | None:
     job. Nothing recorded means a job made before the choice existed, and
     ``OPENAI_MODEL`` is what such a job really ran on.
 
-    A manual-mode job answers ``None``: it runs no analysis, so the question
-    has no answer rather than a default one. That is also what keeps an empty
-    column meaning one thing - a manual job and a job predating the choice look
-    identical in the database, and the mode is what tells them apart.
+    A job in a mode that analyses nothing - manual, merge - answers ``None``:
+    the question has no answer for it rather than a default one. That is also
+    what keeps an empty column meaning one thing, since such a job and a job
+    predating the choice look identical in the database and only the mode
+    tells them apart.
     """
-    if mode == "manual":
+    if mode not in ANALYSING_MODES:
         return None
     return recorded or settings.openai_model

@@ -17,6 +17,7 @@ import {
   listTemplates,
   createTemplate,
 } from "../api";
+import { pickerStartsOn } from "../analysisModel";
 import { runChunkedUpload, resumeKey, forgetUpload } from "../chunkedUpload";
 import { uploadStore } from "../uploadStore";
 import CaptionStyleEditor from "./CaptionStyleEditor";
@@ -137,9 +138,11 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     listAnalysisModels()
       .then((data) => {
         setAnalysisModels(data.models || []);
-        // Only when nothing has been chosen yet, so a template loaded before
-        // this resolves is not overwritten by the default.
-        setAnalysisModel((current) => current || data.default || "");
+        // Whatever has already been chosen wins - a template may have loaded
+        // before this resolved - but only if the catalogue still offers it.
+        setAnalysisModel((current) =>
+          pickerStartsOn(current, data.models || [], data.default),
+        );
       })
       .catch(() => {});
   }, []);

@@ -43,7 +43,9 @@ It does no I/O at all.
 **It answers two questions, and only one of them can refuse.**
 
 Asking what a job runs on is a question of fact and never fails.
-A manual-mode job answers nothing, because no analysis happens and the question has no answer rather than a default one.
+A job in a mode that analyses nothing answers nothing, because the question has no answer for it rather than a default one.
+Those modes are named as a set rather than by excluding manual, because manual is not the only one: a clip-merge job stitches finished clips together and never reaches the analyze stage either.
+Keying on what a mode does means a mode added later records nothing until somebody says it should, which is the safe direction - a mode wrongly given a model claims on its own page to have been analysed.
 A job with a model answers that model, even one since retired, because that is what analysed it.
 An empty column answers `OPENAI_MODEL`.
 
@@ -119,5 +121,9 @@ That is not a sequence to hold two copies of.
 - A model cannot be A/B tested against another.
   The A/B endpoint takes prompt version ids, and the model is not on a prompt version.
   This is a real gap and a deliberate one: comparing two models on one video is worth building, and it is worth building as its own change rather than as a rider on this.
-- A manual-mode job never records a model, because no analysis runs.
+- A job that analyses nothing never records a model.
   Its empty column and a pre-feature job's empty column look identical in the database, and the mode is what tells them apart - which is why the question is answered by a module that is given the mode, and not by reading the column.
+- What a job records is settled by one question rather than two.
+  Asking separately "what is the default" and "may this mode record anything" lets a caller apply the first without the second, which is how a merge job came to be filed with a model and its page came to claim it had been analysed.
+- Retrying with a new prompt puts the new job in a mode that analyses.
+  That route already drops the manual segments the original was built from, so a manual job retried this way has nothing manual left about it; leaving the mode alone produced a job the analyze stage would be handed without a model to use, failing after the download and the transcription were paid for.
