@@ -291,6 +291,11 @@ class JobOut(BaseModel):
     # re-runs the same job, and somebody about to press it should be able to
     # see that this job transcribes again rather than reusing what it has.
     force_transcribe: bool
+    # What analysed this job's clips. Reported even when the model has since
+    # been withdrawn, because that is still the true answer, and the job whose
+    # record matters most is the old one. `None` means either a job made
+    # before the choice existed or a manual job, which runs no analysis.
+    analysis_model: str | None
     stage_timings: dict[str, float]
     project: dict | None
     tags: list[dict]
@@ -317,6 +322,7 @@ class JobOut(BaseModel):
             error=job.error,
             platforms=job.platforms.split(",") if job.platforms else [],
             mode=getattr(job, "mode", None) or "ai",
+            analysis_model=getattr(job, "analysis_model", None),
             prompt_version=(
                 {
                     "id": job.prompt_version.id,

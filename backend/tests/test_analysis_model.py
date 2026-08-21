@@ -649,3 +649,33 @@ async def test_retrying_with_a_new_prompt_and_no_model_keeps_the_old_one(
     assert res.status_code == 200, res.text
     new_job = await get_job(db, res.json()["job_id"])
     assert new_job.analysis_model == "model-thorough"
+
+
+def test_the_new_columns_reach_a_database_that_already_exists():
+    """`create_all` only builds a column alongside a table it is creating, so
+    a column added to a model never reaches a database that already has that
+    table - and that is every deployed one. Startup issues the ALTERs.
+
+    Read from the source rather than executed, because the statement is
+    PostgreSQL's `ADD COLUMN IF NOT EXISTS` and this suite runs on SQLite,
+    which has no such form.
+    """
+    main_source = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text()
+
+    for table, column in (("jobs", "analysis_model"), ("job_templates", "analysis_model")):
+        wanted = f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column}"
+        assert wanted in main_source, f"{table}.{column} would never reach a live database"
+
+
+@pytest.mark.asyncio
+async def test_a_job_reports_the_model_that_analysed_it(user_client, db, two_models):
+    """Including one that has since been withdrawn: that is still what
+    analysed those clips, and the page whose record matters most is the old
+    one."""
+    await _finished_job(db, "shown-a", recorded="model-thorough")
+    await _finished_job(db, "shown-b", recorded="model-withdrawn")
+
+    for job_id, expected in (("shown-a", "model-thorough"), ("shown-b", "model-withdrawn")):
+        res = await user_client.get(f"/api/jobs/{job_id}")
+        assert res.status_code == 200, res.text
+        assert res.json()["analysis_model"] == expected
