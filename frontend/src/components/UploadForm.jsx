@@ -79,6 +79,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // list and one default.
   const [analysisModels, setAnalysisModels] = useState([]);
   const [analysisModel, setAnalysisModel] = useState("");
+  // Kept because a template applied later has to be checked against the same
+  // catalogue, and the mount effect has long since run by then.
+  const [catalogueDefault, setCatalogueDefault] = useState("");
 
   // Prompt presets
   const [promptPresets, setPromptPresets] = useState([]);
@@ -138,6 +141,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     listAnalysisModels()
       .then((data) => {
         setAnalysisModels(data.models || []);
+        setCatalogueDefault(data.default || "");
         // Whatever has already been chosen wins - a template may have loaded
         // before this resolved - but only if the catalogue still offers it.
         setAnalysisModel((current) =>
@@ -365,7 +369,15 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     }
     if (template.mode) setMode(template.mode);
     if (template.min_clip_duration) setMinDuration(template.min_clip_duration);
-    if (template.analysis_model) setAnalysisModel(template.analysis_model);
+    // Through the same check, because a template outlives the catalogue it was
+    // saved against. Taking a withdrawn id at face value would leave the box
+    // showing one model and the form holding another, and the refusal would
+    // only arrive after the whole upload had finished.
+    if (template.analysis_model) {
+      setAnalysisModel(
+        pickerStartsOn(template.analysis_model, analysisModels, catalogueDefault),
+      );
+    }
     if (template.max_clip_duration) setMaxDuration(template.max_clip_duration);
     if (template.caption_style) {
       if (template.caption_style.disabled) setCaptionMode("none");

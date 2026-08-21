@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { pickerStartsOn } from "./analysisModel";
+import { analyses, pickerStartsOn } from "./analysisModel";
 
 const CATALOGUE = [
   { id: "fast", label: "Fast", blurb: "Quick." },
@@ -34,5 +34,30 @@ describe("pickerStartsOn", () => {
 
   it("has nothing to offer before the catalogue arrives", () => {
     expect(pickerStartsOn("thorough", [], "fast")).toBe("");
+  });
+});
+
+describe("analyses", () => {
+  it("knows which modes reach the analyze stage", () => {
+    expect(analyses("ai")).toBe(true);
+    expect(analyses("scene")).toBe(true);
+    expect(analyses("story")).toBe(true);
+  });
+
+  it("excludes the modes that never ask a model anything", () => {
+    // Hand-cut segments and a clip merge both skip the analyzer entirely, so
+    // there is no model to show and none to change.
+    expect(analyses("manual")).toBe(false);
+    expect(analyses("merge")).toBe(false);
+    expect(analyses(undefined)).toBe(false);
+  });
+});
+
+describe("loading a template", () => {
+  it("does not adopt a model the catalogue has since dropped", () => {
+    // A template outlives the catalogue it was saved against. Adopting a
+    // withdrawn id leaves the box showing one model and the form holding
+    // another, and the refusal only arrives after the upload has finished.
+    expect(pickerStartsOn("retired-by-now", CATALOGUE, "fast")).toBe("fast");
   });
 });

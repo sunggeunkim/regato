@@ -600,7 +600,12 @@ async def retry_job_endpoint(
             finished_at=None,
         )
         if chosen_model is not None:
-            fields["analysis_model"] = chosen_model
+            # Through the same rule every other write path uses. This is a
+            # write like any other, and the mode decides what may be recorded:
+            # filing a model against a job that never runs the analyzer would
+            # make its page claim it had been analysed, and would make the job
+            # refuse to retry at all once that model was withdrawn.
+            fields["analysis_model"] = analysis_model.to_record(job.mode, chosen_model)
         await update_job(db, job_id, **fields)
 
         # Everything that can fail happens before the job is committed as

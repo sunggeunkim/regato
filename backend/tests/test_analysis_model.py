@@ -781,3 +781,31 @@ async def test_retrying_a_manual_job_with_a_prompt_produces_a_job_that_can_run(
         "a job asked to analyse must be in a mode that analyses"
     )
     assert new_job.analysis_model == "model-thorough"
+
+
+@pytest.mark.parametrize("mode", ["manual", "merge"])
+@pytest.mark.asyncio
+async def test_re_running_a_job_that_analyses_nothing_records_no_model(
+    user_client, db, two_models, launches, mode,
+):
+    """Plain retry is a write path like any other, so the mode decides here
+    too. Writing the chosen model straight to the column would file one
+    against a job that never runs the analyzer, and its page would then say
+    it had been analysed - and if that model were later withdrawn, the job
+    would refuse to retry at all."""
+    db.add(Project(id=f"norun-{mode}-proj", user_id="user-1", name="No analysis"))
+    await db.flush()
+    db.add(JobRecord(
+        id=f"norun-{mode}", user_id="user-1", project_id=f"norun-{mode}-proj",
+        source_type="youtube", source_url="https://youtube.com/watch?v=x",
+        status="complete", platforms="instagram", mode=mode, title="No analysis",
+    ))
+    await db.commit()
+
+    res = await user_client.post(
+        f"/api/jobs/norun-{mode}/retry", json={"analysis_model": "model-thorough"}
+    )
+
+    assert res.status_code == 200, res.text
+    job = await get_job(db, f"norun-{mode}")
+    assert job.analysis_model is None

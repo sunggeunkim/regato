@@ -1,3 +1,15 @@
+/** The modes whose jobs reach the analyze stage.
+ *
+ * Mirrors `analysis_model.ANALYSING_MODES` on the server. A job in any other
+ * mode - hand-cut segments, a clip merge - never asks a model anything, so it
+ * has no analysis model to show and none to change.
+ */
+export const ANALYSING_MODES = ["ai", "scene", "story"];
+
+export function analyses(mode) {
+  return ANALYSING_MODES.includes(mode);
+}
+
 /**
  * Which analysis model a picker should start on.
  *

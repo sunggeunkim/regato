@@ -24,7 +24,7 @@ import {
   cancelJob,
   getJobPromptDetails,
 } from "../api";
-import { pickerStartsOn } from "../analysisModel";
+import { analyses, pickerStartsOn } from "../analysisModel";
 
 const STATUS_TO_STEP = {
   downloading: "download",
@@ -92,7 +92,7 @@ export default function JobDetailPage() {
   }, [fetchJob, fetchTags, fetchProjects]);
 
   useEffect(() => {
-    if (job && (job.mode === "ai" || job.mode === "scene" || job.mode === "story")) {
+    if (job && analyses(job.mode)) {
       fetchPromptDetails();
     }
   }, [job?.id, job?.mode, fetchPromptDetails]);
@@ -294,7 +294,7 @@ export default function JobDetailPage() {
           </div>
         )}
 
-        {(isComplete || isFailed || isCancelled) && analysisModels.length > 0 && (
+        {(isComplete || isFailed || isCancelled) && analyses(job.mode) && analysisModels.length > 0 && (
           <div className="mb-6 border border-gray-200 rounded-lg p-4">
             <p className="text-sm font-medium text-gray-900">Try a different AI model</p>
             <p className="text-xs text-gray-500 mt-1">
@@ -342,7 +342,7 @@ export default function JobDetailPage() {
 
         {/* Prompt Editor */}
         {(isComplete || isFailed || isCancelled) &&
-         (job.mode === "ai" || job.mode === "scene" || job.mode === "story") &&
+         analyses(job.mode) &&
          promptDetails && (
           <PromptEditor
             jobId={jobId}
