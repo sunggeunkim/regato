@@ -36,6 +36,18 @@ CATALOGUE: tuple[Offered, ...] = (
 DEFAULT = CATALOGUE[0].id
 
 
+def default_for(mode: str) -> str | None:
+    """What a job in this mode records when nobody chose.
+
+    ``None`` for manual, which runs no analysis. Here rather than at the call
+    site so that "a manual job has no analysis model" has one home, the same
+    as every other rule about it.
+    """
+    if mode == "manual":
+        return None
+    return DEFAULT
+
+
 def require_offerable(model_id: str) -> None:
     """Refuse a model this app will not run.
 

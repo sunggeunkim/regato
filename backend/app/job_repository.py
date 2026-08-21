@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import tenant_scope
+from app.analysis_model import default_for
 from app.db_models import ClipRecord, JobRecord, Tag, job_tags, PipelineMetric
 
 
@@ -29,6 +30,13 @@ async def create_job(
     force_transcribe: bool = False,
     analysis_model: str | None = None,
 ) -> JobRecord:
+    # Filled here rather than by each route, so that a route added later
+    # cannot leave the column empty. Empty has to keep meaning "made before
+    # the choice existed" and nothing else; a second meaning would make the
+    # two indistinguishable. A manual job is not given one, because it runs
+    # no analysis and the question has no answer for it. See ADR 0009.
+    if analysis_model is None:
+        analysis_model = default_for(mode)
     job = JobRecord(
         id=job_id,
         user_id=user_id,
