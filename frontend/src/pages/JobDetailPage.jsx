@@ -296,7 +296,7 @@ export default function JobDetailPage() {
 
         {(isComplete || isFailed || isCancelled) && analyses(job.mode) && analysisModels.length > 0 && (
           <div className="mb-6 border border-gray-200 rounded-lg p-4">
-            <p className="text-sm font-medium text-gray-900">Try a different AI model</p>
+            <p className="text-sm font-medium text-gray-900">Try a different AI model for analysis</p>
             <p className="text-xs text-gray-500 mt-1">
               Re-runs this job from the analysis step. The video and its transcript
               are already here, so nothing is downloaded or transcribed again.
@@ -306,7 +306,7 @@ export default function JobDetailPage() {
                 value={rerunModel}
                 onChange={(e) => setRerunModel(e.target.value)}
                 disabled={retrying}
-                aria-label="AI model"
+                aria-label="AI model for analysis"
                 className="bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-blue-500 disabled:opacity-50"
               >
                 {analysisModels.map((m) => (
@@ -323,7 +323,8 @@ export default function JobDetailPage() {
             </div>
             {analysisModels.find((m) => m.id === rerunModel) && (
               <p className="text-xs text-gray-400 mt-2">
-                {analysisModels.find((m) => m.id === rerunModel).blurb}
+                <span className="font-mono">{rerunModel}</span>{" "}
+                - {analysisModels.find((m) => m.id === rerunModel).blurb}
               </p>
             )}
           </div>
