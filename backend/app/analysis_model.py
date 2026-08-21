@@ -29,32 +29,44 @@ CATALOGUE: tuple[Offered, ...] = (
     Offered(
         id="gpt-5.4-nano",
         label="Fast",
-        blurb="Quickest and cheapest. Fine for most videos.",
+        blurb="About 3-5 seconds, and the cheapest. Fine for most videos.",
     ),
     Offered(
         id="gpt-5.6-luna",
-        label="Balanced",
-        blurb="Takes longer and costs more. Reads the video more carefully.",
+        label="Luna",
+        blurb="About 7-10 seconds. Picks its clips more carefully than Fast.",
+    ),
+    Offered(
+        id="gpt-5.6-terra",
+        label="Terra",
+        blurb="About 7-18 seconds. Much like Luna in practice.",
+    ),
+    Offered(
+        id="gpt-5.6-sol",
+        label="Sol",
+        blurb="About 14-19 seconds. The most deliberate of the three named models.",
     ),
     Offered(
         id="gpt-5.5",
         label="Thorough",
-        blurb="Slowest and costs the most. Worth trying when the others miss the point.",
+        blurb="About 12-19 seconds and the dearest. Try it when the others miss the point.",
     ),
 )
 
+# Every entry above was called through the real analyzer against an English
+# transcript at least three times, not merely checked for existence: the bar
+# is that a model answers in the shape this app parses, in the language the
+# prompt asks for.
+#
 # Tried and refused, so nobody spends the calls again:
 #
-# gpt-5.4 and gpt-5.4-mini answer in Spanish for an English transcript, against
-#   the prompt's own rule that the title, description and reasoning follow the
-#   transcript's language. gpt-5.4 did it every time; gpt-5.4-mini did it about
-#   one run in four, which is worse - it would ship looking fine.
-# gpt-5.4-pro is not a chat model, so the structured call this app makes gets a
-#   404. Offering it would need the analyzer to speak a second OpenAI API.
-#
-# gpt-5.6-sol and gpt-5.6-terra both answered correctly in a single check and
-#   are candidates, not rejects; they are left out only because three is enough
-#   to choose between.
+# gpt-5.4 and gpt-5.4-mini answer in Spanish for an English transcript,
+#   against the prompt's own rule that the title, description and reasoning
+#   follow the transcript's language. gpt-5.4 did it every time; gpt-5.4-mini
+#   did it about one run in four, which is the worse of the two - it passed
+#   three checks first and would have shipped looking fine.
+# gpt-5.4-pro is not a chat model, so the structured call this app makes gets
+#   a 404. Offering it would need the analyzer to speak a second OpenAI API.
 
 # The first entry is the default, so a job made by somebody who ignored the
 # picker runs on what every job ran on before the picker existed.
