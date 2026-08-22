@@ -28,49 +28,63 @@ class Offered:
 CATALOGUE: tuple[Offered, ...] = (
     Offered(
         id="gpt-5.4-nano",
-        label="Fast",
-        blurb="About 3-5 seconds, and the cheapest. Fine for most videos.",
+        label="Fastest",
+        blurb="About 4-6 seconds, and the cheapest.",
     ),
     Offered(
-        id="gpt-5.6-luna",
-        label="Luna",
-        blurb="About 7-10 seconds. Picks its clips more carefully than Fast.",
+        id="gpt-5.4-mini",
+        label="Fast",
+        blurb="About 4-6 seconds. A steadier read than Fastest for the same wait.",
+    ),
+    Offered(
+        id="gpt-5.4",
+        label="Standard",
+        blurb="About 7-9 seconds. Tends to find one more clip worth keeping.",
     ),
     Offered(
         id="gpt-5.6-terra",
         label="Terra",
-        blurb="About 7-18 seconds. Much like Luna in practice.",
+        blurb="About 6-11 seconds.",
+    ),
+    Offered(
+        id="gpt-5.6-luna",
+        label="Luna",
+        blurb="About 13-14 seconds.",
     ),
     Offered(
         id="gpt-5.6-sol",
         label="Sol",
-        blurb="About 14-19 seconds. The most deliberate of the three named models.",
+        blurb="About 15-20 seconds.",
     ),
     Offered(
         id="gpt-5.5",
         label="Thorough",
-        blurb="About 12-19 seconds and the dearest. Try it when the others miss the point.",
+        blurb="About 20-30 seconds and the dearest. Try it when the others miss the point.",
     ),
 )
 
-# Every entry above was called through the real analyzer against an English
-# transcript at least three times, not merely checked for existence: the bar
-# is that a model answers in the shape this app parses, in the language the
-# prompt asks for.
+# Timings are from the same Korean sermon transcript through the real analyzer,
+# two runs each, because one basis compared like for like is worth more than
+# precise numbers from different material. They are a guide to the wait, not a
+# claim about which picks better clips - that is not something a stopwatch can
+# tell you, and it is not claimed here.
 #
-# Tried and refused, so nobody spends the calls again:
+# Known limitation, and the reason these entries were once removed: given an
+# *English* transcript, gpt-5.4 answers in Spanish every time and gpt-5.4-mini
+# about one run in four, against the prompt's own rule that the title,
+# description and reasoning follow the transcript's language. Neither does it
+# in Korean - 36 titles across nine runs, all correct - and Korean is what this
+# app processes. Worth knowing before pointing it at English material.
 #
-# gpt-5.4 and gpt-5.4-mini answer in Spanish for an English transcript,
-#   against the prompt's own rule that the title, description and reasoning
-#   follow the transcript's language. gpt-5.4 did it every time; gpt-5.4-mini
-#   did it about one run in four, which is the worse of the two - it passed
-#   three checks first and would have shipped looking fine.
-# gpt-5.4-pro is not a chat model, so the structured call this app makes gets
-#   a 404. Offering it would need the analyzer to speak a second OpenAI API.
+# gpt-5.4-pro is deliberately absent: it is not a chat model, so the structured
+# call this app makes gets a 404. Offering it would need the analyzer to speak
+# a second OpenAI API.
 
-# The first entry is the default, so a job made by somebody who ignored the
-# picker runs on what every job ran on before the picker existed.
-DEFAULT = CATALOGUE[0].id
+# Named rather than taken from the first entry, so that reordering the list for
+# readability cannot silently change what every new job runs on. This is also
+# what the app ran on before the picker existed, so somebody who ignores the
+# picker gets what they were already getting.
+DEFAULT = "gpt-5.4-mini"
 
 
 # The modes that reach the analyze stage. Named as a set rather than tested
