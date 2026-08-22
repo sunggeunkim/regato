@@ -437,7 +437,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       <div className="space-y-1">
         <div className="flex items-center gap-3">
           <label htmlFor="analysis-model" className="text-sm text-gray-500">
-            AI model:
+            AI model for analysis:
           </label>
           <select
             id="analysis-model"
@@ -451,7 +451,15 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
             ))}
           </select>
         </div>
-        {chosen && <p className="text-xs text-gray-400">{chosen.blurb}</p>}
+        {/* The id, not just the label: "Fast" is our word for it, and the
+            model's own name is what anybody comparing notes or reading the
+            docs will be looking for. Rendered from `chosen.id` rather than
+            written into the blurb, so the name has one source. */}
+        {chosen && (
+          <p className="text-xs text-gray-400">
+            <span className="font-mono">{chosen.id}</span> - {chosen.blurb}
+          </p>
+        )}
       </div>
     );
   };
