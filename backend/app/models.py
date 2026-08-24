@@ -129,7 +129,7 @@ class Clip(BaseModel):
 
 class CaptionStyle(BaseModel):
     font_family: str = "auto"
-    font_size: str = "medium"  # small | medium | large
+    font_size: str = "large"  # small | medium | large
     font_color: str = "#FFFFFF"
     outline_style: str = "both"  # none | outline | shadow | both
     position: str = "bottom"  # top | center | bottom | custom

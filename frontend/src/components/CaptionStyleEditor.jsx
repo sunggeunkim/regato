@@ -1,3 +1,5 @@
+import { DEFAULT_CAPTION_STYLE } from "../captionStyle";
+
 const FONT_OPTIONS = [
   { value: "auto", label: "Auto (CJK-aware)" },
   { value: "Arial", label: "Arial" },
@@ -110,7 +112,7 @@ export default function CaptionStyleEditor({ style, onChange, disabled }) {
         <span className="text-xs text-gray-500 w-16">Size</span>
         <ToggleGroup
           options={SIZE_OPTIONS}
-          value={style.font_size}
+          value={style.font_size || DEFAULT_CAPTION_STYLE.font_size}
           onChange={(v) => update("font_size", v)}
           disabled={disabled}
         />

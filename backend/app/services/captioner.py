@@ -87,6 +87,7 @@ def _hex_to_ass_color(hex_color: str) -> str:
 
 
 FONT_SIZE_MAP = {"small": 56, "medium": 72, "large": 88}
+DEFAULT_FONT_SIZE = "large"
 POSITION_MAP = {
     "bottom": (2, 210),   # Alignment, MarginV
     "center": (5, 0),
@@ -114,7 +115,9 @@ def build_ass(
     font = re.sub(r'[,\n\r\\{}]', '', font)
 
     # Size
-    font_size = FONT_SIZE_MAP.get(style.get("font_size", "medium"), 72)
+    font_size = FONT_SIZE_MAP.get(
+        style.get("font_size", DEFAULT_FONT_SIZE), FONT_SIZE_MAP[DEFAULT_FONT_SIZE]
+    )
 
     # Color
     primary_color = _hex_to_ass_color(style.get("font_color", "#FFFFFF"))

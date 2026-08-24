@@ -124,3 +124,14 @@ def test_pick_font_missing_fc_list_falls_back_to_arial(monkeypatch):
 
     monkeypatch.setattr(captioner.subprocess, "run", raise_missing)
     assert captioner._pick_font() == "Arial"
+
+
+def test_build_ass_defaults_to_the_large_size():
+    """A caption style that says nothing about size gets the large one."""
+    ass = captioner.build_ass(_words(), caption_style={"font_family": "Impact"})
+    assert f"Style: Default,Impact,{captioner.FONT_SIZE_MAP['large']}," in ass
+
+
+def test_build_ass_falls_back_to_the_default_size_for_an_unknown_one():
+    ass = captioner.build_ass(_words(), caption_style={"font_family": "Impact", "font_size": "enormous"})
+    assert f"Style: Default,Impact,{captioner.FONT_SIZE_MAP[captioner.DEFAULT_FONT_SIZE]}," in ass
