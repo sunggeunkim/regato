@@ -22,6 +22,7 @@ import { runChunkedUpload, resumeKey, forgetUpload } from "../chunkedUpload";
 import { uploadStore } from "../uploadStore";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import TemplateSelector from "./TemplateSelector";
+import { DEFAULT_CAPTION_STYLE } from "../captionStyle";
 import {
   activeSource,
   canSubmit,
@@ -103,14 +104,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
 
   // Caption mode: "default" | "custom" | "none"
   const [captionMode, setCaptionMode] = useState("default");
-  const [captionStyle, setCaptionStyle] = useState({
-    font_family: "auto",
-    font_size: "medium",
-    font_color: "#FFFFFF",
-    outline_style: "both",
-    position: "bottom",
-    animation: "karaoke",
-  });
+  const [captionStyle, setCaptionStyle] = useState({ ...DEFAULT_CAPTION_STYLE });
 
   // Audio config (project-level tracks)
   const [audioTracks, setAudioTracks] = useState([]);

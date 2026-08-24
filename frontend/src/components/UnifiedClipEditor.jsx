@@ -7,6 +7,7 @@ import BottomSheet from "./BottomSheet";
 import CaptionStyleEditor from "./CaptionStyleEditor";
 import SegmentPanel from "./SegmentPanel";
 import ClipTimeline from "./ClipTimeline";
+import { DEFAULT_CAPTION_STYLE, previewFontSize } from "../captionStyle";
 import { trimClip, splitClip, editClipTranscript, getSourceVideoUrl, getClipTranscript, getTranscript, generateCaptionedEdit, getClipCaptionStyle, saveClipCaptionStyle } from "../api";
 import {
   addSegmentAt,
@@ -214,16 +215,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
       setCaptionStyle(style);
       setCaptionStyleSource(source); // "clip" or "job"
     } catch (err) {
-      const defaultStyle = {
-        font_family: "auto",
-        font_size: "medium",
-        font_color: "#FFFFFF",
-        outline_style: "both",
-        position: "bottom",
-        animation: "karaoke",
-        background_color: "#000000",
-        background_opacity: 0.8,
-      };
+      const defaultStyle = { ...DEFAULT_CAPTION_STYLE };
       setOriginalCaptionStyle(null);
       setCaptionStyleBaseline(defaultStyle);
       setCaptionStyle(defaultStyle);
@@ -305,8 +297,7 @@ export default function UnifiedClipEditor({ clip, onSave, onClose }) {
 
   // Caption overlay text styling (approximates ASS rendering)
   const captionOverlayTextStyle = useMemo(() => {
-    const fontSizeMap = { small: "0.95rem", medium: "1.2rem", large: "1.5rem" };
-    const fontSize = fontSizeMap[captionStyle?.font_size] || "1.2rem";
+    const fontSize = previewFontSize(captionStyle);
     const outlineStyle = captionStyle?.outline_style || "both";
     let textShadow;
     if (outlineStyle === "outline" || outlineStyle === "both") {

@@ -93,3 +93,17 @@ async def test_caption_style_hex_to_ass_color():
     assert _hex_to_ass_color("#0000FF") == "&H00FF0000"
     # #FFFF00 -> &H0000FFFF (yellow)
     assert _hex_to_ass_color("#FFFF00") == "&H0000FFFF"
+
+
+def test_caption_style_defaults_to_the_large_font_size():
+    """A style with nothing said about size is a large one, everywhere.
+
+    The Pydantic model is what a route validates against and the captioner is
+    what renders; a default that differs between them means a caption that is
+    one size when it is checked and another when it is drawn.
+    """
+    from app.models import CaptionStyle
+    from app.services import captioner
+
+    assert CaptionStyle().font_size == "large"
+    assert CaptionStyle().font_size == captioner.DEFAULT_FONT_SIZE
