@@ -8,6 +8,8 @@ import yt_dlp
 from app.config import settings
 from app.event_bus import event_bus
 
+MAX_DOWNLOAD_BYTES = 3 * 1_073_741_824  # 3 GB
+
 
 def validate_url(url: str) -> None:
     """Reject non-HTTP(S) schemes and private/loopback IPs."""
@@ -43,12 +45,14 @@ def download_video(url: str, output_path: Path, job_id: str) -> tuple[Path, str 
             total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
             downloaded = d.get("downloaded_bytes", 0)
 
-            # Enforce 1 GB size limit
-            MAX_BYTES = 1_073_741_824  # 1 GB
-            if total > MAX_BYTES:
-                raise ValueError(f"Video file size ({_format_bytes(total)}) exceeds 1 GB limit")
-            if downloaded > MAX_BYTES:
-                raise ValueError(f"Downloaded size ({_format_bytes(downloaded)}) exceeds 1 GB limit")
+            if total > MAX_DOWNLOAD_BYTES:
+                raise ValueError(
+                    f"Video file size ({_format_bytes(total)}) exceeds 3 GB limit"
+                )
+            if downloaded > MAX_DOWNLOAD_BYTES:
+                raise ValueError(
+                    f"Downloaded size ({_format_bytes(downloaded)}) exceeds 3 GB limit"
+                )
 
             if total > 0:
                 pct = int(downloaded / total * 100)
