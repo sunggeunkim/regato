@@ -85,6 +85,46 @@ def test_captions_need_no_translation_when_the_transcript_is_already_in_that_lan
     assert caption_language.matches_transcript("en", "ja") is False
 
 
+def _transcript(language, text, words):
+    segs_text = text if isinstance(text, list) else [text]
+    segs_words = words if isinstance(words[0], list) else [words]
+    segments = []
+    t = 0.0
+    for body, body_words in zip(segs_text, segs_words):
+        wobjs = [
+            Word(start=t + i, end=t + i + 1, text=w) for i, w in enumerate(body_words)
+        ]
+        segments.append(TranscriptSegment(
+            start=t, end=t + len(body_words), text=body, words=wobjs,
+        ))
+        t += len(body_words)
+    return Transcript(language=language, duration=t, segments=segments)
+
+
+def test_whisper_saying_korean_does_not_mean_the_words_are_korean():
+    """The tag is one label for the whole video. The words are what get burned."""
+    english_under_a_korean_tag = _transcript(
+        "ko", "Hello world", ["Hello", "world"],
+    )
+    assert caption_language.already_in("ko", english_under_a_korean_tag) is False
+    assert caption_language.already_in("en", english_under_a_korean_tag) is True
+
+
+def test_a_mixed_korean_and_english_transcript_is_not_already_korean():
+    mixed = _transcript(
+        "ko",
+        ["우리 주위에 계신 분들하고", "Christian faith the Bible"],
+        [["우리", "주위에"], ["Christian", "faith"]],
+    )
+    assert caption_language.already_in("ko", mixed) is False
+
+
+def test_korean_words_are_already_in_korean():
+    korean = _transcript("ko", "우리 주위에", ["우리", "주위에"])
+    assert caption_language.already_in("ko", korean) is True
+    assert caption_language.already_in("en", korean) is False
+
+
 @pytest.mark.asyncio
 async def test_create_job_records_korean_when_nothing_was_chosen(db):
     """Settled in create_job rather than by each route, so a route added later
@@ -267,7 +307,21 @@ class RecordingCaptioner(FakeFfmpegService):
         return super().burn_captions(video_path, words, output_path, caption_style)
 
 
-async def _caption_job(db, tmp_path, *, caption_language, translator=None):
+class WhisperSaysKoreanButTheWordsAreEnglish:
+    """The production shape of job b048e18a: Whisper tagged the video ko,
+    and the words that actually get burned are English."""
+
+    def transcribe(self, video_path, job_dir):
+        assert Path(video_path).exists(), f"source video missing: {video_path}"
+        words = [
+            Word(start=0.0, end=1.0, text="Hello"),
+            Word(start=1.0, end=2.0, text="world"),
+        ]
+        seg = TranscriptSegment(start=0.0, end=2.0, text="Hello world", words=words)
+        return Transcript(duration=2.0, segments=[seg], language="ko")
+
+
+async def _caption_job(db, tmp_path, *, caption_language, translator=None, transcriber=None):
     db.add(User(
         id="cap-pipe", email="capipe@test.com", name="Cap Pipe",
         google_id="g-cap-pipe", role="approved",
@@ -289,6 +343,8 @@ async def _caption_job(db, tmp_path, *, caption_language, translator=None):
     object.__setattr__(deps, "captioner", captioner)
     if translator is not None:
         object.__setattr__(deps, "translator", translator)
+    if transcriber is not None:
+        object.__setattr__(deps, "transcriber", transcriber)
     await run_pipeline("cap-pipe-job", "https://example.com/v", deps=deps)
     job = await get_job(db, "cap-pipe-job")
     assert job.status == "complete", job.error
@@ -328,6 +384,59 @@ async def test_matching_caption_language_does_not_translate(db, tmp_path):
     assert translator.calls == []
     assert captioner.burned
     assert captioner.burned[0] == ["Hello"]
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_korean_captions_are_translated_even_when_whisper_tagged_the_video_korean(
+    db, tmp_path,
+):
+    """Whisper reports one language for the whole video. A Korean greeting
+    and an English sermon still come back tagged ko, and the clips we pick
+    are the English. Matching that tag against the caption language skipped
+    translation and burned English on a Korean-caption job.
+    """
+    translator = RecordingTranslator()
+    captioner, transcript_path = await _caption_job(
+        db, tmp_path, caption_language="ko", translator=translator,
+        transcriber=WhisperSaysKoreanButTheWordsAreEnglish(),
+    )
+
+    assert len(translator.calls) == 1, "translation was skipped because Whisper said ko"
+    assert translator.calls[0][1] == "Korean"
+    assert captioner.burned
+    assert all(words == ["안녕"] for words in captioner.burned)
+    saved = Transcript.model_validate_json(transcript_path.read_text())
+    assert saved.language == "ko"
+    assert saved.segments[0].text == "Hello world"
+
+
+class KoreanWordsTranscriber:
+    def transcribe(self, video_path, job_dir):
+        assert Path(video_path).exists(), f"source video missing: {video_path}"
+        words = [
+            Word(start=0.0, end=1.0, text="우리"),
+            Word(start=1.0, end=2.0, text="주위에"),
+        ]
+        seg = TranscriptSegment(start=0.0, end=2.0, text="우리 주위에", words=words)
+        return Transcript(duration=2.0, segments=[seg], language="en")
+
+
+@pytest.mark.real_pipeline
+@pytest.mark.asyncio
+async def test_korean_words_are_not_translated_again_for_korean_captions(db, tmp_path):
+    """The skip is about the words, not Whisper's tag. A Korean transcript
+    tagged en must not pay for a translation into Korean.
+    """
+    translator = RecordingTranslator()
+    captioner, _ = await _caption_job(
+        db, tmp_path, caption_language="ko", translator=translator,
+        transcriber=KoreanWordsTranscriber(),
+    )
+
+    assert translator.calls == []
+    assert captioner.burned
+    assert captioner.burned[0] == ["우리"]
 
 
 @pytest.mark.asyncio

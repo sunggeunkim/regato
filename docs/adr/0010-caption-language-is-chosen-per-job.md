@@ -24,7 +24,8 @@ Every new job writes a real code; an empty column means "made before the choice 
 
 The job transcript stays spoken-language Whisper output.
 Analysis, corrections and the stored transcript are untouched.
-When the chosen code differs from `transcript.language`, the translator produces a caption transcript with its own timed words — original word counts do not survive translation — and `clip_renderer` burns that.
+When any spoken segment is not already in the chosen language, the translator produces a caption transcript with its own timed words — original word counts do not survive translation — and `clip_renderer` burns that.
+Whisper's `transcript.language` is not this question: it is one label for the whole video, and mixed Korean/English material still comes back tagged `ko`.
 
 Whisper keeps `language=None`.
 A spoken-language control is a follow-up if auto-detect keeps being wrong; `force_transcribe` is already the escape hatch for a bad transcript.

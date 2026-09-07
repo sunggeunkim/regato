@@ -77,12 +77,46 @@ def for_job(recorded: str | None) -> str | None:
 
 
 def matches_transcript(caption_lang: str, transcript_lang: str) -> bool:
-    """Whether the transcript is already in the language captions should be.
-
-    Both sides are ISO 639-1. Whisper reports ``en`` / ``ko``; the catalogue
-    uses the same codes. A match means there is nothing to translate.
-    """
+    """Whether two ISO 639-1 codes name the same language."""
     return caption_lang == transcript_lang
+
+
+_HANGUL_START = "\uac00"
+_HANGUL_END = "\ud7a3"
+
+
+def _has_hangul(text: str) -> bool:
+    return any(_HANGUL_START <= ch <= _HANGUL_END for ch in text)
+
+
+def _has_latin(text: str) -> bool:
+    return any("a" <= ch.lower() <= "z" for ch in text)
+
+
+def _segment_is(caption_lang: str, text: str) -> bool:
+    if caption_lang == "ko":
+        return _has_hangul(text)
+    if caption_lang == "en":
+        return _has_latin(text) and not _has_hangul(text)
+    return False
+
+
+def already_in(caption_lang: str, transcript) -> bool:
+    """Whether the words we would burn are already in the caption language.
+
+    Whisper's language tag is one label for the whole video. A Korean
+    greeting plus an English sermon still comes back tagged ko, and the
+    clips we pick are the English. The words, not the tag, are what get
+    burned.
+    """
+    texts = [
+        seg.text.strip()
+        for seg in getattr(transcript, "segments", ())
+        if getattr(seg, "text", None) and seg.text.strip()
+    ]
+    if not texts:
+        return True
+    return all(_segment_is(caption_lang, t) for t in texts)
 
 
 def label_for(language_id: str) -> str:
