@@ -933,7 +933,7 @@ class PrepareCaptionsStage:
             chosen is None
             or ctx.transcript is None
             or (ctx.caption_style and ctx.caption_style.get("disabled"))
-            or caption_language.matches_transcript(chosen, ctx.transcript.language)
+            or caption_language.already_in(chosen, ctx.transcript)
         ):
             return
         translator = ctx.deps.translator

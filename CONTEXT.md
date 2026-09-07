@@ -126,8 +126,9 @@ The one home for what it means is `caption_language.py`.
 
 It is a rendering choice, not a transcription choice.
 The **job transcript** stays in the spoken language Whisper produced, because that is what analysis, corrections and reuse read.
-When the caption language already matches the transcript, captions burn from it.
-When it does not, a translation is derived and only that is handed to the captioner.
+When every spoken segment is already in the caption language, captions burn from it.
+When any segment is not, a translation is derived and only that is handed to the captioner.
+Whisper's language tag is not this question: it is one label for the whole video, and a Korean greeting plus an English sermon still comes back tagged `ko`.
 
 _Avoid_: translation language, Whisper language, spoken language — those name other things.
 An empty column is a job made before the choice existed, which captions from the transcript, the way those jobs actually ran.
