@@ -271,6 +271,44 @@ def test_translated_captions_carry_words_timed_inside_the_original_segment(mock_
     assert [w.text for w in words] != ["안녕하세요", "친구"]
 
 
+@patch("app.services.translator.OpenAI")
+def test_a_truncated_model_reply_does_not_leave_later_segments_in_english(mock_openai):
+    """One OpenAI reply cannot hold an hour of segments. Job b048e18a
+    translated the opening into Korean and then fell through to the original
+    English for the clips, because missing lines reused the source text.
+    """
+    def fake_create(**kwargs):
+        prompt = kwargs["messages"][1]["content"]
+        n_items = sum(1 for ln in prompt.splitlines() if ln[:1].isdigit() and ". " in ln[:5])
+        # Pretend the model can only return three lines per call.
+        k = min(3, n_items)
+        body = "\n".join(f"안녕{i}" for i in range(k))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=body))]
+        )
+
+    mock_openai.return_value.chat.completions.create.side_effect = fake_create
+
+    segments = [
+        TranscriptSegment(
+            start=float(i), end=float(i + 1), text=f"Hello {i}",
+            words=[Word(start=float(i), end=float(i + 1), text=f"Hello{i}")],
+        )
+        for i in range(8)
+    ]
+    result = translate_transcript(
+        Transcript(segments=segments, language="en", duration=8.0),
+        "Korean",
+    )
+
+    assert [seg.text for seg in result.segments]
+    assert all("안녕" in seg.text for seg in result.segments)
+    assert all("Hello" not in seg.text for seg in result.segments)
+    assert all(
+        all("Hello" not in w.text for w in seg.words) for seg in result.segments
+    )
+
+
 class RecordingTranslator:
     """Answers with one Korean word per segment and remembers it was asked."""
 

@@ -28,19 +28,25 @@ def _words_for(text: str, start: float, end: float) -> list[Word]:
     return words
 
 
-def translate_transcript(transcript: Transcript, target_language: str) -> Transcript:
-    """Translate transcript segments to target language using OpenAI."""
-    client = OpenAI(api_key=settings.openai_api_key)
+# Small enough that a truncated reply still leaves a remainder we can retry,
+# rather than one prompt holding an hour of speech and silently dropping it.
+_BATCH = 40
 
-    # Batch translate all segment texts
-    texts = [seg.text for seg in transcript.segments]
+
+def _clean_line(line: str) -> str:
+    text = line.strip()
+    if text and text[0].isdigit() and ". " in text[:5]:
+        text = text.split(". ", 1)[1]
+    return text
+
+
+def _translate_batch(client: OpenAI, texts: list[str], target_language: str) -> list[str]:
     prompt = (
         f"Translate the following texts to {target_language}. "
         "Return one translation per line, maintaining the same order. "
         "Do not add numbering.\n\n"
         + "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
     )
-
     response = client.chat.completions.create(
         model=settings.openai_model,
         messages=[
@@ -48,22 +54,34 @@ def translate_transcript(transcript: Transcript, target_language: str) -> Transc
             {"role": "user", "content": prompt},
         ],
     )
+    raw = response.choices[0].message.content or ""
+    return [_clean_line(ln) for ln in raw.splitlines() if _clean_line(ln)]
 
-    translated_lines = response.choices[0].message.content.strip().splitlines()
 
-    # Build translated transcript keeping original timing
-    translated_segments = []
-    for i, seg in enumerate(transcript.segments):
-        translated_text = translated_lines[i].strip() if i < len(translated_lines) else seg.text
-        # Remove leading numbering if present
-        if translated_text and translated_text[0].isdigit() and ". " in translated_text[:5]:
-            translated_text = translated_text.split(". ", 1)[1]
-        translated_segments.append(TranscriptSegment(
-            start=seg.start,
-            end=seg.end,
-            text=translated_text,
-            words=_words_for(translated_text, seg.start, seg.end),
-        ))
+def translate_transcript(transcript: Transcript, target_language: str) -> Transcript:
+    """Translate transcript segments to target language using OpenAI."""
+    client = OpenAI(api_key=settings.openai_api_key)
+
+    translated_segments: list[TranscriptSegment] = []
+    i = 0
+    segments = transcript.segments
+    while i < len(segments):
+        batch = segments[i : i + _BATCH]
+        lines = _translate_batch(client, [seg.text for seg in batch], target_language)
+        if not lines:
+            raise RuntimeError(
+                f"translation returned no lines for {len(batch)} segments "
+                f"starting at {i}"
+            )
+        used = min(len(lines), len(batch))
+        for seg, translated_text in zip(batch[:used], lines[:used]):
+            translated_segments.append(TranscriptSegment(
+                start=seg.start,
+                end=seg.end,
+                text=translated_text,
+                words=_words_for(translated_text, seg.start, seg.end),
+            ))
+        i += used
 
     return Transcript(
         segments=translated_segments,
