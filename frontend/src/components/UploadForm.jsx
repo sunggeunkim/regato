@@ -10,6 +10,7 @@ import {
   listPromptVersions,
   listPromptPresets,
   listAnalysisModels,
+  listCaptionLanguages,
   createPromptPreset,
   deletePromptPreset,
   listAudio,
@@ -105,6 +106,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
   // Caption mode: "default" | "custom" | "none"
   const [captionMode, setCaptionMode] = useState("default");
   const [captionStyle, setCaptionStyle] = useState({ ...DEFAULT_CAPTION_STYLE });
+  const [captionLanguages, setCaptionLanguages] = useState([]);
+  const [captionLanguage, setCaptionLanguage] = useState("");
+  const [captionLanguageDefault, setCaptionLanguageDefault] = useState("");
 
   // Audio config (project-level tracks)
   const [audioTracks, setAudioTracks] = useState([]);
@@ -140,6 +144,18 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
         // before this resolved - but only if the catalogue still offers it.
         setAnalysisModel((current) =>
           pickerStartsOn(current, data.models || [], data.default),
+        );
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    listCaptionLanguages()
+      .then((data) => {
+        setCaptionLanguages(data.languages || []);
+        setCaptionLanguageDefault(data.default || "");
+        setCaptionLanguage((current) =>
+          pickerStartsOn(current, data.languages || [], data.default),
         );
       })
       .catch(() => {});
@@ -237,6 +253,9 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       options.caption_style = JSON.stringify(captionStyle);
     } else if (captionMode === "none") {
       options.caption_style = JSON.stringify({ disabled: true });
+    }
+    if (captionMode !== "none" && captionLanguage) {
+      options.caption_language = captionLanguage;
     }
     if (audioTrackId) {
       options.audio_config = JSON.stringify({
@@ -377,6 +396,11 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
       if (template.caption_style.disabled) setCaptionMode("none");
       else { setCaptionMode("custom"); setCaptionStyle(template.caption_style); }
     } else setCaptionMode("default");
+    if (template.caption_language) {
+      setCaptionLanguage(
+        pickerStartsOn(template.caption_language, captionLanguages, captionLanguageDefault),
+      );
+    }
     if (template.audio_config) {
       setAudioTrackId(template.audio_config.audio_track_id || "");
       setAudioVolume(Math.round((template.audio_config.volume || 0.15) * 100));
@@ -415,7 +439,7 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
     let cs = captionMode === "custom" ? JSON.stringify(captionStyle) : captionMode === "none" ? JSON.stringify({ disabled: true }) : null;
     let ac = audioTrackId ? JSON.stringify({ audio_track_id: audioTrackId, volume: audioVolume / 100, fade_in_seconds: audioFadeIn, fade_out_seconds: audioFadeOut }) : null;
     let oc = (introOverlayId || outroOverlayId) ? JSON.stringify({ intro_overlay_id: introOverlayId || null, intro_duration: introDuration, outro_overlay_id: outroOverlayId || null, outro_duration: outroDuration }) : null;
-    await createTemplate(projectId, { name: name.trim(), platforms: platforms.join(","), mode, caption_style: cs, audio_config: ac, overlay_config: oc, min_clip_duration: minDuration, max_clip_duration: maxDuration, analysis_model: analysisModel || undefined });
+    await createTemplate(projectId, { name: name.trim(), platforms: platforms.join(","), mode, caption_style: cs, audio_config: ac, overlay_config: oc, min_clip_duration: minDuration, max_clip_duration: maxDuration, analysis_model: analysisModel || undefined, caption_language: captionLanguage || undefined });
     setSavingTemplate(false);
     setTemplateSaved(true);
     setTimeout(() => setTemplateSaved(false), 3000);
@@ -704,6 +728,22 @@ export default function UploadForm({ onJobCreated, disabled, projectId = null })
             <button type="button" onClick={() => setCaptionMode("custom")} className={`text-sm px-3 py-1 rounded-full transition-colors ${captionMode === "custom" ? "bg-blue-600 text-white" : "bg-gray-200 text-gray-600 hover:bg-gray-300"}`}>Custom style</button>
             <button type="button" onClick={() => setCaptionMode("none")} className={`text-sm px-3 py-1 rounded-full transition-colors ${captionMode === "none" ? "bg-gray-600 text-white" : "bg-gray-200 text-gray-600 hover:bg-gray-300"}`}>No captions</button>
           </div>
+          {captionMode !== "none" && captionLanguages.length > 0 && (
+            <div className="flex items-center gap-3">
+              <span className="text-sm text-gray-500">Caption language:</span>
+              {captionLanguages.map((lang) => (
+                <button
+                  key={lang.id}
+                  type="button"
+                  onClick={() => setCaptionLanguage(lang.id)}
+                  disabled={loading || disabled}
+                  className={`text-sm px-3 py-1 rounded-full transition-colors ${captionLanguage === lang.id ? "bg-green-600 text-white" : "bg-gray-200 text-gray-600 hover:bg-gray-300"}`}
+                >
+                  {lang.label}
+                </button>
+              ))}
+            </div>
+          )}
           {captionMode === "custom" && <div className="mt-2"><CaptionStyleEditor style={captionStyle} onChange={setCaptionStyle} disabled={loading || disabled} /></div>}
         </div>
 

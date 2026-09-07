@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import analysis_model
+from app import analysis_model, caption_language
 from app.auth import can_access_project, can_write_project, require_approved
 from app.database import get_db
 from app.db_models import JobTemplate, User
@@ -24,6 +24,7 @@ class TemplateCreate(BaseModel):
     min_clip_duration: int = 30
     max_clip_duration: int = 60
     analysis_model: str | None = None
+    caption_language: str | None = None
 
 
 class TemplateUpdate(BaseModel):
@@ -37,6 +38,7 @@ class TemplateUpdate(BaseModel):
     min_clip_duration: int | None = None
     max_clip_duration: int | None = None
     analysis_model: str | None = None
+    caption_language: str | None = None
 
 
 def _template_to_dict(template: JobTemplate) -> dict:
@@ -53,6 +55,7 @@ def _template_to_dict(template: JobTemplate) -> dict:
         "min_clip_duration": template.min_clip_duration,
         "max_clip_duration": template.max_clip_duration,
         "analysis_model": template.analysis_model,
+        "caption_language": template.caption_language,
         "created_at": template.created_at.isoformat(),
     }
 
@@ -113,6 +116,11 @@ async def create_template(
             analysis_model.require_offerable(body.analysis_model)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+    if body.caption_language is not None:
+        try:
+            caption_language.require_offerable(body.caption_language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     template = JobTemplate(
         user_id=user.id,
@@ -127,6 +135,7 @@ async def create_template(
         min_clip_duration=body.min_clip_duration,
         max_clip_duration=body.max_clip_duration,
         analysis_model=body.analysis_model,
+        caption_language=body.caption_language,
     )
     db.add(template)
     await db.commit()
@@ -228,6 +237,12 @@ async def update_template(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         template.analysis_model = body.analysis_model
+    if body.caption_language is not None:
+        try:
+            caption_language.require_offerable(body.caption_language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        template.caption_language = body.caption_language
     if body.prompt_version_id is not None:
         template.prompt_version_id = body.prompt_version_id
     if body.min_clip_duration is not None:

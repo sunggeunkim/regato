@@ -19,6 +19,7 @@ import {
   createTag,
   retryJob,
   listAnalysisModels,
+  listCaptionLanguages,
   updateJob,
   deleteJob,
   cancelJob,
@@ -145,6 +146,7 @@ export default function JobDetailPage() {
   // about the model. Deciding that would mean reading the wording of the error
   // text, which would turn an error message into an interface.
   const [analysisModels, setAnalysisModels] = useState([]);
+  const [captionLanguages, setCaptionLanguages] = useState([]);
   const [rerunModel, setRerunModel] = useState("");
 
   const [catalogueDefault, setCatalogueDefault] = useState("");
@@ -155,6 +157,9 @@ export default function JobDetailPage() {
         setAnalysisModels(data.models || []);
         setCatalogueDefault(data.default || "");
       })
+      .catch(() => {});
+    listCaptionLanguages()
+      .then((data) => setCaptionLanguages(data.languages || []))
       .catch(() => {});
   }, []);
 
@@ -234,6 +239,16 @@ export default function JobDetailPage() {
                     Analysed with{" "}
                     {analysisModels.find((m) => m.id === job.analysis_model)?.label
                       || job.analysis_model}
+                  </span>
+                </>
+              )}
+              {job.caption_language && (
+                <>
+                  <span>&middot;</span>
+                  <span className="text-xs">
+                    Captions in{" "}
+                    {captionLanguages.find((lang) => lang.id === job.caption_language)?.label
+                      || job.caption_language}
                   </span>
                 </>
               )}

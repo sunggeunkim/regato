@@ -170,7 +170,9 @@ async def test_a_real_run_saves_a_timing_for_every_stage(db, pipeline_user, tmp_
     loaded = await get_job(db, "timed-job")
     assert loaded.status == "complete"
     timings = json.loads(loaded.stage_timings)
-    assert list(timings) == ["download", "transcribe", "analyze", "process_clips"]
+    assert list(timings) == [
+        "download", "transcribe", "analyze", "prepare_captions", "process_clips",
+    ]
     assert all(isinstance(v, float) and v >= 0 for v in timings.values())
 
 

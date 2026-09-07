@@ -105,6 +105,16 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "ALTER TABLE job_templates ADD COLUMN IF NOT EXISTS analysis_model VARCHAR(100)"
         ))
+        # Left NULL on every row that already exists, deliberately: those jobs
+        # captioned from the transcript, and writing today's default into them
+        # would fabricate a choice nobody made. NULL means "made before the
+        # choice existed" and nothing else. See ADR 0010.
+        await conn.execute(text(
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS caption_language VARCHAR(10)"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE job_templates ADD COLUMN IF NOT EXISTS caption_language VARCHAR(10)"
+        ))
         await conn.execute(text(
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS active_tenant_id VARCHAR REFERENCES tenants(id) ON DELETE SET NULL"
         ))
