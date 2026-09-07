@@ -1,14 +1,11 @@
 name: Claude Code
 
+# Disabled: there is no Claude Code subscription, so the OAuth token 403s
+# ("organization has disabled Claude subscription access for Claude Code").
+# Restore the issue_comment / PR review triggers when CLAUDE_CODE_OAUTH_TOKEN
+# is live again. @claude mentions will not launch anything until then.
 on:
-  issue_comment:
-    types: [created]
-  pull_request_review_comment:
-    types: [created]
-  issues:
-    types: [opened, assigned]
-  pull_request_review:
-    types: [submitted]
+  workflow_dispatch:
 
 jobs:
   claude:

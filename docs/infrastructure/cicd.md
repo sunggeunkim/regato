@@ -23,7 +23,7 @@ Checkout uses `persist-credentials: false` since both jobs execute repository co
 
 Deploys are serialised (`concurrency: deploy-<ref>`, no cancel-in-progress), so two quick merges deploy in order rather than racing.
 
-**`claude-code-review.yml`** and **`claude.yml`** run the automated review; see below.
+**`claude-code-review.yml`** and **`claude.yml`** are disabled. They used a Claude Code OAuth token; without a subscription that token 403s and the review check goes red without reviewing. The files stay so they can be switched back on.
 
 ## Images and tags
 
@@ -44,14 +44,15 @@ Two disjoint sets, deliberately:
 Every pull request gets, in parallel with the Tests workflow:
 
 - **CodeRabbit** review.
-- **`claude-review`**, the Claude Code review action. A green check means the review ran, not that it found nothing; `.github/scripts/assert_review_ran.py` fails the job if a session ends with subagents still running. One known skip: PRs that edit `claude-code-review.yml` itself cannot exercise the changed review, so land review changes on their own.
 - The **no-mistakes** gate.
+
+`claude-review` is not one of them while there is no Claude Code subscription.
 
 House rules that matter for anyone (or any agent) merging: address every review comment and reply saying what was done, including declines with reasons; read the replies to your replies (CodeRabbit answers back); verify a reply actually posted instead of trusting a silenced `gh api` call.
 
 ## The path of a change, end to end
 
-1. Branch, PR. Tests + CodeRabbit + claude-review run.
+1. Branch, PR. Tests + CodeRabbit run.
 2. Merge to master. `deploy.yml` starts: tests again on the merge commit, then build, then deploy.
 3. Roughly ten minutes after merge, the LXC is running the new sha and the health check has confirmed it.
 4. If anything fails before the deploy job, production is untouched; if the health check fails after `up -d`, the run is red and the fix is a rollback or a follow-up push.
