@@ -77,6 +77,10 @@ def _mock_analyze(transcript, system_prompt, min_dur, max_dur, user_prompt, *, m
     return [_Suggestion()]
 
 
+def _mock_translate(transcript, target_language):
+    return transcript
+
+
 def _patches():
     return [
         patch("app.services.extractor.extract_clip", side_effect=_mock_extract_clip),
@@ -87,6 +91,9 @@ def _patches():
         # Never load a real model or run a real transcription.
         patch("app.services.transcriber.transcribe", side_effect=_mock_transcribe),
         patch("app.services.analyzer.analyze_transcript", side_effect=_mock_analyze),
+        # New jobs record Korean captions by default; the mock transcript is
+        # English, so the pipeline would otherwise call OpenAI.
+        patch("app.services.translator.translate_transcript", side_effect=_mock_translate),
     ]
 
 

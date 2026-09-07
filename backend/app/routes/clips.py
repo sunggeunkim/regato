@@ -835,10 +835,16 @@ def _rebase_to_clip_timeline(
     return rebased
 
 
-async def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> list[tuple[int, Word]]:
+async def _load_clip_transcript_segment_words(
+    job_id: str,
+    clip: ClipRecord,
+    *,
+    caption_language: str | None = None,
+) -> list[tuple[int, Word]]:
     """Load a clip's transcript words paired with the segment each belongs to.
 
-    Checks for a clip-specific override first.
+    Checks for a clip-specific override first, then a caption-language
+    translation of the job transcript, then the job transcript itself.
 
     The override is addressed by the clip's own artifact name - the same name
     the editor writes it under. Overrides saved before the name was recorded
@@ -869,6 +875,22 @@ async def _load_clip_transcript_segment_words(job_id: str, clip: ClipRecord) -> 
             segment_words = _gather_words_in_segments(all_words, clip.resolved_segments)
             logger.info(f"Loaded clip-specific transcript for {clip_name}: {len(segment_words)} words (filtered from {len(all_words)})")
             return segment_words
+
+    if caption_language:
+        caption_path = settings.data_dir / "jobs" / job_id / f"transcript_{caption_language}.json"
+        await download_in_thread(
+            get_storage_backend(),
+            storage_keys.job_translated_transcript(job_id, caption_language),
+            caption_path,
+        )
+        if caption_path.exists():
+            caption_data = json.loads(caption_path.read_text())
+            raw_words = [
+                w
+                for seg in caption_data.get("segments", [])
+                for w in seg.get("words", [])
+            ]
+            return _gather_words_in_segments(raw_words, clip.resolved_segments)
 
     # Fall back to original transcript
     transcript_path = settings.data_dir / "jobs" / job_id / "transcript.json"
@@ -904,7 +926,9 @@ async def get_clip_transcript(
     if not job or not await can_access_job(db, job, user):
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    clip_words = _words_only(await _load_clip_transcript_segment_words(job.id, clip))
+    clip_words = _words_only(await _load_clip_transcript_segment_words(
+        job.id, clip, caption_language=job.caption_language,
+    ))
 
     return {
         "words": [{"text": w.text, "start": w.start, "end": w.end} for w in clip_words]
@@ -1548,7 +1572,9 @@ async def generate_captioned_edit(
     cropped_path = await _require_edit_base(clip, clips_dir)
 
     # Load transcript words (uses edited version if exists, otherwise original)
-    segment_words = await _load_clip_transcript_segment_words(job_id, clip)
+    segment_words = await _load_clip_transcript_segment_words(
+        job_id, clip, caption_language=job.caption_language,
+    )
     if not segment_words:
         raise HTTPException(status_code=400, detail="No transcript available")
 
@@ -1709,7 +1735,9 @@ async def list_clip_versions(
                 shutil.copy(original_transcript_path, transcript_version_path)
             else:
                 # Extract from job transcript
-                words = _words_only(await _load_clip_transcript_segment_words(job_id, clip))
+                words = _words_only(await _load_clip_transcript_segment_words(
+                    job_id, clip, caption_language=job.caption_language,
+                ))
                 transcript_version_path.write_text(json.dumps({
                     "words": [{"text": w.text, "start": w.start, "end": w.end} for w in words]
                 }, indent=2))
@@ -2056,7 +2084,9 @@ async def download_clip_subtitle(
     # other consumer uses rather than reading the transcript its own way.
     clip_name = clip.resolved_artifact_name
     words = _rebase_to_clip_timeline(
-        await _load_clip_transcript_segment_words(clip.job_id, clip),
+        await _load_clip_transcript_segment_words(
+            clip.job_id, clip, caption_language=job.caption_language,
+        ),
         clip.resolved_segments,
     )
 

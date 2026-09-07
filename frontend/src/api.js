@@ -47,6 +47,7 @@ function jobForm(projectId, title, platforms, options = {}) {
   if (options.title_prefix) form.append("title_prefix", options.title_prefix);
   if (options.force_transcribe) form.append("force_transcribe", "true");
   if (options.analysis_model) form.append("analysis_model", options.analysis_model);
+  if (options.caption_language) form.append("caption_language", options.caption_language);
   return form;
 }
 
@@ -179,6 +180,18 @@ export async function retryJob(jobId, analysisModel = null) {
 export async function listAnalysisModels() {
   const res = await fetch(`${API_BASE}/analysis-models`);
   if (!res.ok) throw new Error(`Failed to load analysis models: ${res.status}`);
+  return res.json();
+}
+
+/**
+ * The languages a job may caption in, and which one is the default.
+ *
+ * Fetched rather than listed here: a second copy would have to agree with the
+ * server's, and this is the copy nobody would test.
+ */
+export async function listCaptionLanguages() {
+  const res = await fetch(`${API_BASE}/caption-languages`);
+  if (!res.ok) throw new Error(`Failed to load caption languages: ${res.status}`);
   return res.json();
 }
 

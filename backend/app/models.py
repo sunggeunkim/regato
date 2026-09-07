@@ -296,6 +296,11 @@ class JobOut(BaseModel):
     # record matters most is the old one. `None` means either a job made
     # before the choice existed or a manual job, which runs no analysis.
     analysis_model: str | None
+    # Language of the burned-in captions. Reported even when it has since
+    # been withdrawn from the catalogue, because that is still the true
+    # answer. `None` means a job made before the choice existed, which
+    # captions from the transcript.
+    caption_language: str | None
     stage_timings: dict[str, float]
     project: dict | None
     tags: list[dict]
@@ -323,6 +328,7 @@ class JobOut(BaseModel):
             platforms=job.platforms.split(",") if job.platforms else [],
             mode=getattr(job, "mode", None) or "ai",
             analysis_model=getattr(job, "analysis_model", None),
+            caption_language=getattr(job, "caption_language", None),
             prompt_version=(
                 {
                     "id": job.prompt_version.id,

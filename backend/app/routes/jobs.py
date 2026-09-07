@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from app import analysis_model
+from app import analysis_model, caption_language
 from app.auth import can_access_job, can_write_project, require_approved
 from app.config import settings
 from app.database import get_db, get_session_maker
@@ -114,6 +114,22 @@ async def list_analysis_models(user: User = Depends(require_approved)):
     }
 
 
+@router.get("/caption-languages")
+async def list_caption_languages(user: User = Depends(require_approved)):
+    """The languages a job may caption in, and which one is the default.
+
+    Served rather than mirrored in the browser: a second copy of this list
+    would have to agree with this one, and it is the copy nobody tests.
+    """
+    return {
+        "languages": [
+            {"id": lang.id, "label": lang.label}
+            for lang in caption_language.CATALOGUE
+        ],
+        "default": caption_language.DEFAULT,
+    }
+
+
 @router.post("/jobs")
 async def create_job_endpoint(
     youtube_url: str | None = Form(default=None),
@@ -144,6 +160,10 @@ async def create_job_endpoint(
     # rather than at the analyze stage, because that stage runs after the
     # download and the transcription and a typo would cost both. See ADR 0009.
     analysis_model_id: str | None = Form(default=None, alias="analysis_model"),
+    # Language of the burned-in captions. Refused here rather than at
+    # caption time, because that stage runs after download, transcription
+    # and analysis and a typo would cost all three. See ADR 0010.
+    caption_language_id: str | None = Form(default=None, alias="caption_language"),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_approved),
     session_maker=Depends(get_session_maker),
@@ -278,6 +298,12 @@ async def create_job_endpoint(
     if analysis_model_id is not None:
         try:
             analysis_model.require_offerable(analysis_model_id)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    if caption_language_id is not None:
+        try:
+            caption_language.require_offerable(caption_language_id)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
@@ -439,6 +465,7 @@ async def create_job_endpoint(
         manual_segments=manual_segments if mode == "manual" else None,
         user_prompt=user_prompt if mode in ("ai", "scene", "story") else None,
         analysis_model=analysis_model_id,
+        caption_language=caption_language_id,
         caption_style=caption_style,
         audio_config=audio_config,
         overlay_config=overlay_config,
@@ -874,6 +901,7 @@ async def retry_job_with_prompt(
         manual_segments=None,  # Don't copy manual segments for prompt editing
         user_prompt=user_prompt,
         caption_style=job.caption_style,
+        caption_language=job.caption_language,
         audio_config=job.audio_config,
         overlay_config=job.overlay_config,
         story_config=getattr(job, "story_config", None),

@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import select
 
-from app import analysis_model
+from app import analysis_model, caption_language
 from app.models import ClipSuggestion, StorySuggestion, Transcript
 from app.services.pipeline_runner import (
     JobCancelledError,
@@ -188,6 +188,10 @@ class PipelineDeps:
     # metadata on a stored transcript and nothing more: it is deliberately not
     # part of the identity.
     transcription_runtime: Callable[[], tuple[str, str]] = _configured_runtime
+    # Translates the job transcript into the caption language when they
+    # differ. Optional so existing test deps that never caption in a second
+    # language can omit it; production ``default_deps`` always supplies one.
+    translator: Any = None
 
 
 def default_deps() -> PipelineDeps:
@@ -206,6 +210,7 @@ def default_deps() -> PipelineDeps:
     )
     from app.services import overlay as overlay_service
     from app.services import transcriber as transcriber_service
+    from app.services import translator as translator_service
     from app.services.storage import get_storage_backend
     from app.worker import run_in_thread, run_transcription_in_thread
 
@@ -227,6 +232,7 @@ def default_deps() -> PipelineDeps:
         publish=event_bus.publish,
         data_dir=settings.data_dir,
         whisper_model_size=settings.whisper_model_size,
+        translator=translator_service,
     )
 
 
@@ -307,6 +313,9 @@ class PipelineContext:
     min_clip_duration: int = 30
     max_clip_duration: int = 60
     caption_style: dict | None = None
+    # ISO 639-1 code recorded on the job, or None for a job made before the
+    # choice existed. Settled by ``caption_language.for_job``.
+    caption_language: str | None = None
     audio_config: dict | None = None
     overlay_config: dict | None = None
     story_config: dict | None = None
@@ -314,6 +323,9 @@ class PipelineContext:
 
     stage_timings: dict[str, float] = field(default_factory=dict)
     transcript: Transcript | None = None
+    # Words the captioner burns. The job transcript when the caption language
+    # matches (or was never chosen); a translation of it otherwise.
+    caption_transcript: Transcript | None = None
     clip_sources: list[ClipSource] = field(default_factory=list)
 
     reporter: ProgressReporter | None = None
@@ -461,6 +473,9 @@ async def _load_job_config(ctx: PipelineContext) -> None:
         ctx.custom_user_prompt = ctx.job_user_prompt
         caption_raw = getattr(job_record, "caption_style", None)
         ctx.caption_style = json.loads(caption_raw) if caption_raw else None
+        ctx.caption_language = caption_language.for_job(
+            getattr(job_record, "caption_language", None)
+        )
         audio_raw = getattr(job_record, "audio_config", None)
         ctx.audio_config = json.loads(audio_raw) if audio_raw else None
         overlay_raw = getattr(job_record, "overlay_config", None)
@@ -902,6 +917,59 @@ def _story_clip_sources(stories: list[StorySuggestion], max_dur: float) -> list[
 
 
 @dataclass
+class PrepareCaptionsStage:
+    """Derive the transcript the captioner will burn, translating if needed.
+
+    The job transcript stays in the spoken language - analysis, corrections
+    and reuse all read that. Captioning is a rendering choice on top.
+    """
+
+    name: str = "prepare_captions"
+
+    async def run(self, ctx: PipelineContext) -> None:
+        ctx.caption_transcript = ctx.transcript
+        chosen = ctx.caption_language
+        if (
+            chosen is None
+            or ctx.transcript is None
+            or (ctx.caption_style and ctx.caption_style.get("disabled"))
+            or caption_language.matches_transcript(chosen, ctx.transcript.language)
+        ):
+            return
+        translator = ctx.deps.translator
+        if translator is None:
+            return
+
+        label = caption_language.label_for(chosen)
+        reporter = ctx.reporter
+        reporter.emit(
+            "progress",
+            {
+                "step": "caption",
+                "percent": 48,
+                "message": f"Translating captions to {label}...",
+            },
+        )
+        translated = await ctx.deps.run_in_thread(
+            translator.translate_transcript,
+            ctx.transcript,
+            label,
+        )
+        ctx.caption_transcript = translated
+
+        from app.services import storage_keys
+        from app.services.storage import upload_in_thread
+
+        path = ctx.job_dir / f"transcript_{chosen}.json"
+        path.write_text(translated.model_dump_json(indent=2))
+        await upload_in_thread(
+            ctx.deps.storage_backend_factory(),
+            path,
+            storage_keys.job_translated_transcript(ctx.job_id, chosen),
+        )
+
+
+@dataclass
 class ProcessClipsStage:
     """Per-clip pipeline: extract → crop → caption → merge → mix → overlays →
     export → save. Unified across story and standard modes."""
@@ -979,7 +1047,7 @@ class ProcessClipsStage:
             source_video=ctx.video_path,
             segments=source.segments,
             platforms=ctx.target_platforms,
-            transcript=ctx.transcript,
+            transcript=ctx.caption_transcript or ctx.transcript,
             caption_enabled=not (ctx.caption_style and ctx.caption_style.get("disabled")),
             caption_style=ctx.caption_style,
             audio_config=ctx.audio_config,
@@ -1045,6 +1113,7 @@ async def _run_pipeline_inner(job_id: str, source: str, deps) -> None:
             DownloadStage(),
             TranscribeStage(),
             AnalyzeStage(),
+            PrepareCaptionsStage(),
             ProcessClipsStage(),
         ]
         # Written as each stage finishes rather than at the end, so a job that

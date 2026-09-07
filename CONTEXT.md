@@ -117,3 +117,18 @@ Every job created since is written with a real name by `create_job`, so `NULL` n
 A job in a mode that analyses nothing is not one of these: manual mode defines its own segments, and a clip-merge job stitches finished clips together, so neither ever asks a model anything.
 For those the question has no answer rather than a default one, and the mode is what tells them apart from a job that predates the choice.
 `analysis_model.ANALYSING_MODES` is the list, and it names what a mode *does* rather than excluding manual by name, so a mode added later records nothing until somebody says it should.
+
+## Caption language
+
+**Caption language** - the language of the burned-in on-screen text for a job, recorded on `JobRecord.caption_language` as an ISO 639-1 code.
+English (`en`) and Korean (`ko`) are offered; Korean is the default.
+The one home for what it means is `caption_language.py`.
+
+It is a rendering choice, not a transcription choice.
+The **job transcript** stays in the spoken language Whisper produced, because that is what analysis, corrections and reuse read.
+When the caption language already matches the transcript, captions burn from it.
+When it does not, a translation is derived and only that is handed to the captioner.
+
+_Avoid_: translation language, Whisper language, spoken language — those name other things.
+An empty column is a job made before the choice existed, which captions from the transcript, the way those jobs actually ran.
+Every job created since is written with a real code by `create_job`, so `NULL` never comes to mean the default.

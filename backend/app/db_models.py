@@ -210,6 +210,12 @@ class JobRecord(Base):
     # manual-mode job records none either, because it runs no analysis at all -
     # the mode is what tells those two apart. See ADR 0009.
     analysis_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Language of the burned-in on-screen text, as an ISO 639-1 code from
+    # ``caption_language.CATALOGUE``. NULL means a job made before the choice
+    # existed, and nothing else: every job created since is written with a
+    # real code by ``create_job``. Such a job captions from the transcript.
+    # See ADR 0010.
+    caption_language: Mapped[str | None] = mapped_column(String(10), nullable=True)
     # How long each pipeline stage took, as JSON {stage: seconds}. Written as
     # stages finish rather than at the end, so a job that fails or is cancelled
     # keeps the timings for what it did complete.
@@ -463,6 +469,7 @@ class JobTemplate(Base):
     # beside them and a template that forgot it would reset the choice every
     # time somebody loaded their own setup.
     analysis_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    caption_language: Mapped[str | None] = mapped_column(String(10), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     project: Mapped["Project"] = relationship()
