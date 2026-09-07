@@ -1,14 +1,11 @@
 name: Claude Code Review
 
+# Disabled: there is no Claude Code subscription, so the OAuth token 403s
+# ("organization has disabled Claude subscription access for Claude Code")
+# and every pull request's claude-review check goes red without reviewing.
+# Restore the pull_request trigger when CLAUDE_CODE_OAUTH_TOKEN is live again.
 on:
-  pull_request:
-    types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+  workflow_dispatch:
 
 jobs:
   claude-review:
