@@ -13,6 +13,16 @@ services:
     volumes:
       - appdata:/app/data
       - whisper_cache:/root/.cache/huggingface
+    # The NVIDIA hook mounts the uvm nodes (major 506) but not /dev/nvidia-caps
+    # (major 509). cuInit needs both in this mount namespace, and the container
+    # cgroup has to allow them; the LXC allow list is the other half.
+    devices:
+      - /dev/nvidia-caps/nvidia-cap1:/dev/nvidia-caps/nvidia-cap1
+      - /dev/nvidia-caps/nvidia-cap2:/dev/nvidia-caps/nvidia-cap2
+    device_cgroup_rules:
+      - "c 195:* rwm"
+      - "c 506:* rwm"
+      - "c 509:* rwm"
     deploy:
       resources:
         reservations:
