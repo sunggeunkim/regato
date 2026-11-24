@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
+import CopyLinkButton from "./CopyLinkButton";
 import { updateClip, getClipVersions, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
 
 const PLATFORM_UPLOAD_URLS = {
@@ -27,7 +28,9 @@ const PLATFORM_POST_STYLES = {
   facebook: "bg-blue-600 hover:bg-blue-700 text-white",
 };
 
-export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect, onClipUpdated }) {
+// `showCopyLink` adds a button copying this clip's link, which opens the job
+// page with the clip pinned at the top.
+export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect, onClipUpdated, showCopyLink = false }) {
   const [copiedPlatform, setCopiedPlatform] = useState(null);
   const [sharingPlatform, setSharingPlatform] = useState(null);
   const [editing, setEditing] = useState(false);
@@ -316,6 +319,8 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             >
               📥 Download {captionsShown ? "With Captions" : "Clean"}
             </a>
+
+            {showCopyLink && <CopyLinkButton jobId={jobId} clipId={clip.id} />}
 
             {/* Version history dropdown */}
             {versions.length > 0 && (

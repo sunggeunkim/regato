@@ -272,6 +272,7 @@ export default function JobDetailPage() {
               selected={selectedIndices.has(pinnedClip.index)}
               onToggleSelect={() => toggleSelect(pinnedClip.index)}
               onClipUpdated={fetchJob}
+              showCopyLink
             />
           </section>
         )}
