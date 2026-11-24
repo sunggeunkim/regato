@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { clipUrl, pinLinkedClip } from "./clipLink";
+import { clipPath, clipUrl, pinLinkedClip } from "./clipLink";
+
+describe("clipPath", () => {
+  it("is the in-app path of the job page with the clip pinned", () => {
+    expect(clipPath("j1", "c2")).toBe("/jobs/j1/clips/c2");
+  });
+});
 
 describe("clipUrl", () => {
   it("is the job page's address with the clip named after it", () => {

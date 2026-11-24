@@ -237,6 +237,8 @@ export default function ClipLibraryPage() {
               selectable={selectMode}
               selected={selectedIds.has(clip.id)}
               onToggleSelect={() => toggleSelectClip(clip.id)}
+              showOpenInJob
+              showCopyLink
             />
           ))}
           {clips.length === 0 && (

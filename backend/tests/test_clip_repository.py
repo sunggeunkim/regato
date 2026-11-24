@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 
 from app import clip_repository
+from app.auth import can_access_job
 from app.db_models import ClipExportRecord, JobRecord, Project, Tenant, TenantMembership, User
 
 
@@ -168,6 +169,26 @@ async def test_search_clips_includes_shared_tenant(library_world):
         library_world, user_id="bob", active_tenant_id="t1"
     )
     assert {c.title for c in clips} == {"Bob clip", "Alice clip"}
+
+
+@pytest.mark.asyncio
+async def test_every_library_clip_opens_on_its_job_page(library_world):
+    """A library card's "Open in job" and copied link go to the clip's job page,
+    which checks access with a different rule from the one the library lists
+    by. A clip listed under that link has to be one the viewer can open."""
+    job = await library_world.get(JobRecord, "ja")
+    job.shared_with_tenant = True
+    await library_world.commit()
+    bob = await library_world.get(User, "bob")
+
+    clips, _ = await clip_repository.search_clips(
+        library_world, user_id="bob", active_tenant_id="t1"
+    )
+
+    assert {c.job_id for c in clips} == {"ja", "jb"}
+    for clip in clips:
+        job = await library_world.get(JobRecord, clip.job_id)
+        assert await can_access_job(library_world, job, bob), clip.job_id
 
 
 @pytest.mark.asyncio
