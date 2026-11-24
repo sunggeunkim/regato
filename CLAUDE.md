@@ -134,7 +134,9 @@ React 19 + Vite + Tailwind v4 + React Router v7. Authenticated multi-page SPA.
   `endParkedAt` is how the video gets past an end once it has stopped there: the end under the playhead is asked for afresh every time playback starts, because an end *remembered* from the last stop stays skipped after the ranges have been edited into something else.
   See `docs/frontend-clip-editing.md`.
 
-**Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
+- `clipLink.js` — A *clip link*, `/jobs/:jobId/clips/:clipId`, names one clip of a job by its `id` (never its `index`, which shifts when clips are deleted or split). `pinLinkedClip` decides what the job page does with one: the linked clip is pinned above the job header and left out of the list below, while the list's count, "Select all" and the batch actions still cover it - which is why the job page, not `ClipList`, owns the clip selection. A link to a clip the job does not have - deleted, split, or cleared by a retry or re-run, both of which replace every clip with new ids - opens the job normally with a dismissible notice.
+
+**Routes** (from `App.jsx`): `/login`, `/pending`, `/` (dashboard), `/jobs/:jobId`, `/jobs/:jobId/clips/:clipId` (the same page with that clip pinned), `/projects/:projectId`, `/clips` (library), `/ab-test/:jobIds`, `/tenants/new`, `/tenants/:tenantId`, `/admin`, `/profile`
 
 `frontend/nginx.conf` is the web server the built app is shipped behind, and it is also the reverse proxy every API request goes through - so it decides how big *everything* the browser receives is.
 Almost all of that is text: the app bundle, the stylesheet and every JSON answer the API gives, of which the largest is a job's transcript at about 700 KB for an hour of speech.

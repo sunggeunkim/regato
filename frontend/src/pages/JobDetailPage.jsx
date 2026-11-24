@@ -3,6 +3,8 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import JobProgress from "../components/JobProgress";
 import ClipList from "../components/ClipList";
+import ClipCard from "../components/ClipCard";
+import { pinLinkedClip } from "../clipLink";
 import TagManager from "../components/TagManager";
 import TranscriptViewer from "../components/TranscriptViewer";
 import TranslationPanel from "../components/TranslationPanel";
@@ -51,9 +53,19 @@ function formatStageSeconds(seconds) {
 }
 
 export default function JobDetailPage() {
-  const { jobId } = useParams();
+  // `clipId` is set when the page was opened from a clip link,
+  // `/jobs/:jobId/clips/:clipId`.
+  const { jobId, clipId } = useParams();
   const navigate = useNavigate();
   const [job, setJob] = useState(null);
+  // Owned here rather than by the clip list, because a pinned clip is drawn
+  // outside that list and is still part of the same selection.
+  const [selectedIndices, setSelectedIndices] = useState(new Set());
+  const [linkNoticeDismissed, setLinkNoticeDismissed] = useState(false);
+
+  useEffect(() => {
+    setLinkNoticeDismissed(false);
+  }, [clipId]);
   const [allTags, setAllTags] = useState([]);
   const [allProjects, setAllProjects] = useState([]);
   const [showTranscript, setShowTranscript] = useState(false);
@@ -199,6 +211,22 @@ export default function JobDetailPage() {
     );
   }
 
+  // Clips are only shown on a complete job, so a link into a job that is
+  // running, failed or cancelled has nothing to pin - a retry or re-run has
+  // cleared every clip and made new ones under new ids.
+  const { pinned: pinnedClip, rest: listedClips, missing: linkedClipMissing } =
+    pinLinkedClip(isComplete ? job.clips : [], clipId);
+  const toggleSelect = (index) => {
+    setSelectedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
+  // Replace rather than push, so unpinning leaves no extra step behind Back.
+  const unpin = () => navigate(`/jobs/${jobId}`, { replace: true });
+
   const modeLabel = job.mode === "manual" ? "Manual" : job.mode === "scene" ? "Scene" : job.mode === "story" ? "Story" : "AI";
   const modeStyle = job.mode === "manual" ? "bg-orange-100 text-orange-700" : job.mode === "scene" ? "bg-teal-100 text-teal-700" : job.mode === "story" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700";
 
@@ -207,6 +235,46 @@ export default function JobDetailPage() {
       <Navbar />
       <div className="max-w-4xl mx-auto px-4 py-8">
         <Link to="/" className="text-sm text-gray-400 hover:text-gray-700 mb-4 inline-block">&larr; Back to Dashboard</Link>
+
+        {linkedClipMissing && !linkNoticeDismissed && (
+          <div
+            role="status"
+            className="mb-6 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 flex items-start justify-between gap-3"
+          >
+            <p className="text-sm">This clip no longer exists; showing the rest of the job.</p>
+            <button
+              type="button"
+              onClick={() => setLinkNoticeDismissed(true)}
+              aria-label="Dismiss"
+              className="text-amber-700 hover:text-amber-900 leading-none"
+            >
+              &times;
+            </button>
+          </div>
+        )}
+
+        {pinnedClip && (
+          <section aria-label="Linked clip" className="mb-8 p-3 border-2 border-blue-500 bg-blue-50 rounded-xl">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Linked clip</span>
+              <button
+                type="button"
+                onClick={unpin}
+                className="text-sm text-gray-500 hover:text-gray-800"
+              >
+                Show in list &times;
+              </button>
+            </div>
+            <ClipCard
+              clip={pinnedClip}
+              jobId={jobId}
+              selectable={job.clips.length > 1}
+              selected={selectedIndices.has(pinnedClip.index)}
+              onToggleSelect={() => toggleSelect(pinnedClip.index)}
+              onClipUpdated={fetchJob}
+            />
+          </section>
+        )}
 
         <div className="flex items-start justify-between mb-4">
           <div>
@@ -413,7 +481,14 @@ export default function JobDetailPage() {
 
         {/* Clips */}
         {isComplete && job.clips.length > 0 && (
-          <ClipList clips={job.clips} jobId={jobId} onClipUpdated={fetchJob} />
+          <ClipList
+            clips={job.clips}
+            listedClips={listedClips}
+            jobId={jobId}
+            onClipUpdated={fetchJob}
+            selectedIndices={selectedIndices}
+            onSelectionChange={setSelectedIndices}
+          />
         )}
 
         {/* Scene Detection */}
