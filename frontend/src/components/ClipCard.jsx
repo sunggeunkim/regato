@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import VideoPreview from "./VideoPreview";
 import CaptionSuggestion from "./CaptionSuggestion";
 import UnifiedClipEditor from "./UnifiedClipEditor";
 import CopyLinkButton from "./CopyLinkButton";
 import { updateClip, getClipVersions, setActiveVersion as setActiveVersionAPI, deleteVersion } from "../api";
+import { clipPath } from "../clipLink";
 
 const PLATFORM_UPLOAD_URLS = {
   instagram: "https://www.instagram.com/",
@@ -29,8 +31,18 @@ const PLATFORM_POST_STYLES = {
 };
 
 // `showCopyLink` adds a button copying this clip's link, which opens the job
-// page with the clip pinned at the top.
-export default function ClipCard({ clip, jobId, selectable, selected, onToggleSelect, onClipUpdated, showCopyLink = false }) {
+// page with the clip pinned at the top; `showOpenInJob` adds a link going
+// there, for a card shown away from its job, as in the clip library.
+export default function ClipCard({
+  clip,
+  jobId,
+  selectable,
+  selected,
+  onToggleSelect,
+  onClipUpdated,
+  showCopyLink = false,
+  showOpenInJob = false,
+}) {
   const [copiedPlatform, setCopiedPlatform] = useState(null);
   const [sharingPlatform, setSharingPlatform] = useState(null);
   const [editing, setEditing] = useState(false);
@@ -319,6 +331,16 @@ export default function ClipCard({ clip, jobId, selectable, selected, onToggleSe
             >
               📥 Download {captionsShown ? "With Captions" : "Clean"}
             </a>
+
+            {showOpenInJob && (
+              <Link
+                to={clipPath(jobId, clip.id)}
+                className="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm px-3 py-1.5 rounded transition-colors"
+                title="Open this clip's job, with this clip at the top"
+              >
+                ↗ Open in job
+              </Link>
+            )}
 
             {showCopyLink && <CopyLinkButton jobId={jobId} clipId={clip.id} />}
 
