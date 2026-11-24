@@ -3,8 +3,19 @@ import ClipCard from "./ClipCard";
 import MergeBuilder from "./MergeBuilder";
 import { deleteClips, getBatchDownloadUrl } from "../api";
 
-export default function ClipList({ clips, jobId, onClipUpdated }) {
-  const [selectedIndices, setSelectedIndices] = useState(new Set());
+// `clips` is every clip of the job: the count, "Select all" and the batch
+// actions cover all of them. `listedClips` is the ones drawn here, which leaves
+// out a clip a link has pinned at the top of the page. The selection is owned
+// by the page, because that pinned card sits outside this list and still has to
+// take part in the same Download / Delete / Merge Selected.
+export default function ClipList({
+  clips,
+  listedClips = clips,
+  jobId,
+  onClipUpdated,
+  selectedIndices,
+  onSelectionChange: setSelectedIndices,
+}) {
   const [showMerge, setShowMerge] = useState(false);
 
   const toggleSelect = (index) => {
@@ -127,7 +138,7 @@ export default function ClipList({ clips, jobId, onClipUpdated }) {
       )}
 
       <div className="space-y-6">
-        {clips.map((clip) => (
+        {listedClips.map((clip) => (
           <ClipCard
             key={clip.index}
             clip={clip}

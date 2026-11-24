@@ -47,6 +47,14 @@ export default function App() {
         }
       />
       <Route
+        path="/jobs/:jobId/clips/:clipId"
+        element={
+          <ProtectedRoute>
+            <JobDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/projects/:projectId"
         element={
           <ProtectedRoute>
