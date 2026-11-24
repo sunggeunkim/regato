@@ -1,5 +1,7 @@
-import { Routes, Route, Navigate } from "react-router-dom";
+import { useEffect } from "react";
+import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "./contexts/AuthContext";
+import { takeReturnPath } from "./returnPath";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoadingSpinner from "./components/LoadingSpinner";
 import LoginPage from "./pages/LoginPage";
@@ -15,6 +17,16 @@ import ProfilePage from "./pages/ProfilePage";
 
 export default function App() {
   const { user, loading } = useAuth();
+  const navigate = useNavigate();
+
+  // Google sign-in always comes back to `/`. If a protected page sent this
+  // person to sign in, go back to it now - once, and never for a pending user,
+  // who belongs on the pending page.
+  useEffect(() => {
+    if (!user || user.role === "pending") return;
+    const returnPath = takeReturnPath(window.sessionStorage);
+    if (returnPath) navigate(returnPath, { replace: true });
+  }, [user, navigate]);
 
   if (loading) return <LoadingSpinner />;
 
