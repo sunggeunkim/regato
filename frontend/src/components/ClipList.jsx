@@ -147,6 +147,7 @@ export default function ClipList({
             selected={selectedIndices.has(clip.index)}
             onToggleSelect={() => toggleSelect(clip.index)}
             onClipUpdated={onClipUpdated}
+            showCopyLink
           />
         ))}
       </div>

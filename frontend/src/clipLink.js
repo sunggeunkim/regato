@@ -1,6 +1,12 @@
 // A clip link - `/jobs/:jobId/clips/:clipId` - names one clip of a job so it
 // can be sent to someone and seen first when the link is opened.
 
+// The full address of a clip link, for copying into a message. `origin` is
+// window.location.origin in the app.
+export function clipUrl(origin, jobId, clipId) {
+  return `${origin}/jobs/${jobId}/clips/${clipId}`;
+}
+
 // Which of a job's clips a link pins at the top of the job page, which stay
 // in the clip list below it, and whether the link names a clip the job no
 // longer has.

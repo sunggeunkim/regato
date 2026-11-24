@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { pinLinkedClip } from "./clipLink";
+import { clipUrl, pinLinkedClip } from "./clipLink";
+
+describe("clipUrl", () => {
+  it("is the job page's address with the clip named after it", () => {
+    expect(clipUrl("https://regamoment.com", "j1", "c2")).toBe(
+      "https://regamoment.com/jobs/j1/clips/c2",
+    );
+  });
+});
 
 const A = { id: "a1", index: 0 };
 const B = { id: "b2", index: 1 };
