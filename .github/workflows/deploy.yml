@@ -69,8 +69,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # v4, not v2: v2 ran `sudo -E tailscale up`, and the runner's sudo now
+      # ignores -E, so Tailscale 1.42 never saw the setting that lets it take an
+      # OAuth client and failed with "oauth authkeys are in experimental status".
+      # v4 runs as a Node action on a current Tailscale, where OAuth needs no flag.
       - name: Connect to tailnet
-        uses: tailscale/github-action@v2
+        uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
