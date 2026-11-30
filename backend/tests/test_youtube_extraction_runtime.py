@@ -16,6 +16,14 @@ one was made from that. Nothing reported it, because the job succeeded. The
 same gap is what turned an intermittent refusal into a failed job: with a
 single format there is nothing to fall back to, so a 403 on it ends the run.
 
+The floor moves when YouTube does. In November 2026 YouTube shipped player
+`b485e332`, and the solver yt-dlp 2026.07.04 fetches for it crashed
+(`a.addOnDisposeCallback is not a function`) under deno and node alike. With
+the n challenge unsolved, the stream manifest listed zero fragments, and the
+job failed with "The downloaded file is empty". yt-dlp 2026.11.23 solved the
+same video's challenge and downloaded all 666 fragments with the app's own
+options.
+
 Both halves are checked here because either alone is not enough, and because
 neither shows up in any other test - the download stage is stubbed everywhere,
 which is right, and is exactly why the environment it would have run in needs
@@ -37,7 +45,7 @@ DOWNLOADER = BACKEND / "app" / "services" / "downloader.py"
 #: somebody resolves backwards. It is not the version this first worked on -
 #: it is the version this was last *checked* on, because an older one does not
 #: announce itself, it just quietly downloads 360p.
-KNOWN_GOOD = (2026, 7, 4)
+KNOWN_GOOD = (2026, 11, 23)
 
 #: The runtimes yt-dlp will use. Deno is the one it enables by default.
 JS_RUNTIMES = ("deno", "node", "bun")
